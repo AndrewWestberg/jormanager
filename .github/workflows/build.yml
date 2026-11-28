@@ -36,7 +36,7 @@ jobs:
           restore-keys: |
             osv-db-${{ runner.os }}-
 
-      - name: Scan npm and Gradle lockfiles
+      - name: Scan Bun and Gradle lockfiles
         uses: google/osv-scanner-action/osv-scanner-action@v2.7.1
         env:
           OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: .osv-cache
@@ -44,7 +44,7 @@ jobs:
           scan-args: |-
             --offline
             --download-offline-databases
-            --lockfile=vue/package-lock.json
+            --lockfile=vue/bun.lock
             --lockfile=gradle.lockfile
 
       - name: Normalize OSV cache permissions
@@ -63,35 +63,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up Node.js 26
-        uses: actions/setup-node@v7
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: '26'
-          cache: 'npm'
-          cache-dependency-path: vue/package-lock.json
+          bun-version-file: vue/package.json
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('vue/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
 
       - name: Install frontend dependencies
         id: install
         working-directory: vue
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Lint frontend
         working-directory: vue
-        run: npm run lint:check
+        run: bun run lint:check
 
       - name: Type-check frontend
         if: (success() || failure()) && steps.install.outcome == 'success'
         working-directory: vue
-        run: npx vue-tsc --noEmit
+        run: bunx --bun --no-install vue-tsc --noEmit
 
       - name: Test frontend
         if: (success() || failure()) && steps.install.outcome == 'success'
         working-directory: vue
-        run: npm run test
+        run: bun run test
 
       - name: Build frontend assets
         working-directory: vue
-        run: npx vite build
+        run: bunx --bun --no-install vite build
 
       - name: Upload frontend build
         uses: actions/upload-artifact@v7

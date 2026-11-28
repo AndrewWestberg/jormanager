@@ -43,34 +43,25 @@ if [ "${#VUE_LINT_FILES[@]}" -gt 0 ]; then
   pushd vue >/dev/null
   trap 'popd >/dev/null' EXIT
 
-  NODE_MAJOR=0
-  if command -v node >/dev/null 2>&1; then
-    NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]" 2>/dev/null || echo 0)
-  fi
-
-  if [ "$NODE_MAJOR" -lt 26 ]; then
-    export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-    if [ -s "$NVM_DIR/nvm.sh" ]; then
-      set +u
-      # shellcheck disable=SC1091
-      source "$NVM_DIR/nvm.sh"
-      nvm use 26 >/dev/null
-      set -u
+  if ! command -v bun >/dev/null 2>&1; then
+    export BUN_INSTALL="${BUN_INSTALL:-$HOME/.bun}"
+    if [ -x "$BUN_INSTALL/bin/bun" ]; then
+      export PATH="$BUN_INSTALL/bin:$PATH"
     else
-      echo "Commit blocked: Node.js >= 26 is required for frontend linting (found v${NODE_MAJOR})." >&2
+      echo "Commit blocked: Bun >= 1.4.0 is required for frontend linting." >&2
       exit 1
     fi
   fi
 
   if [ ! -d node_modules ]; then
-    echo "Commit blocked: vue/node_modules not found. Run 'cd vue && npm ci' first." >&2
+    echo "Commit blocked: vue/node_modules not found. Run 'cd vue && bun install --frozen-lockfile' first." >&2
     exit 1
   fi
 
-  if ! npx --no-install eslint --max-warnings 0 -- "${VUE_LINT_FILES[@]}"; then
+  if ! bunx --bun --no-install eslint --max-warnings 0 -- "${VUE_LINT_FILES[@]}"; then
     echo "" >&2
     echo "Commit blocked: Frontend lint check failed (ESLint)." >&2
-    echo "Run 'cd vue && npm run lint', review and re-stage your changes, then commit again." >&2
+    echo "Run 'cd vue && bun run lint', review and re-stage your changes, then commit again." >&2
     exit 1
   fi
 fi

@@ -48,17 +48,17 @@ See the [Dijkstra upgrade and operator guide](docs/dijkstra-upgrade-guide.md) fo
 
 ## Build & Tests
 
-Backend and frontend checks are decoupled so backend verification runs directly without Node.js or rebuilding Vue assets:
+Backend and frontend checks are decoupled so backend verification runs directly without Bun or rebuilding Vue assets:
 
 - **Backend tests & formatting**:
   - `./gradlew test` runs the default Kotlin/JUnit backend test suite.
   - `./gradlew ktlintCheck` checks Kotlin and Gradle Kotlin DSL formatting (`./gradlew ktlintFormat` autofixes).
   - `./gradlew ktlintCheck test --continue` runs all backend checks without stopping on the first failure.
-- **Frontend checks & tests** (requires Node.js >= 26):
-  - `cd vue && npm ci` installs frontend dependencies.
-  - `cd vue && npm run lint:check` runs ESLint (`npm run lint` autofixes).
-  - `cd vue && npx vue-tsc --noEmit` runs Vue/TypeScript type-checking.
-  - `cd vue && npm run test` runs Vitest unit tests with console output and writes JUnit XML and JSON reports to `build/reports/vue-tests/`.
+- **Frontend checks & tests** (requires Bun >= 1.4.0):
+  - `cd vue && bun install --frozen-lockfile` installs frontend dependencies.
+  - `cd vue && bun run lint:check` runs ESLint (`bun run lint` autofixes).
+  - `cd vue && bunx --bun --no-install vue-tsc --noEmit` runs Vue/TypeScript type-checking.
+  - `cd vue && bun run test` runs Vitest unit tests (use `bun run test`, not `bun test`) with console output and writes JUnit XML and JSON reports to `build/reports/vue-tests/`.
 - **Executable JAR (`bootJar`)**:
   - `./gradlew bootJar` builds Vue assets into `vue/dist` (via `buildVue`) and embeds them under `BOOT-INF/classes/static/` inside `build/libs/jormanager-<version>.jar` (pass `-PprebuiltFrontend=true` when `vue/dist` is already built, such as in CI).
 
