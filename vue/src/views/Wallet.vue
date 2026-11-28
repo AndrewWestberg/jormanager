@@ -13,7 +13,7 @@
         <div class="jm-action-group">
           <BButton
             v-if="hasSelectedClaims"
-            v-b-tooltip.hover.bottom="'Claim rewards from selected stake addresses'"
+            v-b-tooltip.hover.bottom.body="'Claim rewards from selected stake addresses'"
             variant="success"
             @click="claimMultipleClick"
           >
@@ -25,7 +25,7 @@
             Claim Selected ({{ visibleSelectedCount }})
           </BButton>
           <BButton
-            v-b-tooltip.hover.bottom="'Download all of your wallet and pool keys.'"
+            v-b-tooltip.hover.bottom.body="'Download all of your wallet and pool keys.'"
             variant="secondary"
             @click="backupClicked"
           >
@@ -37,7 +37,7 @@
             Save Backup
           </BButton>
           <BButton
-            v-b-tooltip.hover.bottom="'Create a new wallet entry.'"
+            v-b-tooltip.hover.bottom.body="'Create a new wallet entry.'"
             variant="primary"
             @click="showAddWalletEntryWizard = true"
           >
@@ -165,7 +165,7 @@
             <div class="jm-addr-chip jm-mono">
               <span>{{ String(value).substring(0, 14) }}...</span>
               <button
-                v-b-tooltip.hover.right="{ title: 'Copy to clipboard', variant: 'secondary' }"
+                v-b-tooltip.hover.right.body="{ title: 'Copy to clipboard', variant: 'secondary' }"
                 type="button"
                 class="jm-icon-btn cyan jm-mini-copy"
                 aria-label="Copy payment address"
@@ -182,7 +182,7 @@
           <template #cell(paymentAddrUtxoCount)="{ item }">
             <span
               v-if="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 0"
-              v-b-tooltip.hover.bottom="{ title: `${(item as WalletItem).paymentAddrUtxoCount} unspent UTxO(s)`, variant: 'secondary' }"
+              v-b-tooltip.hover.bottom.body="{ title: `${(item as WalletItem).paymentAddrUtxoCount} unspent UTxO(s)`, variant: 'secondary' }"
               class="jm-pill jm-mono jm-utxo-pill"
               :class="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 20 ? 'jm-pill-amber' : 'jm-pill-slate'"
             >
@@ -195,14 +195,21 @@
           </template>
 
           <template #cell(paymentAddrLovelace)="{ item, value }">
-            <div class="jm-balance-row">
-              <span class="jm-mono fw-semibold">{{ formatAda(value) }}</span>
-              <span class="jm-balance-actions">
+            <div
+              class="jm-balance-row"
+              :class="{ 'jm-balance-row--has-actions': balanceActionSlots > 0 }"
+            >
+              <span class="jm-mono fw-semibold jm-balance-amount">{{ formatAda(value) }}</span>
+              <span
+                v-if="balanceActionSlots > 0"
+                class="jm-balance-actions"
+                :class="{ 'jm-balance-actions--single': balanceActionSlots === 1 }"
+              >
                 <button
                   v-if="canSend(item)"
-                  v-b-tooltip.hover.bottom="{ title: 'Send', variant: 'success' }"
+                  v-b-tooltip.hover.bottom.body="{ title: 'Send', variant: 'success' }"
                   type="button"
-                  class="jm-icon-btn emerald"
+                  class="jm-icon-btn emerald jm-balance-action-send"
                   aria-label="Send ADA"
                   @click="sendAdaClick(item.name)"
                 >
@@ -211,11 +218,11 @@
                     aria-hidden="true"
                   />
                 </button>
-                <BButton
+                <button
                   v-if="canDefragment(item)"
-                  v-b-tooltip.hover.bottom="{ title: 'Defragment UTxOs', variant: 'info' }"
-                  variant="link"
-                  class="jm-icon-btn cyan p-0"
+                  v-b-tooltip.hover.bottom.body="{ title: 'Defragment UTxOs', variant: 'info' }"
+                  type="button"
+                  class="jm-icon-btn cyan jm-balance-action-defrag"
                   aria-label="Defragment UTxOs"
                   data-testid="defragment-utxos-btn"
                   @click="defragmentUtxosClick(item.name)"
@@ -224,7 +231,7 @@
                     :icon="['fas', 'compress-arrows-alt']"
                     aria-hidden="true"
                   />
-                </BButton>
+                </button>
               </span>
             </div>
             <div
@@ -256,7 +263,7 @@
               <span class="jm-addr-chip jm-mono">{{ String(value).substring(0, 15) }}...</span>
               <span
                 v-if="balanceReady(item) && item.stakingAddrRegistered === true"
-                v-b-tooltip.hover.bottom="{ title: 'Registered on chain. Click to de-register.', variant: 'success' }"
+                v-b-tooltip.hover.bottom.body="{ title: 'Registered on chain. Click to de-register.', variant: 'success' }"
                 class="jm-pill jm-pill-emerald clickable"
                 @click="deregisterStakingAddress(item.name)"
               >
@@ -268,7 +275,7 @@
               </span>
               <span
                 v-if="balanceReady(item) && item.stakingAddrRegistered === false"
-                v-b-tooltip.hover.bottom="{ title: 'Not registered on chain. Click to register.', variant: 'warning' }"
+                v-b-tooltip.hover.bottom.body="{ title: 'Not registered on chain. Click to register.', variant: 'warning' }"
                 class="jm-pill jm-pill-amber clickable"
                 @click="registerStakingAddress(item.name)"
               >
@@ -289,47 +296,53 @@
 
           <template #cell(stakingAddrLovelace)="{ item, value }">
             <div
-              v-if="item.type === 'stake'"
-              class="d-flex align-items-center justify-content-end gap-2"
+              class="jm-rewards-row"
+              :class="{ 'jm-rewards-row--has-actions': showRewardClaimSlots }"
             >
               <span
-                class="jm-mono fw-semibold"
+                v-if="item.type === 'stake'"
+                class="jm-mono fw-semibold jm-balance-amount"
                 :class="positive(value) ? 'text-success' : 'text-secondary'"
               >
                 {{ formatAda(value) }}
               </span>
-              <button
-                v-if="canClaim(item)"
-                v-b-tooltip.hover.bottom="{ title: 'Claim Rewards', variant: 'success' }"
-                type="button"
-                class="jm-icon-btn emerald flex-shrink-0"
-                aria-label="Claim Rewards"
-                @click="claimAdaClick(item.name)"
+              <span
+                v-else
+                class="text-secondary jm-balance-amount"
               >
-                <font-awesome-icon
-                  :icon="['fas', 'cash-register']"
-                  aria-hidden="true"
+                —
+              </span>
+              <span
+                v-if="showRewardClaimSlots"
+                class="jm-rewards-actions"
+              >
+                <button
+                  v-if="canClaim(item)"
+                  v-b-tooltip.hover.bottom.body="{ title: 'Claim Rewards', variant: 'success' }"
+                  type="button"
+                  class="jm-icon-btn emerald jm-rewards-action-claim"
+                  aria-label="Claim Rewards"
+                  @click="claimAdaClick(item.name)"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'cash-register']"
+                    aria-hidden="true"
+                  />
+                </button>
+                <BFormCheckbox
+                  v-if="canClaim(item)"
+                  v-b-tooltip.hover.bottom.body="{ title: 'Select for multi-claim', variant: 'info' }"
+                  :model-value="selectedClaimIds.has(item.id)"
+                  class="rewards-checkbox jm-rewards-action-select"
+                  @update:model-value="toggleClaimSelection(item.id)"
                 />
-              </button>
-              <BFormCheckbox
-                v-if="canClaim(item)"
-                v-b-tooltip.hover.bottom="{ title: 'Select for multi-claim', variant: 'info' }"
-                :model-value="selectedClaimIds.has(item.id)"
-                class="rewards-checkbox"
-                @update:model-value="toggleClaimSelection(item.id)"
-              />
-            </div>
-            <div
-              v-else
-              class="text-end text-secondary"
-            >
-              —
+              </span>
             </div>
           </template>
 
           <template #cell(edit)="{ item }">
             <button
-              v-b-tooltip.hover.left="{ title: 'Delete this Entry', variant: 'danger' }"
+              v-b-tooltip.hover.left.body="{ title: 'Delete this Entry', variant: 'danger' }"
               type="button"
               class="jm-icon-btn rose"
               aria-label="Delete this Entry"
@@ -618,6 +631,14 @@ const filteredWalletItems = computed(() => {
 
 const displayedWalletItems = computed(() => filteredWalletItems.value)
 
+const balanceActionSlots = computed(() => {
+  if (displayedWalletItems.value.some(item => canDefragment(item))) return 2
+  if (displayedWalletItems.value.some(item => canSend(item))) return 1
+  return 0
+})
+
+const showRewardClaimSlots = computed(() => displayedWalletItems.value.some(item => canClaim(item)))
+
 const visibleSelectedCount = computed(() => {
   return filteredWalletItems.value.filter(item =>
     selectedClaimIds.value.has(item.id) && canClaim(item)
@@ -780,20 +801,64 @@ onUnmounted(() => {
   justify-content: center;
 }
 
-.jm-balance-row {
-  display: inline-flex;
+.jm-balance-row,
+.jm-rewards-row {
+  display: grid;
+  grid-template-columns: auto;
+  justify-content: end;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
+  column-gap: 0.5rem;
   white-space: nowrap;
 }
 
+.jm-balance-row--has-actions,
+.jm-rewards-row--has-actions {
+  grid-template-columns: auto max-content;
+}
+
+.jm-balance-amount {
+  justify-self: end;
+  text-align: end;
+  text-box: trim-both cap alphabetic;
+}
+
 .jm-balance-actions {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: repeat(2, 30px);
   align-items: center;
-  justify-content: flex-start;
-  gap: 0.2rem;
-  min-width: 64px;
+  justify-items: center;
+  column-gap: 0.25rem;
+  inline-size: calc(30px * 2 + 0.25rem);
+}
+
+.jm-balance-actions--single {
+  grid-template-columns: 30px;
+  inline-size: 30px;
+}
+
+.jm-balance-action-send {
+  grid-column: 1;
+}
+
+.jm-balance-action-defrag {
+  grid-column: 2;
+}
+
+.jm-rewards-actions {
+  display: grid;
+  grid-template-columns: 30px 20px;
+  align-items: center;
+  justify-items: center;
+  column-gap: 0.35rem;
+  inline-size: calc(30px + 20px + 0.35rem);
+}
+
+.jm-rewards-action-claim {
+  grid-column: 1;
+}
+
+.jm-rewards-action-select {
+  grid-column: 2;
 }
 
 .jm-assets-list {
@@ -807,12 +872,16 @@ onUnmounted(() => {
 .rewards-checkbox {
   position: relative !important;
   display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  min-block-size: auto !important;
   margin: 0 !important;
   padding: 0 !important;
 }
 
 .rewards-checkbox :deep(.form-check-input) {
   position: relative !important;
+  float: none !important;
   margin: 0 !important;
 }
 </style>
