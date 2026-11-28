@@ -7,6 +7,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    pool: 'threads',
     include: ['tests/unit/**/*.spec.ts'],
     reporters: ['default', 'junit', 'json'],
     outputFile: {

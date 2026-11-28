@@ -1,24 +1,26 @@
 # jormanager-vue
 
 ## Project setup
-```
-npm install
+```bash
+bun install --frozen-lockfile
 ```
 
 ### Compiles and hot-reloads for development
-```
-npm run serve
+```bash
+bun run dev
 ```
 
 ### Compiles and minifies for production
-```
-npm run build
+```bash
+bun run build
 ```
 
 ### Lints and fixes files
-```
-npm run lint
+```bash
+bun run lint
 ```
 
-### Customize configuration
-See [Configuration Reference](https://cli.vuejs.org/config/).
+### Runs unit tests (Vitest)
+```bash
+bun run test
+```

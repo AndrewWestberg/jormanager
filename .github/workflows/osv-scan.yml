@@ -34,7 +34,7 @@ jobs:
           restore-keys: |
             osv-db-${{ runner.os }}-
 
-      - name: Scan npm and Gradle lockfiles
+      - name: Scan Bun and Gradle lockfiles
         uses: google/osv-scanner-action/osv-scanner-action@v2.7.1
         env:
           OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: .osv-cache
@@ -42,7 +42,7 @@ jobs:
           scan-args: |-
             --offline
             --download-offline-databases
-            --lockfile=vue/package-lock.json
+            --lockfile=vue/bun.lock
             --lockfile=gradle.lockfile
 
       - name: Normalize OSV cache permissions

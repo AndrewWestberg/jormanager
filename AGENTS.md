@@ -5,7 +5,7 @@ This guide documents local setup, build, lint, type-check, test, security scanni
 ## Prerequisites
 
 - **Java**: JDK 21 (Temurin recommended).
-- **Node.js**: `>=26.0.0` (used by `vue/` scripts and hooks).
+- **Bun**: `>=1.4.0` (pinned to `bun@1.4.5` in `vue/package.json` for CI; used by `vue/` scripts and hooks).
 - **IOG `libsodium`**: Installed at `/usr/local/lib/libsodium.so` (commit `dbb48cce5429cb6585c9034f002568964f1ce567` from `input-output-hk/libsodium`) when running VRF-dependent backend JUnit suites.
 - **Vulnerability scanner**: `osv-scanner` v2.x ([release binaries](https://github.com/google/osv-scanner/releases)) for local lockfile CVE checks.
 
@@ -37,29 +37,29 @@ nm -D /usr/local/lib/libsodium.so | grep -E ' T crypto_vrf_ietfdraft03_(proof_to
 
 ## Decoupled Local Build, Lint, and Test Commands (CI Parity)
 
-Frontend and backend checks are decoupled in both Gradle and GitHub Actions CI (`.github/workflows/build.yml`). Running `./gradlew test` or `./gradlew ktlintCheck` does **not** require Node.js, invoke Vitest, or write into `src/main/resources/static`.
+Frontend and backend checks are decoupled in both Gradle and GitHub Actions CI (`.github/workflows/build.yml`). Running `./gradlew test` or `./gradlew ktlintCheck` does **not** require Bun, invoke Vitest, or write into `src/main/resources/static`.
 
 ### Frontend (`vue/`)
 
-- **Bootstrap frontend dependencies** (requires Node.js `>=26.0.0`):
+- **Bootstrap frontend dependencies** (requires Bun `>=1.4.0`):
   ```bash
-  cd vue && npm ci
+  cd vue && bun install --frozen-lockfile
   ```
-- **Run frontend ESLint checks** (enforces `pluginVue.configs['flat/recommended']`, strict TypeScript rules, and `--max-warnings 0`; use `npm run lint` to autofix):
+- **Run frontend ESLint checks** (enforces `pluginVue.configs['flat/recommended']`, strict TypeScript rules, and `--max-warnings 0`; use `bun run lint` to autofix):
   ```bash
-  cd vue && npm run lint:check
+  cd vue && bun run lint:check
   ```
 - **Type-check Vue and TypeScript sources without emitting files**:
   ```bash
-  cd vue && npx vue-tsc --noEmit
+  cd vue && bunx --bun --no-install vue-tsc --noEmit
   ```
-- **Run Vitest unit tests** (console output + JUnit XML and JSON reports in `build/reports/vue-tests/`):
+- **Run Vitest unit tests** (use `bun run test`, **not** `bun test`; console output + JUnit XML and JSON reports in `build/reports/vue-tests/`):
   ```bash
-  cd vue && npm run test
+  cd vue && bun run test
   ```
 - **Build production SPA assets into `vue/dist/`**:
   ```bash
-  cd vue && npx vite build
+  cd vue && bunx --bun --no-install vite build
   ```
 
 Optional Gradle wrappers `./gradlew testVue` and `./gradlew buildVue` remain available for manual use and write outputs to `build/reports/vue-tests/` and `vue/dist/` respectively without modifying `src/main/resources/static`.
@@ -70,7 +70,7 @@ Optional Gradle wrappers `./gradlew testVue` and `./gradlew buildVue` remain ava
   ```bash
   ./gradlew ktlintCheck
   ```
-- **Run backend unit tests without Node.js or rebuilding Vue assets**:
+- **Run backend unit tests without Bun or rebuilding Vue assets**:
   ```bash
   ./gradlew test
   ```
@@ -89,7 +89,7 @@ Optional Gradle wrappers `./gradlew testVue` and `./gradlew buildVue` remain ava
   ```bash
   ./gradlew bootJar
   ```
-- **Build executable JAR with prebuilt `vue/dist/`** (matches CI `package` job, no Node.js required):
+- **Build executable JAR with prebuilt `vue/dist/`** (matches CI `package` job, no Bun required):
   ```bash
   ./gradlew bootJar -PprebuiltFrontend=true --build-cache --stacktrace
   ```
@@ -118,13 +118,13 @@ Optional Gradle wrappers `./gradlew testVue` and `./gradlew buildVue` remain ava
   ```bash
   ./gradlew dependencies --write-locks
   ```
-- **Refresh `vue/package-lock.json`** after modifying `vue/package.json` (requires Node.js `>=26.0.0`):
+- **Refresh `vue/bun.lock`** after modifying `vue/package.json` (requires Bun `>=1.4.0`):
   ```bash
-  cd vue && npm install
+  cd vue && bun install
   ```
 - **Run offline OSV-Scanner check locally** (matches `.github/workflows/build.yml` and `.github/workflows/osv-scan.yml`; both lockfiles must report zero known advisories):
   ```bash
-  osv-scanner --offline --download-offline-databases --lockfile=vue/package-lock.json --lockfile=gradle.lockfile
+  osv-scanner --offline --download-offline-databases --lockfile=vue/bun.lock --lockfile=gradle.lockfile
   ```
 
 ## Automated GitHub Releases & Verification
@@ -143,7 +143,7 @@ Optional Gradle wrappers `./gradlew testVue` and `./gradlew buildVue` remain ava
 
 ## Git Hooks
 
-Configure the repository pre-commit hook (runs `./gradlew ktlintCheck -x testVue -x buildVue` on staged Kotlin/Gradle files and `npx --no-install eslint --max-warnings 0` on staged frontend files under `vue/`):
+Configure the repository pre-commit hook (runs `./gradlew ktlintCheck -x testVue -x buildVue` on staged Kotlin/Gradle files and `bunx --bun --no-install eslint --max-warnings 0` on staged frontend files under `vue/`):
 
 ```bash
 ./gradlew installGitHooks
