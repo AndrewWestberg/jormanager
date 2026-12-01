@@ -1132,7 +1132,7 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     store.disconnectFromServer()
   })
 
-  it('suppresses disconnected read-query toasts and uses plain operator copy for disconnected mutations', () => {
+  it('suppresses disconnected read-query toasts and uses plain operator copy for disconnected mutations', async () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
     store.connected = false
@@ -1150,8 +1150,10 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     store.requestChainStatus('mainnet')
     expect(store.toastError).toBeNull()
 
-    store.deleteWalletItem({ id: 1, spendingPassword: 'pw' })
+    await expect(store.deleteWalletItem({ id: 1, spendingPassword: 'pw' })).rejects.toThrow(/not connected/i)
     expect(store.walletItems).toHaveLength(1)
+
+    store.sendMessage('/jormanager/addhost', { hostname: 'relay1' })
     expect(store.toastError).not.toBeNull()
     expect(store.toastError?.title).not.toMatch(/stomp|sockjs/i)
     expect(store.toastError?.message).not.toMatch(/stomp|sockjs/i)

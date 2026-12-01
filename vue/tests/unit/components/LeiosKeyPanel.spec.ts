@@ -3,15 +3,16 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { emitter } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 
 const wrappers: { unmount: () => void }[] = []
 afterEach(() => { wrappers.splice(0).forEach(item => item.unmount()); vi.restoreAllMocks() })
 
-type Panel = { registrationAction: 'register' | 'rotate' | 'cancel'; registrationPayer: number; registrationKeyId: number; requestRegistration: () => void }
+type Panel = { registrationAction: 'register' | 'rotate' | 'cancel'; registrationPayer: number; registrationKeyId: number; requestRegistration: () => Promise<void> }
 function setup() {
   setActivePinia(createPinia())
   const store = useJorManagerStore()
+  const modalStore = useSpendingPasswordModalStore()
   store.connected = true
   // The fixture only supplies fields the panel reads.
   store.nodes = [{ id: 1, name: 'pool', type: 'core', hostId: 2, poolId: 'pool1' }] as unknown as typeof store.nodes
@@ -20,49 +21,54 @@ function setup() {
   vi.spyOn(store, 'requestLeiosStatus').mockImplementation(() => {})
   const wrapper = shallowMount(LeiosKeyPanel, { props: { nodeId: 1 } })
   wrappers.push(wrapper)
-  return { store, state: wrapper.vm as unknown as Panel }
+  return { store, modalStore, state: wrapper.vm as unknown as Panel }
 }
 
 describe('direct key registration', () => {
   it('authorizes rotation once and retains the request id after a lost response', async () => {
-    const { store, state } = setup()
+    const { store, modalStore, state } = setup()
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('connection lost'))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     state.registrationAction = 'rotate'
     state.registrationPayer = 3
     state.registrationKeyId = 9
-    state.requestRegistration()
-    const first = prompt.mock.calls[0][0]
-    emitter.emit('confirm-spending-password-with-action', { action: first.action, originalData: first.data, password: 'secret' })
-    emitter.emit('confirm-spending-password-with-action', { action: first.action, originalData: first.data, password: 'secret' })
+    void state.requestRegistration()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Rotate Leios Voting Key')
+    expect(modalStore.targetLabel).toContain('pool')
+
+    const pendingFirst = modalStore.submitPassword('secret')
+    void modalStore.submitPassword('secret')
+    await pendingFirst
     await flushPromises()
     expect(socket).toHaveBeenCalledTimes(1)
     expect(socket.mock.calls[0][0]).toBe('/jormanager/leios/registration/submit')
-    expect(socket.mock.calls[0][2]).toMatchObject({ requestId: first.data.requestId, nodeId: 1, action: 'rotate', keyId: 9, spendingPassword: 'secret' })
-    state.requestRegistration()
-    expect(prompt.mock.calls[1][0].data.requestId).toBe(first.data.requestId)
+    const firstRequestId = socket.mock.calls[0][2].requestId as string
+    expect(socket.mock.calls[0][2]).toMatchObject({ nodeId: 1, action: 'rotate', keyId: 9, spendingPassword: 'secret' })
+    expect(modalStore.errorKind).toBe('uncertain')
+
+    await modalStore.submitPassword('secret')
+    await flushPromises()
+    expect(socket.mock.calls[1][2].requestId).toBe(firstRequestId)
+
+    modalStore.cancel()
     state.registrationAction = 'cancel'
-    state.requestRegistration()
-    expect(prompt.mock.calls[2][0].data).toMatchObject({ action: 'cancel', keyId: null })
-    expect(prompt.mock.calls[2][0].data.requestId).not.toBe(first.data.requestId)
-    emitter.off('show-spending-password-modal', prompt)
+    void state.requestRegistration()
+    await modalStore.submitPassword('secret')
+    await flushPromises()
+    expect(socket.mock.calls[2][2]).toMatchObject({ action: 'cancel', keyId: null })
+    expect(socket.mock.calls[2][2].requestId).not.toBe(firstRequestId)
   })
 
   it('dispatches registration without wallet coverage readiness', async () => {
-    const { store, state } = setup()
+    const { store, modalStore, state } = setup()
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('Rejected'))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     state.registrationAction = 'cancel'
     state.registrationPayer = 3
-    state.requestRegistration()
-    const request = prompt.mock.calls[0][0]
+    void state.requestRegistration()
     store.networkInvalidations.test = 1
-    emitter.emit('confirm-spending-password-with-action', { action: request.action, originalData: request.data, password: 'secret' })
+    await modalStore.submitPassword('secret')
     await flushPromises()
     expect(socket).toHaveBeenCalledWith('/jormanager/leios/registration/submit', 'leios_registration_submitted', expect.objectContaining({ nodeId: 1, action: 'cancel', spendingPassword: 'secret' }))
-    emitter.off('show-spending-password-modal', prompt)
   })
 })
 
@@ -70,6 +76,7 @@ describe('direct key actions', () => {
   function mounted() {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = true
     store.nodes = [{ id: 1, name: 'pool', type: 'core', hostId: 2, poolId: 'pool1' }] as unknown as typeof store.nodes
     store.leiosStatus = { target: { nodeId: 1, hostId: 2, networkKey: 'test' }, era: 'dijkstra',
@@ -79,7 +86,7 @@ describe('direct key actions', () => {
       stubs: { BButton: { template: '<button :disabled="$attrs.disabled"><slot /></button>' } }
     } })
     wrappers.push(wrapper)
-    return { store, wrapper }
+    return { store, modalStore, wrapper }
   }
 
   it('shows factual empty history without workflow guidance', async () => {
@@ -93,77 +100,125 @@ describe('direct key actions', () => {
   })
 
   it('prepares with one prompt and displays the acknowledged key', async () => {
-    const { store, wrapper } = mounted()
+    const { store, modalStore, wrapper } = mounted()
     const socket = vi.spyOn(store, 'socketRequest').mockImplementation(async (_destination, _type, payload) => ({
       requestId: payload.requestId, target: payload.target, key: { keyId: 10 }
     }) as never)
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     await wrapper.findAll('button').find(button => button.text() === 'Prepare key')!.trigger('click')
     await flushPromises()
-    const request = prompt.mock.calls[0][0]
-    emitter.emit('confirm-spending-password-with-action', { action: request.action, originalData: request.data, password: 'secret' })
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Prepare Leios Key')
+    await modalStore.submitPassword('secret')
     await flushPromises()
     expect(socket).toHaveBeenCalledTimes(1)
     expect(socket.mock.calls[0][0]).toBe('/jormanager/leios/key/prepare')
-    expect(socket.mock.calls[0][2]).toMatchObject({ requestId: request.data, intent: 'prepare', spendingPassword: 'secret' })
+    expect(socket.mock.calls[0][2]).toMatchObject({ intent: 'prepare', spendingPassword: 'secret' })
     expect(wrapper.text()).toContain('Key 10 prepared.')
-    emitter.off('show-spending-password-modal', prompt)
   })
 
-  it('imports once with one password and changes request id after a form edit', async () => {
-    const { store, wrapper } = mounted()
-    const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('connection lost'))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
+  it('preserves signing key across failed password or modal cancel and wipes it only on server success or unmount', async () => {
+    const { store, modalStore, wrapper } = mounted()
+    const socket = vi
+      .spyOn(store, 'socketRequest')
+      .mockRejectedValueOnce(new Error('Authorization required'))
+      .mockImplementationOnce(async (_dest, _type, payload) => ({
+        requestId: payload.requestId,
+        target: payload.target,
+        key: { keyId: 12 }
+      }) as never)
+
     await wrapper.get('#leios-signing-key').setValue('private envelope')
     await wrapper.findAll('button').find(button => button.text() === 'Import key')!.trigger('click')
     await flushPromises()
-    const first = prompt.mock.calls[0][0]
-    expect(first.data).not.toContain('private envelope')
-    emitter.emit('confirm-spending-password-with-action', { action: first.action, originalData: first.data, password: 'secret' })
-    emitter.emit('confirm-spending-password-with-action', { action: first.action, originalData: first.data, password: 'secret' })
+
+    expect(modalStore.summaryValue).not.toContain('private envelope')
+
+    // Wrong password rejects: signingKey remains intact so user can retry immediately
+    const failed = await modalStore.submitPassword('wrong-secret')
     await flushPromises()
+    expect(failed).toBe(false)
     expect(socket).toHaveBeenCalledTimes(1)
-    expect(socket.mock.calls[0][2]).toMatchObject({ requestId: first.data, intent: 'import', signingKey: 'private envelope', spendingPassword: 'secret' })
-    expect((wrapper.get('#leios-signing-key').element as HTMLTextAreaElement).value).toBe('')
-    await wrapper.get('#leios-signing-key').setValue('private envelope')
+    const firstReqId = socket.mock.calls[0][2].requestId as string
+    expect(socket.mock.calls[0][2]).toMatchObject({ intent: 'import', signingKey: 'private envelope', spendingPassword: 'wrong-secret' })
+    expect((wrapper.get('#leios-signing-key').element as HTMLTextAreaElement).value).toBe('private envelope')
+
+    // Cancelling the modal also preserves signingKey until success or unmount
+    modalStore.cancel()
+    expect((wrapper.get('#leios-signing-key').element as HTMLTextAreaElement).value).toBe('private envelope')
+
+    // Re-open without editing keeps same requestId; succeeding wipes signingKey
     await wrapper.findAll('button').find(button => button.text() === 'Import key')!.trigger('click')
     await flushPromises()
-    expect(prompt.mock.calls[1][0].data).not.toBe(first.data)
-    emitter.emit('spending-password-modal-hidden', { action: first.action })
+    const succeeded = await modalStore.submitPassword('correct-secret')
     await flushPromises()
+    expect(succeeded).toBe(true)
+    expect(socket).toHaveBeenCalledTimes(2)
+    expect(socket.mock.calls[1][2].requestId).toBe(firstReqId)
     expect((wrapper.get('#leios-signing-key').element as HTMLTextAreaElement).value).toBe('')
-    emitter.off('show-spending-password-modal', prompt)
+
+    // Editing form generates a fresh requestId
+    await wrapper.get('#leios-signing-key').setValue('second envelope')
+    socket.mockImplementationOnce(async (_dest, _type, payload) => ({
+      requestId: payload.requestId,
+      target: payload.target,
+      key: { keyId: 13 }
+    }) as never)
+    await wrapper.findAll('button').find(button => button.text() === 'Import key')!.trigger('click')
+    await flushPromises()
+    await modalStore.submitPassword('correct-secret')
+    await flushPromises()
+    expect(socket.mock.calls[2][2].requestId).not.toBe(firstReqId)
   })
 
-  it('installs directly and rejects an outdated target before dispatch', async () => {
-    const { store, wrapper } = mounted()
-    const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('lost'))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
+  it('installs directly, rejects an outdated target before dispatch, and wipes sudoPassword only after install succeeds', async () => {
+    const { store, modalStore, wrapper } = mounted()
+    const socket = vi
+      .spyOn(store, 'socketRequest')
+      .mockRejectedValueOnce(new Error('Authorization required'))
+      .mockImplementationOnce(async (_dest, _type, payload) => ({
+        requestId: payload.requestId,
+        target: payload.target,
+        keyId: 9,
+        state: 'installed',
+        installedFingerprint: 'fp-installed',
+        loadedFingerprint: 'fp-loaded',
+        reason: 'ok'
+      }) as never)
+
     const sudo = wrapper.get('input[type="password"]')
     await sudo.setValue('sudo')
     await wrapper.findAll('button').find(button => button.text() === 'Install key')!.trigger('click')
     await flushPromises()
-    const first = prompt.mock.calls[0][0]
     store.networkInvalidations.test = 1
-    emitter.emit('confirm-spending-password-with-action', { action: first.action, originalData: first.data, password: 'secret' })
+    await modalStore.submitPassword('secret')
     await flushPromises()
     expect(socket).not.toHaveBeenCalled()
+    expect((sudo.element as HTMLInputElement).value).toBe('sudo')
+
+    modalStore.cancel()
     await wrapper.findAll('button').find(button => button.text() === 'Install key')!.trigger('click')
     await flushPromises()
-    const second = prompt.mock.calls[1][0]
-    emitter.emit('confirm-spending-password-with-action', { action: second.action, originalData: second.data, password: 'secret' })
+    // Wrong spending password keeps sudoPassword intact
+    await modalStore.submitPassword('bad-secret')
     await flushPromises()
     expect(socket).toHaveBeenCalledTimes(1)
-    expect(socket.mock.calls[0][0]).toBe('/jormanager/leios/key/install')
-    expect(socket.mock.calls[0][2]).toEqual({ requestId: second.data, target: { nodeId: 1, hostId: 2, poolId: 'pool1', networkKey: 'test' }, keyId: 9, sudoPassword: 'sudo', spendingPassword: 'secret' })
+    expect((sudo.element as HTMLInputElement).value).toBe('sudo')
+    const secondReqId = socket.mock.calls[0][2].requestId as string
+
+    // Retry with valid password succeeds and wipes sudoPassword
+    await modalStore.submitPassword('secret')
+    await flushPromises()
+    expect(socket).toHaveBeenCalledTimes(2)
+    expect(socket.mock.calls[1][0]).toBe('/jormanager/leios/key/install')
+    expect(socket.mock.calls[1][2]).toEqual({
+      requestId: secondReqId,
+      target: { nodeId: 1, hostId: 2, poolId: 'pool1', networkKey: 'test' },
+      keyId: 9,
+      sudoPassword: 'sudo',
+      spendingPassword: 'secret'
+    })
     expect((sudo.element as HTMLInputElement).value).toBe('')
-    await wrapper.findAll('button').find(button => button.text() === 'Install key')!.trigger('click')
-    expect(prompt.mock.calls[2][0].data).toBe(second.data)
     expect(wrapper.text()).not.toContain('Review key installation')
-    emitter.off('show-spending-password-modal', prompt)
   })
 
   it('shows calm Conway inactive state, hides key management and rotate option, and formats structured objects cleanly', async () => {
