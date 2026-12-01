@@ -884,7 +884,7 @@ import {
   BFormSelectOption
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useEventBus } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { generateUUID } from '@/utils/filters'
 import type { DisplayNode, PoolRegistrationResult, PoolRetirementResult } from '@/types'
 import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
@@ -898,7 +898,7 @@ interface Relay {
 
 const store = useJorManagerStore()
 const { displayNodes, mp, nodes } = storeToRefs(store)
-const emitter = useEventBus()
+const modalStore = useSpendingPasswordModalStore()
 
 const showAddNodeWizard = ref(false)
 const poolParentId = ref<number | null>(null)
@@ -975,18 +975,55 @@ function nodeChainUnavailable(_nodeId: number) {
   return !store.connected
 }
 
-function requestPoolChange(nodeId: number, feePayerAccountId: number | null, changes: Record<string, unknown>, metadata?: unknown) {
+function formatNodeTarget(nodeId: number): string {
+  const node = nodes.value.find((n) => n.id === nodeId)
+  if (!node) return `Node #${nodeId}`
+  return node.poolId ? `${node.name} (${truncatePoolId(node.poolId)})` : node.name
+}
+
+function feePayerLabel(accountId: number, options: Array<{ value: string | number; text: string }>): string {
+  return options.find(opt => Number(opt.value) === accountId)?.text || `Account #${accountId}`
+}
+
+async function requestPoolChange(nodeId: number, feePayerAccountId: number | null, changes: Record<string, unknown>, metadata?: unknown) {
   if (feePayerAccountId == null || poolChangeBusy.value) {
     store.toastError = { title: 'Pool update', message: 'Select a fee payer account.' }
     return
   }
   if (nodeChainUnavailable(nodeId)) return
   const data: PoolChangeRequest = JSON.parse(JSON.stringify({ requestId: poolRequestId, nodeId, feePayerAccountId, action: 'update', keyId: null, changes, metadata }))
-  emitter.emit('show-spending-password-modal', { action: 'submit-pool-change', data })
+  const payerText = feePayerLabel(feePayerAccountId, feeAccountOptions.value)
+  let actionLabel = 'Update Pool Configuration'
+  let summaryValue = ''
+  if (metadata !== undefined) {
+    actionLabel = 'Update Pool Metadata'
+    const meta = metadata as { ticker?: string; name?: string }
+    summaryValue = `Ticker ${meta.ticker || '—'} ("${meta.name || '—'}") • Fee payer: ${payerText}`
+  } else if ('relays' in changes) {
+    actionLabel = 'Update Pool Relays'
+    const relayCount = Array.isArray(changes.relays) ? changes.relays.length : 0
+    summaryValue = `${relayCount} relay endpoint${relayCount === 1 ? '' : 's'} • Fee payer: ${payerText}`
+  } else {
+    const marginPct = typeof changes.margin === 'string' || typeof changes.margin === 'number'
+      ? `${(Number(changes.margin) * 100).toFixed(2)}%`
+      : '—'
+    summaryValue = `Pledge ${changes.pledge ?? 0} lovelace, Cost ${changes.cost ?? 0}, Margin ${marginPct} • Fee payer: ${payerText}`
+  }
+  await modalStore.requestConfirmation({
+    action: 'submit-pool-change',
+    actionLabel,
+    targetLabel: formatNodeTarget(nodeId),
+    summaryLabel: 'Certificate',
+    summaryValue,
+    summaryTone: 'cyan',
+    onAuthorize: (password) => submitPoolChange(data, password)
+  })
 }
 
 async function submitPoolChange(request: PoolChangeRequest, password: string) {
-  if (poolChangeBusy.value || !(showPoolConfigModal.value || showRelaysModal.value || showMetadataModal.value) || request.requestId !== poolRequestId || nodeChainUnavailable(request.nodeId)) return
+  if (poolChangeBusy.value || !(showPoolConfigModal.value || showRelaysModal.value || showMetadataModal.value) || request.requestId !== poolRequestId || nodeChainUnavailable(request.nodeId)) {
+    throw new Error('Pool update state changed; review and submit again.')
+  }
   poolChangeBusy.value = true
   try {
     const result = await store.socketRequest<PoolRegistrationResult>('/jormanager/leios/registration/submit', 'leios_registration_submitted', { ...request, spendingPassword: password })
@@ -1002,6 +1039,7 @@ async function submitPoolChange(request: PoolChangeRequest, password: string) {
     store.toastSuccess = { title: 'Pool update submitted', message: result.txId }
   } catch (error) {
     store.toastError = { title: 'Pool update failed', message: error instanceof Error ? error.message : String(error) }
+    throw error
   } finally {
     poolChangeBusy.value = false
   }
@@ -1294,20 +1332,37 @@ function openRetireModal(nodeId: number) {
   showRetireModal.value = true
 }
 
-function requestRetirement() {
+type RetirementRequest = { requestId: string; nodeId: number; feePayerAccountId: number; retireEpoch: string }
+
+async function requestRetirement() {
   const { id: nodeId, retireFeesAccount: feePayerAccountId, retireEpoch } = retirePoolForm.value
   if (retirementBusy.value || nodeChainUnavailable(nodeId)) return
   if (feePayerAccountId === null || !/^[1-9]\d*$/.test(String(retireEpoch))) {
     retirementError.value = 'Select a fee account and a valid retirement epoch.'
     return
   }
-  emitter.emit('show-spending-password-modal', { action: 'submit-pool-retirement', data: {
-    requestId: retirementRequestId, nodeId, feePayerAccountId, retireEpoch: String(retireEpoch)
-  } })
+  const data: RetirementRequest = {
+    requestId: retirementRequestId,
+    nodeId,
+    feePayerAccountId,
+    retireEpoch: String(retireEpoch)
+  }
+  const payerText = feePayerLabel(feePayerAccountId, retireFeeAccountOptions.value)
+  await modalStore.requestConfirmation({
+    action: 'submit-pool-retirement',
+    actionLabel: 'Retire Stake Pool',
+    targetLabel: formatNodeTarget(nodeId),
+    summaryLabel: 'Retirement',
+    summaryValue: `Schedule retirement in Epoch ${retireEpoch} • Fee payer: ${payerText}`,
+    summaryTone: 'rose',
+    onAuthorize: (password) => submitRetirement(data, password)
+  })
 }
 
-async function submitRetirement(request: { requestId: string; nodeId: number; feePayerAccountId: number; retireEpoch: string }, password: string) {
-  if (retirementBusy.value || !showRetireModal.value || request.requestId !== retirementRequestId || nodeChainUnavailable(request.nodeId)) return
+async function submitRetirement(request: RetirementRequest, password: string) {
+  if (retirementBusy.value || !showRetireModal.value || request.requestId !== retirementRequestId || nodeChainUnavailable(request.nodeId)) {
+    throw new Error('Pool retirement state changed; review and submit again.')
+  }
   retirementBusy.value = true
   retirementError.value = ''
   try {
@@ -1321,6 +1376,7 @@ async function submitRetirement(request: { requestId: string; nodeId: number; fe
     store.toastSuccess = { title: 'Pool retirement submitted', message: result.txId }
   } catch (error) {
     retirementError.value = error instanceof Error ? error.message : String(error)
+    throw error
   } finally {
     retirementBusy.value = false
   }
@@ -1334,8 +1390,20 @@ function copyToClipboard(value?: string | null) {
   )
 }
 
-function rotateKesKey(nodeName: string) {
-  emitter.emit('show-spending-password-modal', { action: 'rotate-kes', data: nodeName })
+async function rotateKesKey(nodeName: string) {
+  const dn = displayNodes.value.find(n => n.name === nodeName)
+  const targetLabel = dn?.host ? `${nodeName} @ ${dn.host}` : nodeName
+  await modalStore.requestConfirmation({
+    action: 'rotate-kes',
+    actionLabel: 'Rotate KES Keys',
+    targetLabel,
+    summaryLabel: 'KES Rotation',
+    summaryValue: 'Generate new KES keypair & increment operational certificate counter',
+    summaryTone: 'amber',
+    onAuthorize: async (password) => {
+      await store.rotateKesByName({ name: nodeName, spendingPassword: password })
+    }
+  })
 }
 
 function restartNode(nodeName: string) {
@@ -1347,31 +1415,16 @@ function addPool(parentId: number) {
   showAddNodeWizard.value = true
 }
 
-type RetirementRequest = { requestId: string; nodeId: number; feePayerAccountId: number; retireEpoch: string }
-
-function onSpendingPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  switch (data.action) {
-    case 'submit-pool-change':
-      void submitPoolChange(data.originalData as PoolChangeRequest, data.password)
-      break
-    case 'submit-pool-retirement':
-      void submitRetirement(data.originalData as RetirementRequest, data.password)
-      break
-    case 'rotate-kes':
-      store.rotateKesByName({ name: String(data.originalData), spendingPassword: data.password })
-      break
-  }
-}
-
 onMounted(() => {
   store.requestNodes()
   store.requestHosts()
   store.fetchWalletItems()
-  emitter.on('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
 })
 
 onUnmounted(() => {
-  emitter.off('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
+  modalStore.cancelIfAction('submit-pool-change')
+  modalStore.cancelIfAction('submit-pool-retirement')
+  modalStore.cancelIfAction('rotate-kes')
 })
 </script>
 
