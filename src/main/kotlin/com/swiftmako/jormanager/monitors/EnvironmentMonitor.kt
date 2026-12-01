@@ -5,14 +5,7 @@ import com.swiftmako.jormanager.repositories.FileRepository
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -45,23 +38,18 @@ class EnvironmentMonitor
         private val log by lazy { LoggerFactory.getLogger("EnvironmentMonitor") }
 
         private val isRunning = AtomicBoolean(false)
+        private val lifecycle =
+            CoroutineMonitorLifecycle(
+                monitorName = "EnvironmentMonitor",
+                onStop = { isRunning.set(false) },
+            )
 
-        private val job = SupervisorJob()
-        override val coroutineContext: CoroutineContext =
-            job + Dispatchers.IO +
-                CoroutineExceptionHandler { _, throwable ->
-                    if (throwable !is CancellationException) {
-                        log.error("Uncaught coroutine exception!", throwable)
-                    }
-                }
+        override val coroutineContext: CoroutineContext
+            get() = lifecycle.coroutineContext
 
-        override fun isAutoStartup() = "repair" != System.getProperty("jormanager.mode")
+        override fun isAutoStartup(): Boolean = lifecycle.isAutoStartup()
 
-        override fun isRunning(): Boolean {
-            val isRunning = job.isActive && !job.isCompleted && job.children.count() > 0
-            log.info("EnvironmentMonitor isRunning: $isRunning")
-            return isRunning
-        }
+        override fun isRunning(): Boolean = lifecycle.isRunning()
 
         override fun start() {
             log.info("Starting EnvironmentMonitor...")
@@ -113,19 +101,9 @@ class EnvironmentMonitor
             }
         }
 
-        @OptIn(DelicateCoroutinesApi::class)
-        override fun stop(callback: java.lang.Runnable) {
-            isRunning.set(false)
-            GlobalScope.launch {
-                job.cancelChildren()
-                job.cancelAndJoin()
-                log.info("EnvironmentMonitor stopped.")
-                callback.run()
-            }
-        }
+        override fun stop(callback: Runnable) = lifecycle.stop(callback)
 
-        override fun stop() {
-        }
+        override fun stop() = lifecycle.stop()
 
         companion object {
             const val RECONNECT_DELAY_MS = 14_400_000L // 4 hours

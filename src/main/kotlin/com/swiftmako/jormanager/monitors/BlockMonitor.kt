@@ -2,19 +2,11 @@ package com.swiftmako.jormanager.monitors
 
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
-import com.swiftmako.jormanager.ktx.ignoreExceptions
 import com.swiftmako.jormanager.repositories.BlockRepository
 import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import kotlin.coroutines.CoroutineContext
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -43,25 +35,18 @@ class BlockMonitor
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("BlockMonitor") }
+        private val lifecycle =
+            CoroutineMonitorLifecycle(
+                monitorName = "BlockMonitor",
+                shutdownMode = MonitorShutdownMode.DrainAndCancelChildren(drainMillis = SHUTDOWN_DRAIN_MS),
+            )
 
-        private val job = SupervisorJob()
-        override val coroutineContext: CoroutineContext =
-            job + Dispatchers.IO +
-                CoroutineExceptionHandler { _, throwable ->
-                    if (throwable !is CancellationException) {
-                        log.error("Uncaught coroutine exception!", throwable)
-                    }
-                }
+        override val coroutineContext: CoroutineContext
+            get() = lifecycle.coroutineContext
 
-        private var isShuttingDown = false
+        override fun isAutoStartup() = lifecycle.isAutoStartup()
 
-        override fun isAutoStartup() = "repair" != System.getProperty("jormanager.mode")
-
-        override fun isRunning(): Boolean {
-            val isRunning = job.isActive && !job.isCompleted && job.children.count() > 0
-            log.info("BlockMonitor isRunning: $isRunning")
-            return isRunning
-        }
+        override fun isRunning() = lifecycle.isRunning()
 
         override fun start() {
             log.info("Starting BlockMonitor...")
@@ -77,7 +62,7 @@ class BlockMonitor
 
         private fun validateBlocks() {
             launch {
-                while (!isShuttingDown) {
+                while (!lifecycle.isShuttingDown) {
                     try {
                         val poolIds = nodeRepository.findPoolIds()
                         val chainTipSlotNumber = chainRepository.findSyncedTip()
@@ -142,20 +127,11 @@ class BlockMonitor
             }
         }
 
-        @OptIn(DelicateCoroutinesApi::class)
-        override fun stop(callback: Runnable) {
-            isShuttingDown = true
+        override fun stop(callback: Runnable) = lifecycle.stop(callback)
 
-            GlobalScope.launch {
-                delay(3000)
-                ignoreExceptions {
-                    job.cancelChildren()
-                }
-                log.info("BlockMonitor stopped.")
-                callback.run()
-            }
-        }
+        override fun stop() = lifecycle.stop()
 
-        override fun stop() {
+        companion object {
+            private const val SHUTDOWN_DRAIN_MS = 3_000L
         }
     }

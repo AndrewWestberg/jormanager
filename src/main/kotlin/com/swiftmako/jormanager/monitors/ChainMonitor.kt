@@ -51,17 +51,14 @@ class ChainMonitor(
     private val moshi: Moshi,
 ) : SmartLifecycle {
     private val log = KotlinLogging.logger("ChainMonitor")
-    private var root: Job? = null
+    private val lifecycle = ScopedJobMonitorLifecycle()
 
-    override fun isAutoStartup() = System.getProperty("jormanager.mode") != "repair"
+    override fun isAutoStartup() = lifecycle.isAutoStartup()
 
-    override fun isRunning() = root?.isActive == true
+    override fun isRunning() = lifecycle.isRunning()
 
-    override fun start() {
-        if (isRunning) return
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        root = scope.coroutineContext[Job]
-        scope.launch {
+    override fun start() =
+        lifecycle.start {
             val observers = mutableMapOf<String, Pair<Node, Job>>()
             try {
                 while (isActive) {
@@ -95,7 +92,6 @@ class ChainMonitor(
                 observers.values.forEach { it.second.cancel() }
             }
         }
-    }
 
     private suspend fun observe(
         key: String,
@@ -219,19 +215,7 @@ class ChainMonitor(
         }
     }
 
-    override fun stop(callback: Runnable) {
-        val job = root
-        root = null
-        if (job == null) {
-            callback.run()
-        } else {
-            job.invokeOnCompletion { callback.run() }
-            job.cancel()
-        }
-    }
+    override fun stop(callback: Runnable) = lifecycle.stop(callback)
 
-    override fun stop() {
-        root?.cancel()
-        root = null
-    }
+    override fun stop() = lifecycle.stop()
 }

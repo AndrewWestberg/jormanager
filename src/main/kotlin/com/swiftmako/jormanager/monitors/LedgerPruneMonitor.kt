@@ -3,14 +3,9 @@ package com.swiftmako.jormanager.monitors
 import com.swiftmako.jormanager.services.LedgerPruningService
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.SmartLifecycle
 import org.springframework.context.annotation.Lazy
@@ -28,30 +23,26 @@ class LedgerPruneMonitor(
     private val intervalMs: Long = DEFAULT_INTERVAL_MS,
 ) : SmartLifecycle {
     private val log = KotlinLogging.logger("LedgerPruneMonitor")
-    private var root: Job? = null
+    private val lifecycle = ScopedJobMonitorLifecycle(enabled = enabled)
 
     init {
         require(initialDelayMs >= 0L) { "initialDelayMs ($initialDelayMs) cannot be negative" }
         require(intervalMs > 0L) { "intervalMs ($intervalMs) must be positive" }
     }
 
-    override fun isAutoStartup(): Boolean = enabled && System.getProperty("jormanager.mode") != "repair"
+    override fun isAutoStartup(): Boolean = lifecycle.isAutoStartup()
 
-    override fun isRunning(): Boolean = root?.isActive == true
+    override fun isRunning(): Boolean = lifecycle.isRunning()
 
-    override fun start() {
-        if (!enabled || isRunning) return
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val rootJob = scope.coroutineContext[Job]
-        root = rootJob
-        scope.launch {
+    override fun start() =
+        lifecycle.start {
             if (initialDelayMs > 0L) {
                 delay(initialDelayMs)
             }
             while (isActive) {
                 try {
                     ledgerPruningService.pruneOnce {
-                        rootJob?.ensureActive()
+                        ensureActive()
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -61,23 +52,10 @@ class LedgerPruneMonitor(
                 delay(intervalMs)
             }
         }
-    }
 
-    override fun stop(callback: Runnable) {
-        val job = root
-        root = null
-        if (job == null) {
-            callback.run()
-        } else {
-            job.invokeOnCompletion { callback.run() }
-            job.cancel()
-        }
-    }
+    override fun stop(callback: Runnable) = lifecycle.stop(callback)
 
-    override fun stop() {
-        root?.cancel()
-        root = null
-    }
+    override fun stop() = lifecycle.stop()
 
     companion object {
         const val DEFAULT_INITIAL_DELAY_MS = 60_000L

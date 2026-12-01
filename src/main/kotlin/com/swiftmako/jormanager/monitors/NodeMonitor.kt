@@ -20,16 +20,8 @@ import java.time.Duration
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.Runnable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.Channel.Factory.BUFFERED
 import kotlinx.coroutines.channels.consumeEach
@@ -74,21 +66,19 @@ class NodeMonitor
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("NodeMonitor") }
 
-        private val job = SupervisorJob()
-        override val coroutineContext: CoroutineContext =
-            job + Dispatchers.IO +
-                CoroutineExceptionHandler { _, throwable ->
-                    if (throwable !is CancellationException) {
-                        log.error("Uncaught coroutine exception!", throwable)
-                    }
-                }
-
         private val eventsChannel = Channel<NodeStats>(BUFFERED)
         private val mutex = Mutex()
         private val monitorJobMap: MutableMap<Long, Job> = mutableMapOf()
         private var nodeCollectorJob: Job? = null
         private var seedJob: Job? = null
-        private var isShuttingDown = false
+        private val lifecycle =
+            CoroutineMonitorLifecycle(
+                monitorName = "NodeMonitor",
+                beforeCancel = {
+                    seedJob?.cancel()
+                    nodeCollectorJob?.cancel()
+                },
+            )
 
         init {
             require(sampleIntervalMillis > 0) { "sampleIntervalMillis must be positive" }
@@ -96,13 +86,12 @@ class NodeMonitor
             require(startupDelayMillis >= 0) { "startupDelayMillis cannot be negative" }
         }
 
-        override fun isAutoStartup() = "repair" != System.getProperty("jormanager.mode")
+        override val coroutineContext: CoroutineContext
+            get() = lifecycle.coroutineContext
 
-        override fun isRunning(): Boolean {
-            val isRunning = job.isActive && !job.isCompleted && job.children.count() > 0
-            log.info("NodeMonitor isRunning: $isRunning")
-            return isRunning
-        }
+        override fun isAutoStartup() = lifecycle.isAutoStartup()
+
+        override fun isRunning() = lifecycle.isRunning()
 
         override fun start() {
             log.info("Starting NodeMonitor...")
@@ -113,21 +102,9 @@ class NodeMonitor
             collectAndGroupStats()
         }
 
-        @OptIn(DelicateCoroutinesApi::class)
-        override fun stop(callback: Runnable) {
-            isShuttingDown = true
-            GlobalScope.launch {
-                seedJob?.cancel()
-                nodeCollectorJob?.cancel()
-                job.cancelChildren()
-                job.cancelAndJoin()
-                log.info("NodeMonitor stopped.")
-                callback.run()
-            }
-        }
+        override fun stop(callback: Runnable) = lifecycle.stop(callback)
 
-        override fun stop() {
-        }
+        override fun stop() = lifecycle.stop()
 
         /**
          * Load some values from ledger state into our db if they don't exist already
