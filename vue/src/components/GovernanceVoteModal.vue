@@ -189,7 +189,7 @@ import {
   BButton
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useEventBus } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 
 const props = defineProps<{
   modelValue: boolean
@@ -201,7 +201,7 @@ const emit = defineEmits<{
 
 const store = useJorManagerStore()
 const { nodes } = storeToRefs(store)
-const emitter = useEventBus()
+const modalStore = useSpendingPasswordModalStore()
 
 // Form state
 const govActionId = ref('')
@@ -219,44 +219,70 @@ function formSignature() {
 }
 watch(formSignature, () => { requestId = '' }, { flush: 'sync' })
 
-function reviewVote() {
+async function reviewVote() {
   if (busy.value || !walletReady.value || !isValidGovActionId.value || feesAccountId.value === null ||
       !feeAccountOptions.value.some(option => option.value === feesAccountId.value) ||
       !coreNodes.value.length || coreNodes.value.some(node => !node.id || !nodeVotes.value[node.id])) return
   requestId ||= generateUUID()
-  emitter.emit('show-spending-password-modal', { action: 'submit-governance-vote', data: {
-    requestId, signature: formSignature(), generation: reviewGeneration,
-    request: { govActionId: govActionId.value.trim(),
+  const pending = {
+    requestId,
+    signature: formSignature(),
+    generation: reviewGeneration,
+    request: {
+      govActionId: govActionId.value.trim(),
       votes: coreNodes.value.map(node => ({ nodeId: node.id, vote: nodeVotes.value[node.id!] })),
-      feesAccountId: feesAccountId.value, rationale: rationale.value.trim() || null }
-  } })
-}
-
-async function onPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  if (data.action !== 'submit-governance-vote' || busy.value) return
-  const pending = data.originalData as { requestId: string; signature: string; generation: number; request: unknown }
-  if (!props.modelValue || !walletReady.value || pending.generation !== reviewGeneration ||
-      pending.requestId !== requestId || pending.signature !== formSignature() ||
-      !feeAccountOptions.value.some(option => option.value === feesAccountId.value) ||
-      !coreNodes.value.length ||
-      JSON.stringify(coreNodes.value.map(node => ({ nodeId: node.id, vote: nodeVotes.value[node.id!] }))) !==
-        JSON.stringify((pending.request as { votes: unknown[] }).votes)) return
-  busy.value = true
-  reviewError.value = ''
-  try {
-    const result = await store.submitGovernance(pending.requestId, pending.request, data.password)
-    if (result.state !== 'submitted' && result.state !== 'confirmed') {
-      throw new Error(`Transaction ${result.txId}: ${result.state}`)
+      feesAccountId: feesAccountId.value,
+      rationale: rationale.value.trim() || null
     }
-    if (pending.generation === reviewGeneration) {
-      store.toastInfo = { title: 'Vote submitted', message: result.txId }
-      emit('update:modelValue', false)
-    }
-  } catch (e) {
-    if (pending.generation === reviewGeneration) reviewError.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    if (pending.generation === reviewGeneration) busy.value = false
   }
+  const rawId = pending.request.govActionId
+  const shortGovId = rawId.length > 26 ? `${rawId.slice(0, 16)}…${rawId.slice(-8)}` : rawId
+  const feePayerText = feeAccountOptions.value.find(o => o.value === feesAccountId.value)?.text || `Account #${feesAccountId.value}`
+  const summaryValue = `${coreNodes.value.length} pool${coreNodes.value.length === 1 ? '' : 's'} (Yes: ${voteTally.value.YES}, No: ${voteTally.value.NO}, Abstain: ${voteTally.value.ABSTAIN}) • Fee payer: ${feePayerText}`
+
+  await modalStore.requestConfirmation({
+    action: 'submit-governance-vote',
+    actionLabel: 'Submit Governance Vote',
+    targetLabel: shortGovId,
+    summaryLabel: 'Votes & Fee',
+    summaryValue,
+    summaryTone: 'cyan',
+    onAuthorize: async (password) => {
+      if (
+        busy.value ||
+        !props.modelValue ||
+        !walletReady.value ||
+        pending.generation !== reviewGeneration ||
+        pending.requestId !== requestId ||
+        pending.signature !== formSignature() ||
+        !feeAccountOptions.value.some(option => option.value === feesAccountId.value) ||
+        !coreNodes.value.length ||
+        JSON.stringify(coreNodes.value.map(node => ({ nodeId: node.id, vote: nodeVotes.value[node.id!] }))) !==
+          JSON.stringify(pending.request.votes)
+      ) {
+        throw new Error('Vote selection or wallet state changed; review and submit again.')
+      }
+      busy.value = true
+      reviewError.value = ''
+      try {
+        const result = await store.submitGovernance(pending.requestId, pending.request, password)
+        if (result.state !== 'submitted' && result.state !== 'confirmed') {
+          throw new Error(`Transaction ${result.txId}: ${result.state}`)
+        }
+        if (pending.generation === reviewGeneration) {
+          store.toastInfo = { title: 'Vote submitted', message: result.txId }
+          emit('update:modelValue', false)
+        }
+      } catch (e) {
+        if (pending.generation === reviewGeneration) {
+          reviewError.value = e instanceof Error ? e.message : String(e)
+        }
+        throw e
+      } finally {
+        if (pending.generation === reviewGeneration) busy.value = false
+      }
+    }
+  })
 }
 
 const voteOptions = [
@@ -335,6 +361,7 @@ function initializeDefaultVotes() {
 }
 
 function resetForm() {
+  modalStore.cancelIfAction('submit-governance-vote')
   reviewGeneration++
   busy.value = false
   requestId = ''
@@ -361,7 +388,8 @@ watch(
 
 onMounted(() => {
   initializeDefaultVotes()
-  emitter.on('confirm-spending-password-with-action', onPasswordConfirmed)
 })
-onUnmounted(() => emitter.off('confirm-spending-password-with-action', onPasswordConfirmed))
+onUnmounted(() => {
+  modalStore.cancelIfAction('submit-governance-vote')
+})
 </script>

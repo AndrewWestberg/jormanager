@@ -440,13 +440,13 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { BButton } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { generateUUID } from '@/utils/filters'
-import { useEventBus } from '@/composables/useEventBus'
 import type { PoolRegistrationResult } from '@/types'
 
 const props = defineProps<{ nodeId: number }>()
 const store = useJorManagerStore()
-const emitter = useEventBus()
+const modalStore = useSpendingPasswordModalStore()
 const node = computed(() => store.nodes.find(item => item.id === props.nodeId) as
   | (typeof store.nodes[number] & { hostId: number; poolId?: string | null })
   | undefined)
@@ -551,7 +551,6 @@ type KeyResult = { requestId: string; target: Target; key: KeyView }
 type InstallResult = { requestId: string; target: Target; keyId: number; state: string; installedFingerprint: string | null; loadedFingerprint: string | null; reason: string }
 const installResult = ref<InstallResult | null>(null)
 const installError = ref('')
-let promptedAction: KeyAction | null = null
 let lastIntent = ''
 let lastRequestId = ''
 let clearingSecrets = false
@@ -580,7 +579,15 @@ const canSubmitRegistration = computed(() => !!node.value && store.connected && 
     ? registrationAction.value !== 'rotate'
     : (registrationAction.value === 'cancel' || registrationKeyId.value != null)))
 
-function requestRegistration() {
+function registrationActionLabel(action: RegistrationRequest['action']): string {
+  switch (action) {
+    case 'rotate': return 'Rotate Leios Voting Key'
+    case 'cancel': return 'Cancel Scheduled Retirement'
+    default: return 'Register Stake Pool'
+  }
+}
+
+async function requestRegistration() {
   if (!canSubmitRegistration.value || !node.value || !status.value?.target?.networkKey || registrationPayer.value == null) return
   const networkKey = status.value.target.networkKey
   const data: RegistrationRequest = {
@@ -589,12 +596,27 @@ function requestRegistration() {
     keyId: registrationAction.value === 'cancel' || status.value.era === 'conway' ? null : registrationKeyId.value,
     action: registrationAction.value
   }
-  emitter.emit('show-spending-password-modal', { action: 'submit-leios-registration', data })
+  const poolSuffix = node.value.poolId ? `${node.value.poolId.slice(0, 12)}…` : `node ${props.nodeId}`
+  const feePayerText = store.registrationFeesSelectOptions().find(opt => opt.value === data.feePayerAccountId)?.text || `Account #${data.feePayerAccountId}`
+  const summaryValue = data.keyId != null
+    ? `Key #${data.keyId} • Era ${data.era} • Fee payer: ${feePayerText}`
+    : `Era ${data.era} • Fee payer: ${feePayerText}`
+  await modalStore.requestConfirmation({
+    action: 'submit-leios-registration',
+    actionLabel: registrationActionLabel(data.action),
+    targetLabel: `${node.value.name} (${poolSuffix})`,
+    summaryLabel: 'Registration',
+    summaryValue,
+    summaryTone: data.action === 'cancel' ? 'amber' : 'cyan',
+    onAuthorize: (password) => submitRegistration(data, password)
+  })
 }
 
 async function submitRegistration(request: RegistrationRequest, password: string) {
   if (!canSubmitRegistration.value || request.requestId !== registrationRequestId || request.nodeId !== props.nodeId ||
-      request.hostId !== node.value?.hostId || request.poolId !== (node.value?.poolId ?? null) || request.era !== status.value?.era || request.networkKey !== status.value?.target?.networkKey) return
+      request.hostId !== node.value?.hostId || request.poolId !== (node.value?.poolId ?? null) || request.era !== status.value?.era || request.networkKey !== status.value?.target?.networkKey) {
+    throw new Error('Pool registration context changed; review and submit again.')
+  }
   registrationBusy.value = true
   registrationError.value = ''
   try {
@@ -609,17 +631,9 @@ async function submitRegistration(request: RegistrationRequest, password: string
     refresh()
   } catch (error) {
     registrationError.value = error instanceof Error ? error.message : String(error)
+    throw error
   } finally {
     registrationBusy.value = false
-  }
-}
-
-function onSpendingPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  if (data.action === 'submit-leios-registration') void submitRegistration(data.originalData as RegistrationRequest, data.password)
-  if (data.action === 'submit-leios-key' && promptedAction && data.originalData === promptedAction.requestId) {
-    const request = promptedAction
-    promptedAction = null
-    void submitKeyAction(request, data.password)
   }
 }
 
@@ -636,7 +650,26 @@ function canAct() {
   return targetReady() && !pending.value
 }
 
-function requestKeyAction(intent: KeyAction['intent'], keyId?: number) {
+function keyActionLabel(intent: KeyAction['intent']): string {
+  switch (intent) {
+    case 'prepare': return 'Prepare Leios Key'
+    case 'import': return 'Import Leios Signing Key'
+    case 'install': return 'Install Leios Key'
+  }
+}
+
+function keyActionSummary(intent: KeyAction['intent'], target: Target, keyId?: number): string {
+  switch (intent) {
+    case 'prepare':
+      return `Generate new Leios keypair on ${target.networkKey ?? 'network'}`
+    case 'import':
+      return `Import staged signing key envelope (${target.networkKey ?? 'network'})`
+    case 'install':
+      return `Install key #${keyId ?? '—'} on node ${target.nodeId}${sudoPassword.value ? ' (sudo staged)' : ''}`
+  }
+}
+
+async function requestKeyAction(intent: KeyAction['intent'], keyId?: number) {
   const target = selectedTarget()
   if (!target || !canAct() || (intent === 'import' && !signingKey.value)) return
   const request: KeyAction = {
@@ -652,8 +685,17 @@ function requestKeyAction(intent: KeyAction['intent'], keyId?: number) {
     lastRequestId = generateUUID()
   }
   request.requestId = lastRequestId
-  promptedAction = request
-  emitter.emit('show-spending-password-modal', { action: 'submit-leios-key', data: request.requestId })
+  const nodeName = node.value?.name ?? `Node #${props.nodeId}`
+  await modalStore.requestConfirmation({
+    action: 'submit-leios-key',
+    actionLabel: keyActionLabel(intent),
+    targetLabel: `${nodeName} @ Host #${target.hostId}`,
+    summaryLabel: 'Key Material',
+    summaryValue: keyActionSummary(intent, target, keyId),
+    summaryTone: intent === 'install' ? 'amber' : 'emerald',
+    preserveNote: intent === 'prepare' ? '' : 'Your staged key and sudo credentials remain intact.',
+    onAuthorize: (password) => submitKeyAction(request, password)
+  })
 }
 
 async function submitKeyAction(request: KeyAction, password: string) {
@@ -663,7 +705,9 @@ async function submitKeyAction(request: KeyAction, password: string) {
       (request.intent === 'import' && (request.signingKey !== signingKey.value ||
         request.publicKeyHex !== (publicKeyHex.value || undefined) ||
         request.proofOfPossessionHex !== (proofOfPossessionHex.value || undefined))) ||
-      (request.intent === 'install' && request.sudoPassword !== (sudoPassword.value || undefined))) return
+      (request.intent === 'install' && request.sudoPassword !== (sudoPassword.value || undefined))) {
+    throw new Error('Key action target or staged inputs changed; submit again.')
+  }
   pending.value = true
   actionError.value = ''; actionResult.value = ''; installError.value = ''; installResult.value = null
   const { generation: _generation, ...payload } = request
@@ -671,20 +715,22 @@ async function submitKeyAction(request: KeyAction, password: string) {
     request.intent === 'prepare' ? 'leios_key_prepared' : 'leios_key_imported'
   const { intent, ...installPayload } = payload
   try {
-    const response = store.socketRequest<KeyResult | InstallResult>(`/jormanager/leios/key/${intent}`, responseType,
-      { ...(intent === 'install' ? installPayload : payload), spendingPassword: password })
-    payload.signingKey = undefined; payload.sudoPassword = undefined
-    installPayload.signingKey = undefined; installPayload.sudoPassword = undefined
-    clearingSecrets = true
-    signingKey.value = ''; sudoPassword.value = ''
-    clearingSecrets = false
-    request.signingKey = undefined; request.sudoPassword = undefined
-    const result = await response
+    const result = await store.socketRequest<KeyResult | InstallResult>(
+      `/jormanager/leios/key/${intent}`,
+      responseType,
+      { ...(intent === 'install' ? installPayload : payload), spendingPassword: password }
+    )
     if (result.requestId !== request.requestId || result.target.nodeId !== request.target.nodeId ||
         result.target.hostId !== request.target.hostId || result.target.poolId !== request.target.poolId ||
         result.target.networkKey !== network || (intent === 'install' && (result as InstallResult).keyId !== request.keyId)) {
       throw new Error('Action target does not match')
     }
+    payload.signingKey = undefined; payload.sudoPassword = undefined
+    installPayload.signingKey = undefined; installPayload.sudoPassword = undefined
+    request.signingKey = undefined; request.sudoPassword = undefined
+    clearingSecrets = true
+    signingKey.value = ''; sudoPassword.value = ''
+    clearingSecrets = false
     if (intent === 'install') installResult.value = result as InstallResult
     else actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} prepared.`
     lastIntent = ''; lastRequestId = ''
@@ -693,6 +739,7 @@ async function submitKeyAction(request: KeyAction, password: string) {
     const message = error instanceof Error ? error.message : String(error)
     if (intent === 'install') installError.value = message
     else actionError.value = message
+    throw error
   } finally {
     pending.value = false
   }
@@ -703,24 +750,17 @@ function refresh() {
   store.requestLeiosStatus({ nodeId: props.nodeId, hostId: node.value.hostId, poolId: node.value.poolId || undefined })
 }
 
-function onPasswordModalHidden(data: { action: string }) {
-  if (data.action === 'submit-leios-key') {
-    promptedAction = null
-    signingKey.value = ''
-    sudoPassword.value = ''
-  }
-}
-
 onMounted(() => {
   refresh()
-  emitter.on('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
-  emitter.on('spending-password-modal-hidden', onPasswordModalHidden)
 })
 watch(() => store.connected, connected => { if (connected) refresh() })
 onUnmounted(() => {
-  emitter.off('spending-password-modal-hidden', onPasswordModalHidden)
-  promptedAction = null; signingKey.value = ''; sudoPassword.value = ''
-  emitter.off('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
+  modalStore.cancelIfAction('submit-leios-registration')
+  modalStore.cancelIfAction('submit-leios-key')
+  clearingSecrets = true
+  signingKey.value = ''
+  sudoPassword.value = ''
+  clearingSecrets = false
 })
 </script>
 

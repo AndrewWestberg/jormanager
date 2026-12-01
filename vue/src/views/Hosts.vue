@@ -839,23 +839,11 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { BButton } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
 import { generateUUID } from '@/utils/filters'
 import AddEditHostModal from '@/components/AddEditHostModal.vue'
 import type { Host } from '@/types'
-
-interface PendingFingerprintPayload {
-  requestId: string
-  hostId: number
-  action: 'reset' | 'accept'
-  fingerprint?: string | null
-}
-
-interface PendingDeleteHostPayload {
-  requestId: string
-  hostId: number
-  hostname: string
-}
 
 type HostHealthKind = 'healthy' | 'degraded' | 'unreachable' | 'blocked' | 'pending'
 
@@ -864,6 +852,7 @@ const DELETE_HOST_CONFIRM_ACTION = 'hosts-view-delete-host'
 
 const store = useJorManagerStore()
 const { connected, hosts, mismatchedHosts, nodes } = storeToRefs(store)
+const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
 const activeFilter = ref<'all' | 'healthy' | 'attention'>('all')
@@ -1110,97 +1099,98 @@ async function rerunSelectedHostPreflight() {
   }
 }
 
-function promptDeleteHost(host: Host) {
+async function promptDeleteHost(host: Host) {
   if (host.id == null || countNodesForHost(host) > 0) return
-  const payload: PendingDeleteHostPayload = {
-    requestId: generateUUID(),
-    hostId: host.id,
-    hostname: host.hostname
-  }
-  emitter.emit('show-spending-password-modal', {
+  const hostId = host.id
+  const requestId = generateUUID()
+  await modalStore.requestConfirmation({
     action: DELETE_HOST_CONFIRM_ACTION,
-    data: payload
+    actionLabel: 'Delete Host',
+    targetLabel: host.type === 'remote' ? `${host.hostname}:${host.sshPort}` : host.hostname,
+    summaryLabel: 'Host Removal',
+    summaryValue: `Remove ${host.hostname} from JorManager (0 nodes assigned)`,
+    summaryTone: 'amber',
+    onAuthorize: async (password) => {
+      deletingHostId.value = hostId
+      try {
+        await store.deleteHost(requestId, hostId, password)
+        store.requestHosts()
+      } finally {
+        deletingHostId.value = null
+      }
+    }
   })
 }
 
-function promptResetFingerprint(host: Host) {
+async function promptResetFingerprint(host: Host) {
   if (host.id == null) return
-  const payload: PendingFingerprintPayload = {
-    requestId: generateUUID(),
-    hostId: host.id,
-    action: 'reset'
-  }
-  emitter.emit('show-spending-password-modal', {
+  const hostId = host.id
+  const requestId = generateUUID()
+  const currentFp = host.sshFingerprint || host.sshMismatchFingerprint || 'SHA256 fingerprint'
+  await modalStore.requestConfirmation({
     action: FINGERPRINT_CONFIRM_ACTION,
-    data: payload
+    actionLabel: 'Reset SSH Host Key',
+    targetLabel: `${host.hostname}:${host.sshPort}`,
+    summaryLabel: 'SSH Fingerprint',
+    summaryValue: `Clear ${currentFp} (re-pin via TOFU on next connect)`,
+    summaryTone: 'amber',
+    onAuthorize: async (password) => {
+      submittingHostId.value = hostId
+      try {
+        await store.updateHostFingerprint(requestId, {
+          hostId,
+          action: 'reset',
+          spendingPassword: password
+        })
+        store.requestHosts()
+      } finally {
+        submittingHostId.value = null
+      }
+    }
   })
 }
 
-function promptAcceptFingerprint(host: Host) {
+async function promptAcceptFingerprint(host: Host) {
   if (host.id == null || !host.sshMismatchFingerprint) return
-  const payload: PendingFingerprintPayload = {
-    requestId: generateUUID(),
-    hostId: host.id,
-    action: 'accept',
-    fingerprint: host.sshMismatchFingerprint
-  }
-  emitter.emit('show-spending-password-modal', {
+  const hostId = host.id
+  const fingerprint = host.sshMismatchFingerprint
+  const requestId = generateUUID()
+  await modalStore.requestConfirmation({
     action: FINGERPRINT_CONFIRM_ACTION,
-    data: payload
+    actionLabel: 'Accept SSH Host Key',
+    targetLabel: `${host.hostname}:${host.sshPort}`,
+    summaryLabel: 'SSH Fingerprint',
+    summaryValue: fingerprint,
+    summaryTone: 'amber',
+    onAuthorize: async (password) => {
+      submittingHostId.value = hostId
+      try {
+        await store.updateHostFingerprint(requestId, {
+          hostId,
+          action: 'accept',
+          fingerprint,
+          spendingPassword: password
+        })
+        store.requestHosts()
+      } finally {
+        submittingHostId.value = null
+      }
+    }
   })
-}
-
-async function handleConfirmedPassword(event: unknown) {
-  const confirmed = event as {
-    action: string
-    password: string
-    originalData?: PendingFingerprintPayload | PendingDeleteHostPayload
-  }
-  if (confirmed?.action === FINGERPRINT_CONFIRM_ACTION && confirmed.originalData) {
-    const { requestId, hostId, action, fingerprint } = confirmed.originalData as PendingFingerprintPayload
-    submittingHostId.value = hostId
-    try {
-      await store.updateHostFingerprint(requestId, {
-        hostId,
-        action,
-        fingerprint,
-        spendingPassword: confirmed.password
-      })
-      store.requestHosts()
-    } catch {
-      // Error toast is already surfaced by handleMessage
-    } finally {
-      submittingHostId.value = null
-    }
-    return
-  }
-
-  if (confirmed?.action === DELETE_HOST_CONFIRM_ACTION && confirmed.originalData) {
-    const { requestId, hostId } = confirmed.originalData as PendingDeleteHostPayload
-    deletingHostId.value = hostId
-    try {
-      await store.deleteHost(requestId, hostId, confirmed.password)
-      store.requestHosts()
-    } catch {
-      // Error toast is already surfaced by handleMessage
-    } finally {
-      deletingHostId.value = null
-    }
-  }
 }
 
 onMounted(() => {
   store.requestHosts()
   store.requestHostDefaults()
   store.requestNodes()
-  emitter.on('confirm-spending-password-with-action', handleConfirmedPassword)
   ageTimer = window.setInterval(() => {
     nowMs.value = Date.now()
   }, 15000)
 })
 
 onUnmounted(() => {
-  emitter.off('confirm-spending-password-with-action', handleConfirmedPassword)
+  modalStore.cancelIfAction(FINGERPRINT_CONFIRM_ACTION)
+  modalStore.cancelIfAction(DELETE_HOST_CONFIRM_ACTION)
   if (ageTimer != null) {
     clearInterval(ageTimer)
     ageTimer = null

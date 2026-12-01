@@ -460,6 +460,7 @@ import {
   BFormCheckbox
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
 import { hex2ascii } from '@/utils/filters'
 import AddWalletEntryWizard from '@/components/AddWalletEntryWizard.vue'
@@ -468,6 +469,7 @@ import type { WalletItem } from '@/types'
 
 const store = useJorManagerStore()
 const { walletItems } = storeToRefs(store)
+const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
 const showAddWalletEntryWizard = ref(false)
@@ -477,27 +479,39 @@ const filter = ref<string>('')
 const typeFilter = ref<'all' | 'payment' | 'stake' | 'pledge' | 'address'>('all')
 const filterOn = ref<string[]>(['name', 'type', 'paymentAddr', 'stakingAddr'])
 const selectedClaimIds = ref<Set<number>>(new Set())
-const pendingAction = ref<string | null>(null)
 const stakingBusy = computed(() => store.stakingSubmitting)
 
 function resetStaking() {
   stakingAddressForm.value.stakingFeesAccount = null
 }
 
-function confirmStaking() {
+async function confirmStaking() {
   if (stakingBusy.value || !store.connected || !stakingTargetReady() || !stakingFeesAccountState.value) return
-  emitter.emit('show-spending-password-modal', { action: 'submit-wallet-stake' })
+  const formSnapshot = { ...stakingAddressForm.value }
+  const item = walletItems.value.find(entry => entry.id === formSnapshot.id)
+  if (!item) return
+  const feeOption = stakingFeesOptions.value.find(opt => opt.value === formSnapshot.stakingFeesAccount)
+  const stakeSuffix = item.stakingAddr ? ` (${item.stakingAddr.slice(0, 15)}…)` : ''
+  await modalStore.requestConfirmation({
+    action: 'submit-wallet-stake',
+    actionLabel: formSnapshot.isRegistration ? 'Register Staking Address' : 'Deregister Staking Address',
+    targetLabel: `${item.name}${stakeSuffix}`,
+    summaryLabel: 'Deposit & Fee',
+    summaryValue: `${formSnapshot.isRegistration ? '2 ADA deposit + tx fee' : '2 ADA deposit refund − tx fee'} • Fee payer: ${feeOption?.text || `Account #${formSnapshot.stakingFeesAccount}`}`,
+    summaryTone: formSnapshot.isRegistration ? 'emerald' : 'amber',
+    onAuthorize: async (password) => {
+      if (stakingBusy.value || !showStakingModal.value || !store.connected || !stakingTargetReady() || !stakingFeesAccountState.value) {
+        throw new Error('Staking form state changed; review and submit again.')
+      }
+      await store.updateStakingAddress({ ...formSnapshot, spendingPassword: password })
+    }
+  })
 }
 
 function stakingTargetReady() {
   const form = stakingAddressForm.value
   const item = walletItems.value.find(entry => entry.id === form.id)
   return !!item && item.stakingAddrRegistered === !form.isRegistration
-}
-
-function submitStaking(data: { password: string }) {
-  if (stakingBusy.value || !showStakingModal.value || !store.connected || !stakingTargetReady() || !stakingFeesAccountState.value) return
-  store.updateStakingAddress({ ...stakingAddressForm.value, spendingPassword: data.password })
 }
 
 watch(() => store.toastSuccess, toast => {
@@ -727,15 +741,38 @@ function claimMultipleClick() {
   }
 }
 
-function deleteItem(name: string) {
+async function deleteItem(name: string) {
   const item = findWalletItemByName(name)
   if (!item) return
-  emitter.emit('show-spending-password-modal', { action: 'delete-wallet-item', data: item.id })
+  await modalStore.requestConfirmation({
+    action: 'delete-wallet-item',
+    actionLabel: 'Delete Wallet Entry',
+    targetLabel: item.name,
+    summaryLabel: 'Entry & Balance',
+    summaryValue: `Remove ${item.type} entry • Balance ${formatAda(item.paymentAddrLovelace)}`,
+    summaryTone: 'rose',
+    preserveNote: 'Your wallet entries remain intact.',
+    onAuthorize: async (password) => {
+      await store.deleteWalletItem({
+        id: item.id,
+        spendingPassword: password
+      })
+    }
+  })
 }
 
-function backupClicked() {
-  pendingAction.value = 'backup'
-  emitter.emit('show-spending-password-modal', { action: 'backup' })
+async function backupClicked() {
+  await modalStore.requestConfirmation({
+    action: 'backup',
+    actionLabel: 'Download Key Backup',
+    targetLabel: 'Encrypted Key Archive (jormanager_backup.zip)',
+    summaryLabel: 'Archive Scope',
+    summaryValue: `Export ${walletItems.value.length} wallet entr${walletItems.value.length === 1 ? 'y' : 'ies'} & pool keys`,
+    summaryTone: 'amber',
+    onAuthorize: async (password) => {
+      await store.downloadBackup(password)
+    }
+  })
 }
 
 function registerStakingAddress(name: string) {
@@ -756,26 +793,14 @@ function deregisterStakingAddress(name: string) {
   showStakingModal.value = true
 }
 
-function onSpendingPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  if (data.action === 'submit-wallet-stake') {
-    void submitStaking(data)
-  } else if (data.action === 'backup') {
-    store.downloadBackup(data.password)
-  } else if (data.action === 'delete-wallet-item') {
-    store.deleteWalletItem({
-      id: data.originalData as number,
-      spendingPassword: data.password
-    })
-  }
-}
-
 onMounted(() => {
   store.fetchWalletItems()
-  emitter.on('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
 })
 
 onUnmounted(() => {
-  emitter.off('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
+  modalStore.cancelIfAction('submit-wallet-stake')
+  modalStore.cancelIfAction('delete-wallet-item')
+  modalStore.cancelIfAction('backup')
 })
 </script>
 
