@@ -1,7 +1,6 @@
 import { defineStore } from 'pinia'
 import SockJS from 'sockjs-client'
 import Stomp, { type Client as StompClient, type Message } from 'webstomp-client'
-import { orderBy, unionWith, findIndex, sortBy, find, filter, map, uniqBy } from 'lodash-es'
 import { generateUUID, lovelaceToAda } from '@/utils/filters'
 import JSONBIG from 'json-bigint'
 import type {
@@ -67,6 +66,35 @@ function staleLeios(value: LeiosStatusValue): LeiosStatusValue {
 interface SelectOption {
   value: string | number
   text: string
+}
+
+type SortablePrimitive = string | number | bigint | boolean
+
+function compareAscending(
+  aVal: SortablePrimitive | null | undefined,
+  bVal: SortablePrimitive | null | undefined
+): number {
+  if (aVal === bVal) return 0
+  if (Number.isNaN(aVal)) return Number.isNaN(bVal) ? 0 : 1
+  if (Number.isNaN(bVal)) return -1
+  if (aVal === undefined) return 1
+  if (bVal === undefined) return -1
+  if (aVal === null) return 1
+  if (bVal === null) return -1
+  if (aVal < bVal) return -1
+  if (aVal > bVal) return 1
+  return 0
+}
+
+function sortByKey<T, K extends keyof T>(
+  items: readonly (T & Record<K, SortablePrimitive | null | undefined>)[],
+  key: K,
+  order: 'asc' | 'desc' = 'asc'
+): T[] {
+  return [...items].sort((a, b) => {
+    const cmp = compareAscending(a[key], b[key])
+    return cmp === 0 ? 0 : order === 'desc' ? -cmp : cmp
+  })
 }
 
 interface JorManagerState {
@@ -233,80 +261,80 @@ export const useJorManagerStore = defineStore('jormanager', {
       state.hosts.filter((host) => host.type === 'remote' && Boolean(host.sshMismatchFingerprint)),
 
     hostSelectOptions: (state): SelectOption[] => {
-      return sortBy(
-        map(state.hosts, (host) => ({
+      return sortByKey(
+        state.hosts.map((host) => ({
           value: host.id!,
           text: host.hostname
         })),
-        ['text']
+        'text'
       )
     },
 
     epochSelectOptions: (state): SelectOption[] => {
-      return orderBy(
-        map(
-          uniqBy(state.blocks, (block) => block.epoch),
-          (block) => ({
+      const seenEpochs = new Set<number>()
+      const options: SelectOption[] = []
+      for (const block of state.blocks) {
+        if (!seenEpochs.has(block.epoch)) {
+          seenEpochs.add(block.epoch)
+          options.push({
             value: block.epoch,
             text: String(block.epoch)
           })
-        ),
-        ['text'],
-        ['desc']
-      )
+        }
+      }
+      return sortByKey(options, 'text', 'desc')
     },
 
     coreNodeSelectOptions: (state): SelectOption[] => {
-      return sortBy(
-        map(
-          filter(state.nodes, (node) => node.type !== 'relay'),
-          (node) => ({
+      return sortByKey(
+        state.nodes
+          .filter((node) => node.type !== 'relay')
+          .map((node) => ({
             value: node.name,
             text: node.name
-          })
-        ),
-        ['text']
+          })),
+        'text'
       )
     },
 
     stakingSKeys: (state): FileOption[] => {
-      return sortBy(
-        filter(state.files, (file) => /.*\.staking\.skey/i.test(file.text)),
-        ['text']
+      return sortByKey(
+        state.files.filter((file) => /.*\.staking\.skey/i.test(file.text)),
+        'text'
       )
     },
 
     stakingVKeys: (state): FileOption[] => {
-      return sortBy(
-        filter(state.files, (file) => /.*\.staking\.vkey/i.test(file.text)),
-        ['text']
+      return sortByKey(
+        state.files.filter((file) => /.*\.staking\.vkey/i.test(file.text)),
+        'text'
       )
     },
 
     paymentSKeys: (state): FileOption[] => {
-      return sortBy(
-        filter(state.files, (file) => /^[a-z0-9]*\.skey|.*\.payment\.skey/i.test(file.text)),
-        ['text']
+      return sortByKey(
+        state.files.filter((file) => /^[a-z0-9]*\.skey|.*\.payment\.skey/i.test(file.text)),
+        'text'
       )
     },
 
     paymentVKeys: (state): FileOption[] => {
-      return sortBy(
-        filter(state.files, (file) => /^[a-z0-9]*\.vkey|.*\.payment\.vkey/i.test(file.text)),
-        ['text']
+      return sortByKey(
+        state.files.filter((file) => /^[a-z0-9]*\.vkey|.*\.payment\.vkey/i.test(file.text)),
+        'text'
       )
     },
 
     genesisFiles: (state): FileOption[] => {
-      return sortBy(
-        filter(state.files, (file) => /.*genesis\.json/i.test(file.text)),
-        ['text']
+      return sortByKey(
+        state.files.filter((file) => /.*genesis\.json/i.test(file.text)),
+        'text'
       )
     },
 
     displayNodes: (state): DisplayNode[] => {
-      return map(state.nodes, (node) => {
-        const host = find(state.hosts, (h) => node.hostId === h.id)
+      return state.nodes.map((node) => {
+        const host = state.hosts.find((h) => node.hostId === h.id)
         return {
           id: node.id,
           color: node.color,
@@ -331,18 +359,18 @@ export const useJorManagerStore = defineStore('jormanager', {
       if (assetKeys.length === 0) return options
 
       return options.concat(
-        sortBy(
-          map(assetKeys, (assetKey) => ({
+        sortByKey(
+          assetKeys.map((assetKey) => ({
             value: assetKey,
             text: this.hex2ascii(assetKey.substring(assetKey.indexOf('.') + 1))
           })),
-          ['text']
+          'text'
         )
       )
     },
 
     paymentSelectOptions(): SelectOption[] {
-      return sortBy(this.walletItems.map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), ['text'])
+      return sortByKey(this.walletItems.map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), 'text')
     },
 
     registrationFeesSelectOptions(): SelectOption[] {
@@ -358,25 +386,25 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     feeAccountOptions(minimum: bigint): SelectOption[] {
-      return sortBy(this.walletItems.filter(item =>
+      return sortByKey(this.walletItems.filter(item =>
         item.type !== 'address' && item.hasPaymentKeys &&
         typeof item.paymentAddrLovelace === 'string' &&
         /^\d+$/.test(item.paymentAddrLovelace) && BigInt(item.paymentAddrLovelace) > minimum
-      ).map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), ['text'])
+      ).map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), 'text')
     },
 
     stakingSelectOptions(): SelectOption[] {
-      return sortBy(this.walletItems.filter(item => item.type === 'stake' || item.type === 'pledge')
-        .map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), ['text'])
+      return sortByKey(this.walletItems.filter(item => item.type === 'stake' || item.type === 'pledge')
+        .map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), 'text')
     },
 
     rewardsSelectOptions(): SelectOption[] {
-      return sortBy(this.walletItems.filter(item => item.type === 'stake')
-        .map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), ['text'])
+      return sortByKey(this.walletItems.filter(item => item.type === 'stake')
+        .map(item => ({ value: item.id, text: `${item.name} - ${lovelaceToAda(item.paymentAddrLovelace)}` })), 'text')
     },
 
     walletItemById(walletId: number): WalletItem {
-      return find(this.walletItems, (walletItem) => walletItem.id === walletId) ||
+      return this.walletItems.find((walletItem) => walletItem.id === walletId) ||
         { id: 0, name: '', paymentAddress: '', paymentAddrLovelace: '0', stakingAddrLovelace: '0', nativeAssetMap: {} }
     },
 
@@ -765,15 +793,19 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     setBlocks(blocks: Block[]) {
-      this.blocks = orderBy(blocks, ['slot'], ['desc'])
+      this.blocks = sortByKey(blocks, 'slot', 'desc')
     },
 
     addBlock(block: Block) {
-      this.blocks = orderBy(
-        unionWith([block], this.blocks, (first, second) => first.slot === second.slot),
-        ['slot'],
-        ['desc']
-      )
+      const seenSlots = new Set<number>()
+      const merged: Block[] = []
+      for (const candidate of [block, ...this.blocks]) {
+        if (!seenSlots.has(candidate.slot)) {
+          seenSlots.add(candidate.slot)
+          merged.push(candidate)
+        }
+      }
+      this.blocks = sortByKey(merged, 'slot', 'desc')
     },
 
     saveNodeStats(nodeStatEvents: NodeStatEvent[]) {
@@ -783,7 +815,7 @@ export const useJorManagerStore = defineStore('jormanager', {
 
         // Block height series
         if (nodeStats.blockHeight != null) {
-          const index = findIndex(this.blockHeightSeries, ['name', nodeStats.nodeName])
+          const index = this.blockHeightSeries.findIndex((s) => s.name === nodeStats.nodeName)
           if (index > -1) {
             const nextData = [...this.blockHeightSeries[index].data, [nodeStats.timestamp, nodeStats.blockHeight] as [number, number]].slice(-60)
             this.blockHeightSeries[index] = {
@@ -799,7 +831,7 @@ export const useJorManagerStore = defineStore('jormanager', {
               data: [[nodeStats.timestamp, nodeStats.blockHeight]]
             }
             this.blockHeightSeries.push(heightData)
-            this.blockHeightSeries = sortBy(this.blockHeightSeries, ['name'])
+            this.blockHeightSeries = sortByKey(this.blockHeightSeries, 'name')
             const newIndex = this.blockHeightSeries.findIndex(s => s.name === nodeStats.nodeName)
             this.nodeColors[newIndex] = nodeStats.color
             this.nodeColors = [...this.nodeColors]
@@ -808,7 +840,7 @@ export const useJorManagerStore = defineStore('jormanager', {
 
         // Peers series
         if (nodeStats.peers != null) {
-          const index1 = findIndex(this.peersSeries, ['name', nodeStats.nodeName])
+          const index1 = this.peersSeries.findIndex((s) => s.name === nodeStats.nodeName)
           if (index1 > -1) {
             const nextData = [...this.peersSeries[index1].data, [nodeStats.timestamp, nodeStats.peers] as [number, number]].slice(-60)
             this.peersSeries[index1] = {
@@ -821,7 +853,7 @@ export const useJorManagerStore = defineStore('jormanager', {
               name: nodeStats.nodeName,
               data: [[nodeStats.timestamp, nodeStats.peers]]
             })
-            this.peersSeries = sortBy(this.peersSeries, ['name'])
+            this.peersSeries = sortByKey(this.peersSeries, 'name')
           }
         }
 
@@ -868,7 +900,7 @@ export const useJorManagerStore = defineStore('jormanager', {
 
         // Incoming peers series
         if (nodeStats.incomingPeers != null) {
-          const index3 = findIndex(this.incomingPeersSeries, ['name', nodeStats.nodeName])
+          const index3 = this.incomingPeersSeries.findIndex((s) => s.name === nodeStats.nodeName)
           if (index3 > -1) {
             const nextData = [...this.incomingPeersSeries[index3].data, [nodeStats.timestamp, nodeStats.incomingPeers] as [number, number]].slice(-60)
             this.incomingPeersSeries[index3] = {
@@ -881,12 +913,12 @@ export const useJorManagerStore = defineStore('jormanager', {
               name: nodeStats.nodeName,
               data: [[nodeStats.timestamp, nodeStats.incomingPeers]]
             })
-            this.incomingPeersSeries = sortBy(this.incomingPeersSeries, ['name'])
+            this.incomingPeersSeries = sortByKey(this.incomingPeersSeries, 'name')
           }
         }
 
         // Txs processed series
-        const index4 = findIndex(this.txsProcessedSeries, ['name', nodeStats.nodeName])
+        const index4 = this.txsProcessedSeries.findIndex((s) => s.name === nodeStats.nodeName)
         if (index4 > -1) {
           if (nodeStats.txsProcessed != null && nodeStats.txsProcessed > 0) {
             const nextData = [...this.txsProcessedSeries[index4].data, [nodeStats.timestamp, nodeStats.txsProcessed] as [number, number]].slice(-60)
@@ -902,7 +934,7 @@ export const useJorManagerStore = defineStore('jormanager', {
               name: nodeStats.nodeName,
               data: [[nodeStats.timestamp, nodeStats.txsProcessed]]
             })
-            this.txsProcessedSeries = sortBy(this.txsProcessedSeries, ['name'])
+            this.txsProcessedSeries = sortByKey(this.txsProcessedSeries, 'name')
           }
         }
       }
@@ -1159,14 +1191,14 @@ export const useJorManagerStore = defineStore('jormanager', {
 
 
     restartNodeByName(nodeName: string) {
-      const node = find(this.nodes, ['name', nodeName])
+      const node = this.nodes.find((n) => n.name === nodeName)
       if (node) {
         this.sendMessage('/jormanager/restartnode', String(node.id))
       }
     },
 
     rotateKesByName(rotateRequest: { name: string; spendingPassword: string }) {
-      const node = find(this.nodes, ['name', rotateRequest.name])
+      const node = this.nodes.find((n) => n.name === rotateRequest.name)
       if (node) {
         this.sendMessage('/jormanager/rotatekes', { id: node.id, spendingPassword: rotateRequest.spendingPassword })
       }

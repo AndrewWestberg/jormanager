@@ -43,10 +43,19 @@ export function lovelaceToAda(lovelace: string | number | bigint | null, decimal
 }
 
 /**
- * Capitalize first letter of each word
+ * Convert a string to Start Case (strips apostrophes, splits camelCase, acronyms, digits,
+ * snake_case, and hyphens, and uppercases only each word's first character)
  */
 export function startCase(value: string): string {
-  return value.replace(/\b\w/g, (char) => char.toUpperCase())
+  const normalized = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['\u2019]/g, '')
+  const words = normalized.match(
+    /\p{Lu}{2,}(?=\p{Lu}\p{Ll}|[^\p{L}]|$)|\p{Lu}?\p{Ll}+|\p{Lu}+|[\p{Lo}\p{Lm}]+|\p{N}+/gu
+  )
+  if (!words) return ''
+  return words.map((word) => word[0].toUpperCase() + word.slice(1)).join(' ')
 }
 
 /**
