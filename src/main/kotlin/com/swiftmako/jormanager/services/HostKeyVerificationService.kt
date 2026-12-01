@@ -34,6 +34,8 @@ interface HostFingerprintStore {
     )
 
     fun clearMismatchIfNeeded(host: Host)
+
+    fun invalidateCache(hostId: Long? = null) {}
 }
 
 class InMemoryHostFingerprintStore : HostFingerprintStore {
@@ -112,15 +114,31 @@ class HostKeyVerificationService(
             isReadOnly = true
         }
 
+    private val pinnedFingerprintCache = ConcurrentHashMap<Long, String>()
+
     init {
         SSHClientPool.configureStore(this)
     }
 
+    override fun invalidateCache(hostId: Long?) {
+        if (hostId == null) {
+            pinnedFingerprintCache.clear()
+        } else {
+            pinnedFingerprintCache.remove(hostId)
+        }
+    }
+
     override fun resolvePinnedFingerprint(host: Host): String? {
         val hostId = host.id ?: return host.sshFingerprint
-        return readOnlyRequiresNewTx.execute {
-            hostRepository.findByIdOrNull(hostId)?.sshFingerprint
+        pinnedFingerprintCache[hostId]?.let { return it }
+        val resolved =
+            readOnlyRequiresNewTx.execute {
+                hostRepository.findByIdOrNull(hostId)?.sshFingerprint
+            }
+        if (resolved != null) {
+            pinnedFingerprintCache[hostId] = resolved
         }
+        return resolved
     }
 
     override fun recordFirstUseFingerprint(
@@ -147,10 +165,12 @@ class HostKeyVerificationService(
                                     sshMismatchFingerprint = null
                                 )
                             )
+                        pinnedFingerprintCache[hostId] = fingerprint
                         broadcastHosts = hostRepository.findAll(Sort.by(Sort.Direction.ASC, "hostname"))
                         log.info("Pinned TOFU SSH host key fingerprint for ${saved.hostname}:${saved.sshPort}: $fingerprint")
                         saved
                     } else if (SshFingerprints.matches(existingFp, fingerprint)) {
+                        pinnedFingerprintCache[hostId] = existingFp
                         if (current.sshMismatchFingerprint != null) {
                             val cleared = hostRepository.saveAndFlush(current.copy(sshMismatchFingerprint = null))
                             broadcastHosts = hostRepository.findAll(Sort.by(Sort.Direction.ASC, "hostname"))
@@ -159,6 +179,7 @@ class HostKeyVerificationService(
                             current
                         }
                     } else {
+                        pinnedFingerprintCache[hostId] = existingFp
                         val updated =
                             hostRepository.saveAndFlush(
                                 current.copy(sshMismatchFingerprint = fingerprint)

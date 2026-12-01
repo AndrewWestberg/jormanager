@@ -17,9 +17,12 @@ import io.mockk.*
 import java.io.IOException
 import java.math.BigInteger
 import java.util.Optional
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder
@@ -211,4 +214,179 @@ class WalletUtilsTest {
             unmockkObject(LedgerRepository)
         }
     }
+
+    @Test
+    fun `25-wallet refresh during sync and at 2-block lag batches query utxo and deduplicates stake queries`() =
+        runBlocking {
+            val f = Fixture()
+            val key = File(name = "payment.skey", content = "encrypted")
+            val entries25 =
+                (0 until 25).map { idx ->
+                    val rawAddrBytes = byteArrayOf(0x61) + ByteArray(28) { (idx + 1).toByte() }
+                    val canonicalBech32 = LedgerRepository.addressText(rawAddrBytes)
+                    val paymentAddr = if (idx % 3 == 0) canonicalBech32.uppercase() else canonicalBech32
+                    val type =
+                        when {
+                            idx < 5 -> "payment"
+                            idx % 2 == 0 -> "stake"
+                            else -> "pledge"
+                        }
+                    val stakingAddr = if (type == "payment") null else "stake1u_shared_${idx % 6}"
+                    WalletEntry(
+                        id = (idx + 1).toLong(),
+                        name = "wallet-$idx",
+                        type = type,
+                        paymentAddr = paymentAddr,
+                        paymentSkey = if (type != "pledge") key else null,
+                        stakingAddr = stakingAddr,
+                    )
+                }
+            every { f.wallets.findAllNotDeleted() } returns entries25
+
+            val utxoJsonEntries =
+                entries25.mapIndexed { idx, _ ->
+                    val rawAddrBytes = byteArrayOf(0x61) + ByteArray(28) { (idx + 1).toByte() }
+                    val addressField =
+                        if (idx % 2 == 0) {
+                            rawAddrBytes.joinToString("") { "%02x".format(it) }
+                        } else {
+                            LedgerRepository.addressText(rawAddrBytes)
+                        }
+                    val txHash = "%02x".format(idx + 1).repeat(32)
+                    val lovelace = (idx + 1) * 1_000_000L
+                    """"$txHash#0":{"address":"$addressField","value":{"lovelace":$lovelace}}"""
+                }
+            val batchedUtxoJson = "{${utxoJsonEntries.joinToString(",")}}"
+
+            every { f.staking.fromJson(any<String>()) } answers {
+                val raw = firstArg<String>()
+                if (raw == "[]") {
+                    emptyList()
+                } else {
+                    val stakeAddr = raw.substringAfter("addr=").substringBefore(";")
+                    val reward = raw.substringAfter("reward=").toBigInteger()
+                    listOf(StakeAddressInfo(stakeAddr, rewardAccountBalance = reward))
+                }
+            }
+
+            val cliCommands = CopyOnWriteArrayList<List<String>>()
+            val connection = mockk<HostConnection> {
+                every { commandArgs(any()) } answers {
+                    val args = firstArg<List<String>>()
+                    cliCommands += args
+                    when {
+                        "utxo" in args -> batchedUtxoJson
+                        "stake-address-info" in args -> {
+                            val addr = args[args.indexOf("--address") + 1]
+                            val groupIdx = addr.substringAfterLast('_').toInt()
+                            if (groupIdx == 5) "[]" else "addr=$addr;reward=${(groupIdx + 1) * 500_000L}"
+                        }
+                        "tip" in args -> """{"era":"Dijkstra","block":502,"hash":"${"ef".repeat(32)}","slot":12385}"""
+                        else -> error("Unexpected CLI command: $args")
+                    }
+                }
+            }
+
+            // Case 1: During sync (walletReady = false) -> 0 query tip, 1 multi-address query utxo, 6 deduplicated stake queries
+            val syncItems = f.utils.getWalletItems("--mainnet", "dijkstra", f.node, f.host, connection)
+            assertEquals(25, syncItems.size)
+            assertEquals(0, cliCommands.count { "tip" in it })
+            val syncUtxoCalls = cliCommands.filter { "utxo" in it }
+            assertEquals(1, syncUtxoCalls.size)
+            assertEquals(25, syncUtxoCalls.single().count { it == "--address" })
+            assertEquals(6, cliCommands.count { "stake-address-info" in it })
+            verify(exactly = 1) { f.cardano.networkKey(f.node) }
+
+            entries25.forEachIndexed { idx, entry ->
+                val item = syncItems[idx]
+                assertEquals(entry.id, item.id)
+                assertEquals(BigInteger.valueOf((idx + 1) * 1_000_000L), item.paymentAddrLovelace)
+                assertEquals(1L, item.paymentAddrUtxoCount)
+                if (entry.type == "payment") {
+                    assertEquals(false, item.stakingAddrRegistered)
+                    assertEquals(BigInteger.ZERO, item.stakingAddrLovelace)
+                } else {
+                    val groupIdx = idx % 6
+                    assertEquals(groupIdx != 5, item.stakingAddrRegistered)
+                    val expectedReward = if (groupIdx == 5) BigInteger.ZERO else BigInteger.valueOf((groupIdx + 1) * 500_000L)
+                    assertEquals(expectedReward, item.stakingAddrLovelace)
+                }
+            }
+
+            // Case 2: Wallet-ready at 2-block lag -> 1 query tip total (0 per-wallet query tip), 1 multi-address query utxo
+            cliCommands.clear()
+            val completePoint = ChainPoint("12345", "ab".repeat(32))
+            val observedPoint = ChainPoint("12385", "ef".repeat(32))
+            val laggingReadyState = ChainReadState("network", "syncing", "Following adopted chain", observedPoint, completePoint, true, "3")
+            every { f.coordinator.walletIndexState("network") } returns ChainIngestionCoordinator.WalletIndexState(laggingReadyState, 500L)
+            every { f.tipAdapter.fromJson(any<String>()) } returns QueryTip("dijkstra", block = 502L, hash = observedPoint.hash, slot = 12385L)
+
+            val lagItems = f.utils.getWalletItems("--mainnet", "dijkstra", f.node, f.host, connection)
+            assertEquals(syncItems, lagItems)
+            assertEquals(1, cliCommands.count { "tip" in it })
+            assertEquals(1, cliCommands.count { "utxo" in it })
+            assertEquals(6, cliCommands.count { "stake-address-info" in it })
+        }
+
+    @Test
+    fun `stake-address-info concurrency is bounded to 4 and fails closed on CLI failure`() =
+        runBlocking {
+            val f = Fixture()
+            val stakeAddresses = (1..24).map { "stake1u_distinct_${it % 12}" }
+            val active = AtomicInteger(0)
+            val maxActive = AtomicInteger(0)
+            val totalInvocations = AtomicInteger(0)
+            every { f.staking.fromJson(any<String>()) } answers {
+                val addr = firstArg<String>()
+                listOf(StakeAddressInfo(addr, rewardAccountBalance = BigInteger.TEN))
+            }
+            val connection = mockk<HostConnection> {
+                every { commandArgs(match { "stake-address-info" in it }) } answers {
+                    val args = firstArg<List<String>>()
+                    val addr = args[args.indexOf("--address") + 1]
+                    totalInvocations.incrementAndGet()
+                    val current = active.incrementAndGet()
+                    maxActive.accumulateAndGet(current, ::maxOf)
+                    try {
+                        Thread.sleep(35L)
+                        addr
+                    } finally {
+                        active.decrementAndGet()
+                    }
+                }
+            }
+
+            val result =
+                f.utils.getStakeAddressInfoByAddress(
+                    f.host,
+                    connection,
+                    "--mainnet",
+                    "--socket-path /node/default/db/socket",
+                    "dijkstra",
+                    stakeAddresses,
+                )
+            assertEquals(12, result.size)
+            assertEquals(12, totalInvocations.get())
+            assertTrue(maxActive.get() in 2..WalletUtils.STAKE_QUERY_CONCURRENCY, "Expected bounded concurrency in 2..4, got ${maxActive.get()}")
+
+            val failingConnection = mockk<HostConnection> {
+                every { commandArgs(match { "stake-address-info" in it }) } answers {
+                    val args = firstArg<List<String>>()
+                    val addr = args[args.indexOf("--address") + 1]
+                    if (addr.endsWith("_3")) throw IOException("stake query failed")
+                    addr
+                }
+            }
+            assertThrows<IOException> {
+                f.utils.getStakeAddressInfoByAddress(
+                    f.host,
+                    failingConnection,
+                    "--mainnet",
+                    "--socket-path /node/default/db/socket",
+                    "dijkstra",
+                    stakeAddresses,
+                )
+            }
+            Unit
+        }
 }
