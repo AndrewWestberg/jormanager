@@ -12,7 +12,9 @@ import com.swiftmako.jormanager.spring.config.Configuration
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
+import io.mockk.spyk
 import io.mockk.unmockkConstructor
+import io.mockk.verify
 import java.util.Optional
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -154,5 +156,87 @@ class CardanoRepositoryTest {
         } finally {
             unmockkConstructor(HostConnection::class)
         }
+    }
+
+    @Test
+    fun `networkKey caches file digests when unchanged and invalidates when node files or discriminator change`() {
+        val shelleySpy = spyk(moshi.adapter(GenesisShelley::class.java))
+        val configSpy = spyk(moshi.adapter(Config::class.java))
+        val cachedRepo = CardanoRepository(
+            moshi.adapter(QueryTip::class.java),
+            shelleySpy,
+            configSpy,
+            files,
+        )
+        val hashA = "a".repeat(64)
+        val hashB = "b".repeat(64)
+        val hashC = "c".repeat(64)
+        var shelleyContent =
+            """{
+                "activeSlotsCoeff":0.05,
+                "networkId":"Testnet",
+                "networkMagic":164,
+                "slotLength":1,
+                "epochLength":432000,
+                "slotsPerKESPeriod":129600,
+                "systemStart":"2026-10-18T00:00:00Z",
+                "maxKESEvolutions":62
+            }"""
+        var configContent =
+            """{
+                "RequiresNetworkMagic":"RequiresMagic",
+                "ByronGenesisHash":"$hashA",
+                "ShelleyGenesisHash":"$hashA",
+                "AlonzoGenesisHash":"$hashA",
+                "ConwayGenesisHash":"$hashA",
+                "DijkstraGenesisHash":"$hashA"
+            }"""
+        every { files.findById(2) } answers { Optional.of(File(id = 2, name = "shelley-genesis.json", content = shelleyContent)) }
+        every { files.findById(5) } answers { Optional.of(File(id = 5, name = "config.json", content = configContent)) }
+        every { files.findById(22) } returns Optional.of(
+            File(
+                id = 22,
+                name = "shelley-genesis-2.json",
+                content = shelleyContent.replace("2026-10-18T00:00:00Z", "2026-11-01T00:00:00Z"),
+            ),
+        )
+        every { files.findById(55) } returns Optional.of(
+            File(
+                id = 55,
+                name = "config-2.json",
+                content = configContent.replace(hashA, hashC),
+            ),
+        )
+
+        val key1 = cachedRepo.networkKey(node)
+        repeat(10) {
+            assertThat(cachedRepo.networkKey(node)).isEqualTo(key1)
+        }
+        verify(exactly = 1) { shelleySpy.fromJson(any<String>()) }
+        verify(exactly = 1) { configSpy.fromJson(any<String>()) }
+
+        // Discriminator change invalidates cached networkKey without re-parsing unchanged Shelley genesis
+        val keyDisc = cachedRepo.networkKey(node.copy(networkKeyDiscriminator = "fork-1"))
+        assertThat(keyDisc).isNotEqualTo(key1)
+        verify(exactly = 1) { shelleySpy.fromJson(any<String>()) }
+        verify(exactly = 2) { configSpy.fromJson(any<String>()) }
+
+        // Shelley content change invalidates both genesis digest and networkKey
+        shelleyContent = shelleyContent.replace("\"networkMagic\":164", "\"networkMagic\":165")
+        val keyShelleyChanged = cachedRepo.networkKey(node)
+        assertThat(keyShelleyChanged).isNotEqualTo(key1)
+        verify(exactly = 2) { shelleySpy.fromJson(any<String>()) }
+        verify(exactly = 3) { configSpy.fromJson(any<String>()) }
+
+        // Config content change invalidates networkKey
+        configContent = configContent.replace(hashA, hashB)
+        val keyConfigChanged = cachedRepo.networkKey(node)
+        assertThat(keyConfigChanged).isNotEqualTo(keyShelleyChanged)
+
+        // File ID changes invalidate immediately
+        val keyNewGenesisId = cachedRepo.networkKey(node.copy(genesisShelleyFileId = 22))
+        assertThat(keyNewGenesisId).isNotEqualTo(keyConfigChanged)
+        val keyNewConfigId = cachedRepo.networkKey(node.copy(configFileId = 55))
+        assertThat(keyNewConfigId).isNotEqualTo(keyConfigChanged)
     }
 }

@@ -67,9 +67,15 @@ class WalletFeeEstimatorTest {
         every { protocols.query(any(), any(), any(), any(), any(), any()) } returns params
         val token = NativeAsset("01", policy, n(9))
         val input = Utxo("11".repeat(32), 0, n(9_007_199_254_900_000L), if (asset) listOf(token) else emptyList())
-        every { wallets.getUtxos(any(), any(), any(), any(), any(), any()) } returns listOf(input)
+        every { wallets.getUtxosByAddress(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+            arg<Collection<String>>(5).associateWith { listOf(input) }
+        }
         every { wallets.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0L
-        every { wallets.getWalletItem(any(), any(), any(), any(), any(), any()) } returns mockk<WalletItem> { every { stakingAddrLovelace } returns n(2_000_000) }
+        coEvery { wallets.getStakeAddressInfoByAddress(any(), any(), any(), any(), any(), any()) } answers {
+            arg<Collection<String>>(5).associateWith { addr ->
+                listOf(StakeAddressInfo(addr, rewardAccountBalance = n(2_000_000)))
+            }
+        }
         val response = slot<Any>()
         every { messages.convertAndSend(any<String>(), capture(response)) } just Runs
         val protocolAdapter = mockk<JsonAdapter<ProtocolParameters>> {
@@ -199,4 +205,138 @@ class WalletFeeEstimatorTest {
     @Test fun assetChange() = checkEstimate(false, true, true)
 
     @Test fun multiClaim() = checkEstimate(true, false, false)
+
+    @Test
+    fun claimFeeBatchesCandidateUtxosAndDeduplicatesSharedStakingAddresses() {
+        val wallets = mockk<WalletUtils>()
+        val accounts = mockk<WalletRepository>()
+        val files = mockk<FileRepository>()
+        val nodes = mockk<NodeRepository>()
+        val hosts = mockk<HostRepository>()
+        val cardano = mockk<CardanoRepository>()
+        val protocols = mockk<ProtocolParametersRepository>()
+        val messages = mockk<SimpMessagingTemplate>()
+        val genesis = mockk<JsonAdapter<GenesisShelley>>()
+        val tip = mockk<JsonAdapter<QueryTip>>()
+        val node = mockk<Node>(relaxed = true) {
+            every { id } returns 1L
+            every { hostId } returns 1L
+            every { genesisShelleyFileId } returns 1L
+            every { name } returns "node"
+        }
+        val host = mockk<Host>(relaxed = true) {
+            every { id } returns 1L
+            every { nodeHomePath } returns "/node"
+            every { cardanoCliPath } returns "cli"
+        }
+        val key = File(1, "key", "{}")
+        val claimA = WalletEntry(10, "claimA", "stake", "claim-pay-a", stakingAddr = "stake-shared")
+        val claimB = WalletEntry(11, "claimB", "pledge", "claim-pay-b", stakingAddr = "stake-shared")
+        val claimC = WalletEntry(12, "claimC", "stake", "claim-pay-c", stakingAddr = "stake-unique")
+        val lowCandidate = WalletEntry(20, "low", "payment", "cand-low", paymentSkey = key)
+        val payerCandidate = WalletEntry(21, "payer", "payment", "cand-payer", paymentSkey = key)
+
+        every { nodes.findDefault() } returns node
+        every { hosts.findById(1L) } returns Optional.of(host)
+        every { files.findById(1L) } returns Optional.of(key)
+        every { accounts.findById(10L) } returns Optional.of(claimA)
+        every { accounts.findById(11L) } returns Optional.of(claimB)
+        every { accounts.findById(12L) } returns Optional.of(claimC)
+        every { accounts.findById(20L) } returns Optional.of(lowCandidate)
+        every { accounts.findById(21L) } returns Optional.of(payerCandidate)
+        every { genesis.fromJson(any<String>()) } returns mockk<GenesisShelley> {
+            every { networkId } returns "mainnet"
+            every { networkMagic } returns 1L
+        }
+        every { tip.fromJson(any<String>()) } returns QueryTip("babbage", hash = "aa".repeat(32), slot = 100)
+        every { cardano.getEra(any(), any(), any(), any()) } returns "babbage"
+        every { protocols.query(any(), any(), any(), any(), any(), any()) } returns params
+        val lowInput = Utxo("11".repeat(32), 0, n(500_000L), emptyList())
+        val payerInput = Utxo("22".repeat(32), 0, n(5_000_000L), emptyList())
+        every { wallets.getUtxosByAddress(any(), any(), any(), any(), any(), any(), any(), any()) } returns
+            mapOf("cand-low" to listOf(lowInput), "cand-payer" to listOf(payerInput))
+        every { wallets.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0L
+        coEvery { wallets.getStakeAddressInfoByAddress(any(), any(), any(), any(), any(), any()) } returns
+            mapOf(
+                "stake-shared" to listOf(StakeAddressInfo("stake-shared", rewardAccountBalance = n(2_000_000L))),
+                "stake-unique" to listOf(StakeAddressInfo("stake-unique", rewardAccountBalance = n(3_000_000L))),
+            )
+
+        val response = slot<Any>()
+        every { messages.convertAndSend(any<String>(), capture(response)) } just Runs
+        val protocolAdapter = mockk<JsonAdapter<ProtocolParameters>> {
+            every { fromJson(params) } returns null
+        }
+        val builder = WalletTransactionBuilder(json, protocolAdapter)
+        val controller = WalletController(wallets, accounts, files, nodes, hosts, tip, genesis, protocolAdapter, messages, cardano, protocols, mockk(), builder, json)
+
+        val destinations = listOf(
+            ToAccountFeeRequest("ada", 20, "", n(1_000_000L)),
+            ToAccountFeeRequest("ada", 21, "", n(4_000_000L)),
+        )
+        val request = CalculateFeeRequest(10, listOf(10, 11, 12), destinations, destinations.size, true, null, "dedup-claim")
+        var envelope = ""
+        var id = ""
+        val observedWithdrawals = mutableListOf<List<String>>()
+        mockkConstructor(HostConnection::class)
+        try {
+            every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } returns ""
+            every { anyConstructed<HostConnection>().commandReadFile(any()) } answers { envelope }
+            every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
+                val args = firstArg<List<String>>()
+                when {
+                    "calculate-min-required-utxo" in args -> "Lovelace 1000000"
+                    "calculate-min-fee" in args -> {
+                        val size = json
+                            .readTree(envelope)
+                            .path("cborHex")
+                            .asString()
+                            .length / 2
+                        val witnesses = args[args.indexOf("--witness-count") + 1].toInt()
+                        "${155381 + 44 * (size + witnesses * 110)} Lovelace"
+                    }
+                    "txid" in args -> id
+                    "build-raw" in args -> {
+                        val withdrawals = args.indices.filter { args[it] == "--withdrawal" }.map { args[it + 1] }
+                        observedWithdrawals += withdrawals
+                        val outputs = args.indices.filter { args[it] == "--tx-out" }.map { idx ->
+                            val parts = args[idx + 1].split('+')
+                            F.output(coin = parts[1].toLong())
+                        }
+                        val fee = args[args.indexOf("--fee") + 1].toLong()
+                        val body = F.map(
+                            listOf(
+                                F.integer(0) to F.array(F.input("22".repeat(32).hexToByteArray())),
+                                F.integer(1) to F.array(outputs),
+                                F.integer(2) to F.integer(fee),
+                            )
+                        )
+                        val hex = F.array(body, F.map(emptyList()), byteArrayOf(0xf5.toByte()), byteArrayOf(0xf6.toByte())).toHexString()
+                        id = SubmittedTransactionDecoder.decodeSubmitted(hex, "babbage").id
+                        envelope = """{"cborHex":"$hex"}"""
+                        ""
+                    }
+                    "tip" in args -> "{}"
+                    else -> ""
+                }
+            }
+
+            val method = WalletController::class.java.getDeclaredMethod("calculateTxFee", CalculateFeeRequest::class.java)
+            method.isAccessible = true
+            method.invoke(controller, request)
+
+            assertTrue(response.captured is SocketResponse.Success<*>)
+            verify(exactly = 1) {
+                wallets.getUtxosByAddress(any(), any(), any(), any(), any(), listOf("cand-low", "cand-payer"), node, any())
+            }
+            verify(exactly = 0) { wallets.getUtxos(any(), any(), any(), any(), any(), any()) }
+            verify(exactly = 0) { wallets.getWalletItem(any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 1) {
+                wallets.getStakeAddressInfoByAddress(any(), any(), any(), any(), any(), match { it.toList() == listOf("stake-shared", "stake-unique") })
+            }
+            assertEquals(listOf("stake-shared+2000000", "stake-unique+3000000"), observedWithdrawals.last())
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
 }
