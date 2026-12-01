@@ -1,0 +1,36 @@
+{
+  "version": "1.0",
+  "stitch": {
+    "projectId": "5956311067663603334",
+    "referenceScreen": {
+      "id": "5887036406794678272",
+      "route": "/nodes",
+      "title": "Nodes & Pools",
+      "deviceType": "DESKTOP",
+      "extractedAt": "2026-12-01T00:06:59.711Z"
+    },
+    "referenceScreens": [
+      {
+        "id": "4856715304232707185",
+        "route": "/",
+        "title": "Mission Control Dashboard",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-30T18:24:29.773Z"
+      },
+      {
+        "id": "7320116934000140247",
+        "route": "/hosts",
+        "title": "Hosts",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-12-01T00:06:47.247Z"
+      },
+      {
+        "id": "5887036406794678272",
+        "route": "/nodes",
+        "title": "Nodes & Pools",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-12-01T00:06:59.711Z"
+      }
+    ]
+  }
+}
