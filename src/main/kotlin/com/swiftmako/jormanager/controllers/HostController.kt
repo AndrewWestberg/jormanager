@@ -280,6 +280,7 @@ class HostController(
                         )
                     )
                 )
+                SSHClientPool.currentStore().invalidateCache(existingHost.id)
             } else {
                 hostRepository.save(
                     cleanSnapshot.applyTo(

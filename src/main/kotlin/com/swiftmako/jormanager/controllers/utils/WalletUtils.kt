@@ -20,6 +20,7 @@ import com.swiftmako.jormanager.model.StakeAddressInfo
 import com.swiftmako.jormanager.model.Utxo
 import com.swiftmako.jormanager.model.WalletItem
 import com.swiftmako.jormanager.model.toNativeAssetMap
+import com.swiftmako.jormanager.moshi.adapters.QueryUtxoJsonAdapter
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -32,7 +33,12 @@ import java.io.IOException
 import java.math.BigInteger
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
@@ -67,31 +73,64 @@ class WalletUtils
         private val cardanoRepository: CardanoRepository,
     ) {
         private val log by lazy { LoggerFactory.getLogger("WalletUtils") }
+        private val addressedUtxoJsonAdapter: QueryUtxoJsonAdapter =
+            (queryUtxoJsonAdapter as? QueryUtxoJsonAdapter) ?: QueryUtxoJsonAdapter()
 
         suspend fun getWalletItems(
             magicString: String,
             era: String
         ): List<WalletItem> {
-            val node = nodeRepository.findDefault() ?: throw IOException("No default node")
-            val host = hostRepository.findByIdOrNull(node.hostId) ?: throw IOException("Host for default node not found")
-            val connection = HostConnection(host, node)
-            val socket = "--socket-path ${host.nodeHomePath}/${node.name}/db/socket"
             val entries = walletRepository.findAllNotDeleted()
             if (entries.isEmpty()) return emptyList()
+            val node = nodeRepository.findDefault() ?: throw IOException("No default node")
+            val host = hostRepository.findByIdOrNull(node.hostId) ?: throw IOException("Host for default node not found")
+            return getWalletItems(magicString, era, node, host, entries = entries)
+        }
+
+        suspend fun getWalletItems(
+            magicString: String,
+            era: String,
+            node: Node,
+            host: Host,
+            connection: HostConnection = HostConnection(host, node),
+            entries: List<WalletEntry> = walletRepository.findAllNotDeleted(),
+        ): List<WalletItem> {
+            if (entries.isEmpty()) return emptyList()
+            val socket = "--socket-path ${host.nodeHomePath}/${node.name}/db/socket"
             val network = cardanoRepository.networkKey(node)
-            val indexedByAddress =
-                indexedUtxosIfCurrent(
-                    network = network,
+            val utxosByAddress =
+                getUtxosByAddress(
                     host = host,
                     hostConnection = connection,
                     magicString = magicString,
                     socketPath = socket,
                     era = era,
-                    addresses = entries.mapTo(LinkedHashSet()) { it.paymentAddr }
+                    paymentAddresses = entries.map { it.paymentAddr },
+                    node = node,
+                    networkKey = network,
+                )
+            val stakeAddresses =
+                entries
+                    .filter { it.type == "stake" || it.type == "pledge" }
+                    .mapTo(LinkedHashSet()) { requireNotNull(it.stakingAddr) }
+            val stakeInfoByAddress =
+                getStakeAddressInfoByAddress(
+                    host = host,
+                    hostConnection = connection,
+                    magicString = magicString,
+                    socketPath = socket,
+                    era = era,
+                    addresses = stakeAddresses,
                 )
             return entries.map { entry ->
-                val confirmedUtxos = indexedByAddress?.let { it[entry.paymentAddr].orEmpty() }
-                getWalletItem(host, connection, magicString, socket, era, entry, confirmedUtxos, network).also { delay(1L) }
+                val utxos = utxosByAddress[entry.paymentAddr].orEmpty()
+                val stakingInfo =
+                    if (entry.type == "stake" || entry.type == "pledge") {
+                        stakeInfoByAddress[requireNotNull(entry.stakingAddr)].orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                buildWalletItem(entry, utxos, stakingInfo)
             }
         }
 
@@ -107,26 +146,35 @@ class WalletUtils
         ): WalletItem {
             val utxos =
                 if (preloadedConfirmedUtxos != null && preloadedNetwork != null) {
-                    ledgerDao.liveUtxos(preloadedNetwork, walletEntry.paymentAddr, preloadedConfirmedUtxos)
+                    val normalizedAddr = QueryUtxoJsonAdapter.normalizeAddress(walletEntry.paymentAddr)
+                    ledgerDao.liveUtxos(preloadedNetwork, normalizedAddr, preloadedConfirmedUtxos)
                 } else {
                     getUtxos(host, hostConnection, magicString, socketPath, era, walletEntry.paymentAddr)
                 }
 
-            val start = System.currentTimeMillis()
             val stakingInfo =
                 if (walletEntry.type == "stake" || walletEntry.type == "pledge") {
-                    getStakeAddressInfo(host, hostConnection, magicString, socketPath, era, requireNotNull(walletEntry.stakingAddr))
+                    queryTimedStakeAddressInfo(
+                        host,
+                        hostConnection,
+                        magicString,
+                        socketPath,
+                        era,
+                        requireNotNull(walletEntry.stakingAddr),
+                    )
                 } else {
                     emptyList()
                 }
+            return buildWalletItem(walletEntry, utxos, stakingInfo)
+        }
+
+        private fun buildWalletItem(
+            walletEntry: WalletEntry,
+            utxos: List<Utxo>,
+            stakingInfo: List<StakeAddressInfo>,
+        ): WalletItem {
             val stakingAddrLovelace = stakingInfo.takeIf { it.isNotEmpty() }?.sumByBigInteger { it.rewardAccountBalance }
-
-            (System.currentTimeMillis() - start).takeIf { it > 1000L }?.let {
-                log.warn("stakeAddressInfo: ${walletEntry.stakingAddr}, ${it}ms")
-            }
-
             val stakingAddrRegistered = stakingAddrLovelace != null
-
             return WalletItem(
                 walletEntry.id!!,
                 walletEntry.name,
@@ -140,6 +188,50 @@ class WalletUtils
                 stakingAddrLovelace ?: BigInteger.ZERO,
                 utxos.toNativeAssetMap(),
             )
+        }
+
+        private fun queryTimedStakeAddressInfo(
+            host: Host,
+            hostConnection: HostConnection,
+            magicString: String,
+            socketPath: String,
+            era: String,
+            address: String,
+        ): List<StakeAddressInfo> {
+            val start = System.currentTimeMillis()
+            val stakingInfo = getStakeAddressInfo(host, hostConnection, magicString, socketPath, era, address)
+            (System.currentTimeMillis() - start).takeIf { it > 1000L }?.let {
+                log.warn("stakeAddressInfo: $address, ${it}ms")
+            }
+            return stakingInfo
+        }
+
+        suspend fun getStakeAddressInfoByAddress(
+            host: Host,
+            hostConnection: HostConnection,
+            magicString: String,
+            socketPath: String,
+            era: String,
+            addresses: Collection<String>,
+        ): Map<String, List<StakeAddressInfo>> {
+            val uniqueAddresses = addresses.toCollection(LinkedHashSet())
+            if (uniqueAddresses.isEmpty()) return emptyMap()
+            if (uniqueAddresses.size == 1) {
+                val single = uniqueAddresses.single()
+                return mapOf(single to queryTimedStakeAddressInfo(host, hostConnection, magicString, socketPath, era, single))
+            }
+            val semaphore = Semaphore(STAKE_QUERY_CONCURRENCY)
+            return coroutineScope {
+                uniqueAddresses
+                    .map { address ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                address to queryTimedStakeAddressInfo(host, hostConnection, magicString, socketPath, era, address)
+                            }
+                        }
+                    }.awaitAll()
+                    .toMap()
+            }
         }
 
         fun getStakeAddressInfo(
@@ -221,13 +313,35 @@ class WalletUtils
             socketPath: String,
             era: String,
             paymentAddr: String,
-        ): List<Utxo> {
-            val node = nodeRepository.findDefault() ?: throw IOException("No default node")
+        ): List<Utxo> =
+            getUtxosByAddress(
+                host = host,
+                hostConnection = hostConnection,
+                magicString = magicString,
+                socketPath = socketPath,
+                era = era,
+                paymentAddresses = listOf(paymentAddr),
+            )[paymentAddr].orEmpty()
+
+        fun getUtxosByAddress(
+            host: Host,
+            hostConnection: HostConnection,
+            magicString: String,
+            socketPath: String,
+            era: String,
+            paymentAddresses: Collection<String>,
+            node: Node? = null,
+            networkKey: String? = null,
+        ): Map<String, List<Utxo>> {
+            if (paymentAddresses.isEmpty()) return emptyMap()
+            val targetNode = node ?: (nodeRepository.findDefault() ?: throw IOException("No default node"))
             require(
-                node.hostId == host.id &&
-                    socketPath == "--socket-path ${host.nodeHomePath}/${node.name}/db/socket"
+                targetNode.hostId == host.id &&
+                    socketPath == "--socket-path ${host.nodeHomePath}/${targetNode.name}/db/socket"
             ) { "Wallet target node changed" }
-            val network = cardanoRepository.networkKey(node)
+            val network = networkKey ?: cardanoRepository.networkKey(targetNode)
+            val normalizedByRaw = paymentAddresses.associateWith { QueryUtxoJsonAdapter.normalizeAddress(it) }
+            val uniqueNormalized = LinkedHashSet(normalizedByRaw.values)
             val indexed =
                 indexedUtxosIfCurrent(
                     network = network,
@@ -236,16 +350,47 @@ class WalletUtils
                     magicString = magicString,
                     socketPath = socketPath,
                     era = era,
-                    addresses = setOf(paymentAddr)
+                    addresses = uniqueNormalized,
                 )
             if (indexed != null) {
-                return ledgerDao.liveUtxos(network, paymentAddr, indexed[paymentAddr].orEmpty())
+                val liveByNormalized =
+                    uniqueNormalized.associateWith { normAddr ->
+                        ledgerDao.liveUtxos(network, normAddr, indexed[normAddr].orEmpty())
+                    }
+                return normalizedByRaw.mapValues { (_, normAddr) -> liveByNormalized[normAddr].orEmpty() }
             }
-            val args = listOf(host.cardanoCliPath, era, "query", "utxo", "--address", paymentAddr) +
+            val addressArgs = uniqueNormalized.flatMap { listOf("--address", it) }
+            val args = listOf(host.cardanoCliPath, era, "query", "utxo") +
+                addressArgs +
                 magicString.split(" ") + socketPath.split(" ") + "--output-json"
-            val confirmed = queryUtxoJsonAdapter.fromJson(hostConnection.commandArgs(args))
-                ?: throw IOException("Invalid UTxO response")
-            return ledgerDao.liveUtxos(network, paymentAddr, confirmed)
+            val rawJson = hostConnection.commandArgs(args)
+            val confirmedByNormalized: Map<String, List<Utxo>> =
+                if (uniqueNormalized.size == 1 && queryUtxoJsonAdapter !is QueryUtxoJsonAdapter) {
+                    val confirmed = queryUtxoJsonAdapter.fromJson(rawJson) ?: throw IOException("Invalid UTxO response")
+                    mapOf(uniqueNormalized.single() to confirmed)
+                } else {
+                    val addressed =
+                        addressedUtxoJsonAdapter.fromJsonWithAddresses(rawJson)
+                            ?: throw IOException("Invalid UTxO response")
+                    val grouped = LinkedHashMap<String, MutableList<Utxo>>()
+                    uniqueNormalized.forEach { grouped[it] = mutableListOf() }
+                    for (entry in addressed) {
+                        val ownerAddress =
+                            entry.address
+                                ?: if (uniqueNormalized.size == 1) {
+                                    uniqueNormalized.single()
+                                } else {
+                                    throw IOException("Multi-address UTxO response omitted output address for ${entry.utxo.hash}#${entry.utxo.ix}")
+                                }
+                        grouped.getOrPut(ownerAddress) { mutableListOf() }.add(entry.utxo)
+                    }
+                    grouped
+                }
+            val liveByNormalized =
+                uniqueNormalized.associateWith { normAddr ->
+                    ledgerDao.liveUtxos(network, normAddr, confirmedByNormalized[normAddr].orEmpty())
+                }
+            return normalizedByRaw.mapValues { (_, normAddr) -> liveByNormalized[normAddr].orEmpty() }
         }
 
         /**
@@ -458,6 +603,7 @@ class WalletUtils
 
         companion object {
             const val S = "4b38652a506b513742655764375270794e3273473961596266670a"
+            const val STAKE_QUERY_CONCURRENCY = 4
             private const val MAX_INDEX_LAG_BLOCKS = 1L
             private val HEX_REGEX = Regex("^[0-9a-fA-F]+$")
             private val REFERENCE_SCRIPT_SIZE_REGEX = Regex("Reference inputs scripts size is ([0-9]+) bytes\\.")

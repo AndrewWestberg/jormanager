@@ -67,23 +67,57 @@ object LedgerRepository {
     fun queryUtxos(
         network: String,
         addresses: Set<String>
-    ): Map<String, List<Utxo>> =
-        transaction {
-            if (addresses.isEmpty()) return@transaction emptyMap()
-            (LedgerUtxosTable innerJoin LedgerTable)
-                .selectAll()
-                .where {
+    ): Map<String, List<Utxo>> {
+        if (addresses.isEmpty()) return emptyMap()
+        return transaction {
+            val utxoRows = (LedgerUtxosTable innerJoin LedgerTable)
+                .select(
+                    LedgerUtxosTable.id,
+                    LedgerTable.address,
+                    LedgerUtxosTable.txId,
+                    LedgerUtxosTable.txIx,
+                    LedgerUtxosTable.lovelace,
+                ).where {
                     (LedgerUtxosTable.networkKey eq network) and (LedgerTable.address inList addresses) and
                         LedgerUtxosTable.spendingInclusionId.isNull()
-                }.map { row ->
-                    val assets = (LedgerUtxoAssetsTable innerJoin LedgerAssetsTable)
-                        .selectAll()
-                        .where {
-                            LedgerUtxoAssetsTable.ledgerUtxoId eq row[LedgerUtxosTable.id].value
-                        }.map { asset -> NativeAsset(asset[LedgerAssetsTable.name], asset[LedgerAssetsTable.policy], BigInteger(asset[LedgerUtxoAssetsTable.amount])) }
-                    row[LedgerTable.address] to Utxo(row[LedgerUtxosTable.txId], row[LedgerUtxosTable.txIx].toLong(), BigInteger(row[LedgerUtxosTable.lovelace]), assets)
-                }.groupBy({ it.first }, { it.second })
+                }.toList()
+            if (utxoRows.isEmpty()) return@transaction emptyMap()
+            val utxoIds = utxoRows.map { it[LedgerUtxosTable.id].value }
+            val assetsByUtxoId = HashMap<Long, MutableList<NativeAsset>>(utxoIds.size)
+            (LedgerUtxoAssetsTable innerJoin LedgerAssetsTable)
+                .select(
+                    LedgerUtxoAssetsTable.ledgerUtxoId,
+                    LedgerAssetsTable.name,
+                    LedgerAssetsTable.policy,
+                    LedgerUtxoAssetsTable.amount,
+                ).where {
+                    LedgerUtxoAssetsTable.ledgerUtxoId inList utxoIds
+                }.orderBy(LedgerUtxoAssetsTable.id to SortOrder.ASC)
+                .forEach { asset ->
+                    assetsByUtxoId
+                        .getOrPut(asset[LedgerUtxoAssetsTable.ledgerUtxoId]) { ArrayList() }
+                        .add(
+                            NativeAsset(
+                                asset[LedgerAssetsTable.name],
+                                asset[LedgerAssetsTable.policy],
+                                BigInteger(asset[LedgerUtxoAssetsTable.amount]),
+                            ),
+                        )
+                }
+            utxoRows.groupBy(
+                keySelector = { it[LedgerTable.address] },
+                valueTransform = { row ->
+                    val utxoId = row[LedgerUtxosTable.id].value
+                    Utxo(
+                        row[LedgerUtxosTable.txId],
+                        row[LedgerUtxosTable.txIx].toLong(),
+                        BigInteger(row[LedgerUtxosTable.lovelace]),
+                        assetsByUtxoId[utxoId] ?: emptyList(),
+                    )
+                },
+            )
         }
+    }
 
     fun seedGenesis(
         network: String,

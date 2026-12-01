@@ -372,4 +372,71 @@ class WalletSubmissionTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun claimSubmissionDeduplicatesSharedPaymentAndStakingAddressesUnderSubmissionLock() {
+        val f = Fixture("dijkstra")
+        val lowAddress = Bech32.encode("addr_test", byteArrayOf(0x60) + ByteArray(28) { 0x33 })
+        val lowCandidate = WalletEntry(3, "low", "payment", lowAddress, paymentSkey = f.key)
+        val duplicatePaymentCandidate = WalletEntry(4, "dup-payer", "payment", f.fundsAddress, paymentSkey = f.key)
+        val sharedStakeSecond = WalletEntry(5, "stake-dup", "pledge", f.stakeAddress, stakingAddr = "stake-address", stakingSkey = f.key, stakingVkey = f.key)
+        val otherStake = WalletEntry(6, "stake-other", "stake", f.stakeAddress, stakingAddr = "stake-other", stakingSkey = f.key, stakingVkey = f.key)
+
+        every { f.accounts.findById(3) } returns Optional.of(lowCandidate)
+        every { f.accounts.findById(4) } returns Optional.of(duplicatePaymentCandidate)
+        every { f.accounts.findById(5) } returns Optional.of(sharedStakeSecond)
+        every { f.accounts.findById(6) } returns Optional.of(otherStake)
+
+        every { f.wallets.getUtxosByAddress(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+            val addrs = arg<Collection<String>>(5)
+            addrs.associateWith { addr ->
+                when (addr) {
+                    lowAddress -> listOf(Utxo("99".repeat(32), 0, n(500_000), emptyList()))
+                    else -> f.ledger.liveUtxos("network", addr, f.roots.getValue(addr))
+                }
+            }
+        }
+        coEvery { f.wallets.getStakeAddressInfoByAddress(any(), any(), any(), any(), any(), any()) } answers {
+            arg<Collection<String>>(5).associateWith { addr ->
+                when (addr) {
+                    "stake-address" -> listOf(StakeAddressInfo("stake-address", rewardAccountBalance = n(2_000_000)))
+                    "stake-other" -> listOf(StakeAddressInfo("stake-other", rewardAccountBalance = n(3_000_000)))
+                    else -> emptyList()
+                }
+            }
+        }
+
+        f.run {
+            val request = SubmitTransactionRequest(
+                spendingPassword = "secret",
+                fromId = 2,
+                fromIds = listOf(2, 5, 6),
+                txFee = n(200_000),
+                tokenKeepFee = BigInteger.ZERO,
+                toAccounts = listOf(
+                    ToAccount("ada", 3, "", n(1_000_000), null, BigInteger.ZERO),
+                    ToAccount("ada", 1, "", n(2_000_000), null, BigInteger.ZERO),
+                    ToAccount("ada", 4, "", n(1_800_000), null, BigInteger.ZERO),
+                ),
+                isClaim = true,
+                metadata = null,
+            )
+            val result = f.controller.submitTransaction(request)
+            assertTrue(result is SocketResponse.Success)
+            verify(exactly = 1) {
+                f.wallets.getUtxosByAddress(any(), any(), any(), any(), any(), listOf(lowAddress, f.fundsAddress), f.node, any())
+            }
+            verify(exactly = 0) { f.wallets.getUtxos(any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 1) {
+                f.wallets.getStakeAddressInfoByAddress(any(), any(), any(), any(), any(), listOf("stake-address", "stake-other"))
+            }
+            verify(exactly = 0) { f.wallets.getStakeAddressInfo(any(), any(), any(), any(), any(), any()) }
+
+            val buildCmd = f.commands.last { "build-raw" in it }
+            val withdrawals = buildCmd.indices.filter { buildCmd[it] == "--withdrawal" }.map { buildCmd[it + 1] }
+            assertEquals(listOf("stake-address+2000000", "stake-other+3000000"), withdrawals)
+            val signCmd = f.commands.last { "sign" in it }
+            assertEquals(3, signCmd.count { it == "--signing-key-file" })
+        }
+    }
 }
