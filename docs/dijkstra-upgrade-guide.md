@@ -18,7 +18,7 @@ If startup reports that `BatchEffectProjector` needs `com.fasterxml.jackson.data
 
 Earlier Jackson migration checks covered selected tests and isolated mapper/message behavior; they did not establish selected-file provisioning or release qualification.
 
-Moshi remains in use for node/CLI models and registers `JodaDateTimeAdapter` explicitly for `DateTime`, not through annotated method discovery. This prevents a compiler-generated `Object` bridge from treating ordinary config keys as dates. A `ChainMonitor` error such as `Invalid format: "AlonzoGenesisFile"` requires the corrected application build, not changes to genesis dates or configuration keys. Local verification parsed the installed Musashi config and Shelley genesis through the application factory; date parsing, serialization and null handling are covered by focused regressions. This does not establish live chain synchronization.
+Moshi remains in use for node/CLI models and registers `OffsetDateTimeAdapter` explicitly for `OffsetDateTime`, not through annotated method discovery. This prevents a compiler-generated `Object` bridge from treating ordinary config keys as dates. A `ChainMonitor` error such as `Invalid format: "AlonzoGenesisFile"` requires the corrected application build, not changes to genesis dates or configuration keys. Local verification parsed the installed Musashi config and Shelley genesis through the application factory; date parsing, serialization and null handling are covered by focused regressions. This does not establish live chain synchronization.
 
 
 ## Before upgrading the application

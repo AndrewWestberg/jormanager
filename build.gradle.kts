@@ -83,7 +83,6 @@ dependencies {
 
     implementation("com.squareup.moshi:moshi-kotlin:${Versions.MOSHI}")
     implementation("com.squareup.retrofit2:converter-moshi:${Versions.RETROFIT}")
-    implementation("joda-time:joda-time:${Versions.JODA_TIME}")
 
     implementation("io.ktor:ktor-network:${Versions.KTOR}")
 

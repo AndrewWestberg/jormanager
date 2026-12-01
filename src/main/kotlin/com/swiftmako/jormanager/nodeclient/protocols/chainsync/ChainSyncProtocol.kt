@@ -23,6 +23,9 @@ import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.services.PooltoolService
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.floor
 import kotlin.coroutines.CoroutineContext
@@ -43,9 +46,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.crypto.digests.Blake2bDigest
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import org.joda.time.DateTime
-import org.joda.time.DateTimeZone
-import org.joda.time.format.ISODateTimeFormat
 import org.slf4j.LoggerFactory
 
 class ChainSyncProtocol(
@@ -66,6 +66,11 @@ class ChainSyncProtocol(
     CoroutineScope {
     companion object {
         const val MAX_IN_FLIGHT = NetworkChainSession.MAX_BATCH_SIZE
+
+        private val POOLTOOL_TIMESTAMP_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSX", Locale.ROOT).withZone(ZoneOffset.UTC)
+
+        internal fun formatPooltoolTimestamp(epochMillis: Long): String = POOLTOOL_TIMESTAMP_FORMATTER.format(Instant.ofEpochMilli(epochMillis))
     }
 
     private class PendingUpdate(
@@ -670,7 +675,7 @@ class ChainSyncProtocol(
             lastNodeVersionTime = now
         }
         try {
-            val at = DateTime(now, DateTimeZone.UTC).toString(ISODateTimeFormat.dateTime())
+            val at = formatPooltoolTimestamp(now)
             val stats =
                 PooltoolStats(
                     apiKey = pooltoolApiKey,

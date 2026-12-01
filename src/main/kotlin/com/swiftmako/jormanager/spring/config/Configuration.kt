@@ -22,12 +22,13 @@ import com.swiftmako.jormanager.model.metadata.pool.ExtendedMetadata
 import com.swiftmako.jormanager.model.tx.TxSigned
 import com.swiftmako.jormanager.moshi.adapters.BigDecimalAdapter
 import com.swiftmako.jormanager.moshi.adapters.BigIntegerAdapter
-import com.swiftmako.jormanager.moshi.adapters.JodaDateTimeAdapter
+import com.swiftmako.jormanager.moshi.adapters.OffsetDateTimeAdapter
 import com.swiftmako.jormanager.moshi.adapters.QueryUtxoJsonAdapter
 import com.swiftmako.jormanager.services.PooltoolService
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import java.math.BigDecimal
+import java.time.OffsetDateTime
 import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -36,7 +37,6 @@ import liquibase.integration.spring.SpringLiquibase
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import org.jetbrains.exposed.v1.jdbc.Database
-import org.joda.time.DateTime
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.beans.factory.config.ConfigurableBeanFactory
@@ -104,7 +104,7 @@ class Configuration {
             .Builder()
             .add(BigIntegerAdapter)
             .add(BigDecimal::class.java, decimalAdapter)
-            .add(DateTime::class.java, JodaDateTimeAdapter())
+            .add(OffsetDateTime::class.java, OffsetDateTimeAdapter())
             .build()
     }
 

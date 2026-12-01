@@ -1,28 +1,10 @@
 package com.swiftmako.jormanager.utils
 
-import org.joda.time.DateTime
-import org.joda.time.DateTimeZone
-import org.joda.time.format.DateTimeFormatterBuilder
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-private val localDateTimeFormat =
-    DateTimeFormatterBuilder()
-        .appendYear(4, 4)
-        .appendLiteral('-')
-        .appendMonthOfYear(2)
-        .appendLiteral('-')
-        .appendDayOfMonth(2)
-        .appendLiteral('T')
-        .appendClockhourOfHalfday(2)
-        .appendLiteral(':')
-        .appendMinuteOfHour(2)
-        .appendLiteral(':')
-        .appendSecondOfMinute(2)
-        .appendLiteral('.')
-        .appendMillisOfSecond(3)
-        .appendLiteral(' ')
-        .appendHalfdayOfDayText()
-        .appendLiteral(' ')
-        .appendTimeZoneShortName()
-        .toFormatter()
+private val localDateTimeFormat: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd'T'hh:mm:ss.SSS a z")
 
-fun DateTime.toLocalTimeString(): String = localDateTimeFormat.print(this.withZone(DateTimeZone.getDefault()))
+fun OffsetDateTime.toLocalTimeString(): String = localDateTimeFormat.format(this.atZoneSameInstant(ZoneId.systemDefault()))
