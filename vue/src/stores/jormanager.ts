@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia'
 import SockJS from 'sockjs-client'
-import Stomp, { type Client as StompClient, type Message } from 'webstomp-client'
+import Stomp, { type Client as StompClient, type Message, type Subscription } from 'webstomp-client'
 import { generateUUID, lovelaceToAda } from '@/utils/filters'
 import JSONBIG from 'json-bigint'
 import type {
+  ConnectionState,
   Host,
   HostDefaultsData,
   HostDeleteResult,
@@ -29,6 +30,119 @@ import type {
 } from '@/types'
 
 const exactJson = JSONBIG({ storeAsString: true })
+
+const BACKOFF_BASE_MS = 1000
+const BACKOFF_MAX_MS = 30000
+const BACKOFF_JITTER_RATIO = 0.2
+
+const READ_QUERY_ENDPOINTS = new Set([
+  '/jormanager/version',
+  '/jormanager/hosts',
+  '/jormanager/host/defaults',
+  '/jormanager/nodes',
+  '/jormanager/blocks',
+  '/jormanager/file_options',
+  '/jormanager/wallet',
+  '/jormanager/getmetadata',
+  '/jormanager/chainstatus',
+  '/jormanager/node/chainstatus',
+  '/jormanager/leios/status',
+  '/jormanager/calculatefee'
+])
+
+interface RawSocketLike {
+  readyState?: number
+  onopen?: ((...args: unknown[]) => void) | null
+  onmessage?: ((...args: unknown[]) => void) | null
+  onclose?: ((...args: unknown[]) => void) | null
+  onerror?: ((...args: unknown[]) => void) | null
+  close?: () => void
+}
+
+interface InternalStompClient extends StompClient {
+  ws?: RawSocketLike
+  subscriptions?: Record<string, unknown>
+  _cleanUp?: () => void
+}
+
+interface ConnectionRuntime {
+  retryTimer: number | null
+  subscription: Subscription | null
+  activeClient: StompClient | null
+  activeSocket: RawSocketLike | null
+}
+
+const connectionRuntimes = new WeakMap<object, ConnectionRuntime>()
+
+function getConnectionRuntime(store: object): ConnectionRuntime {
+  let runtime = connectionRuntimes.get(store)
+  if (!runtime) {
+    runtime = {
+      retryTimer: null,
+      subscription: null,
+      activeClient: null,
+      activeSocket: null
+    }
+    connectionRuntimes.set(store, runtime)
+  }
+  return runtime
+}
+
+function clearRuntimeTimer(runtime: ConnectionRuntime) {
+  if (runtime.retryTimer !== null) {
+    clearTimeout(runtime.retryTimer)
+    runtime.retryTimer = null
+  }
+}
+
+function detachStompClient(
+  client: StompClient | null,
+  socket: RawSocketLike | null,
+  subscription: Subscription | null
+) {
+  if (subscription && client?.connected) {
+    try {
+      subscription.unsubscribe()
+    } catch {
+      // Ignore unsubscribe failures on closing transport
+    }
+  }
+  const internalClient = client as InternalStompClient | null
+  const ws = internalClient?.ws ?? socket
+  if (ws) {
+    ws.onopen = null
+    ws.onmessage = null
+    ws.onclose = null
+    ws.onerror = null
+  }
+  if (internalClient) {
+    internalClient.subscriptions = {}
+    if (internalClient.connected && ws?.readyState === 1) {
+      try {
+        internalClient.disconnect()
+        return
+      } catch {
+        // Fall through to cleanup and raw socket close
+      }
+    }
+    internalClient._cleanUp?.()
+  }
+  if (ws && typeof ws.close === 'function' && ws.readyState !== 3) {
+    try {
+      ws.close()
+    } catch {
+      // Ignore errors closing an already-terminated socket
+    }
+  }
+}
+
+export function computeReconnectDelayMs(retryAttempt: number, randomValue = Math.random()): number {
+  const exponent = Math.max(0, retryAttempt - 1)
+  const cappedExponential = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * Math.pow(2, exponent))
+  const jitterOffset = cappedExponential * BACKOFF_JITTER_RATIO * (randomValue * 2 - 1)
+  return Math.max(BACKOFF_BASE_MS, Math.min(BACKOFF_MAX_MS, Math.round(cappedExponential + jitterOffset)))
+}
+
 const pendingRequests = new Map<string, {
   type: string
   nodeId?: unknown
@@ -100,6 +214,10 @@ function sortByKey<T, K extends keyof T>(
 interface JorManagerState {
   // Connection state
   connected: boolean
+  connectionState: ConnectionState
+  retryAttempt: number
+  nextRetryAt: number | null
+  lastLiveSyncAt: number | null
   stompClient: StompClient | null
 
   // App info
@@ -173,6 +291,10 @@ export const useJorManagerStore = defineStore('jormanager', {
   state: (): JorManagerState => ({
     // Connection state
     connected: false,
+    connectionState: 'connecting',
+    retryAttempt: 0,
+    nextRetryAt: null,
+    lastLiveSyncAt: null,
     stompClient: null,
 
     // App info
@@ -252,15 +374,11 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     websocketUrl(): string {
-      return this.isDebug
-        ? 'http://localhost:9797/jormanager-websocket'
-        : '/jormanager-websocket'
+      return '/jormanager-websocket'
     },
 
     backupDownloadUrl(): string {
-      return this.isDebug
-        ? 'http://localhost:9797/jormanager_backup.zip'
-        : '/jormanager_backup.zip'
+      return '/jormanager_backup.zip'
     },
 
     blocksCount: (state): number => state.blocks.length,
@@ -435,52 +553,134 @@ export const useJorManagerStore = defineStore('jormanager', {
 
     // WebSocket connection actions
     connectToServer() {
-      const socket = new SockJS(this.websocketUrl)
-      const stompClient = Stomp.over(socket, { debug: false })
+      const runtime = getConnectionRuntime(this)
+      clearRuntimeTimer(runtime)
+      detachStompClient(runtime.activeClient ?? this.stompClient, runtime.activeSocket, runtime.subscription)
+      runtime.subscription = null
+      runtime.activeClient = null
+      runtime.activeSocket = null
+
+      this.nextRetryAt = null
+      this.connected = false
+      this.connectionState = this.retryAttempt > 0 || this.lastLiveSyncAt !== null ? 'reconnecting' : 'connecting'
+
+      const rawSocket = new SockJS(this.websocketUrl) as unknown as RawSocketLike
+      const stompClient = Stomp.over(rawSocket, { debug: false })
+      runtime.activeSocket = rawSocket
+      runtime.activeClient = stompClient
       this.stompClient = stompClient
+
+      let disconnectHandled = false
+      const handleDisconnect = (error: unknown) => {
+        if (disconnectHandled || runtime.activeClient !== stompClient) return
+        disconnectHandled = true
+
+        clearRuntimeTimer(runtime)
+        detachStompClient(stompClient, rawSocket, runtime.subscription)
+        runtime.subscription = null
+        runtime.activeClient = null
+        runtime.activeSocket = null
+        this.stompClient = null
+        this.connected = false
+        this.connectionState = 'offline'
+
+        if (this.walletSubmitting || this.stakingSubmitting) {
+          this.walletSubmitting = false
+          this.stakingSubmitting = false
+          this.toastError = { title: 'Communication Error', message: 'Disconnected before receiving the transaction result.' }
+        }
+        for (const pending of pendingRequests.values()) {
+          clearTimeout(pending.timer)
+          pending.reject(new Error('Disconnected; the operation outcome may be uncertain'))
+        }
+        pendingRequests.clear()
+        this.invalidateAllNetworkObservations()
+        this.nodeIndexStatus = {}
+        this.nodeIndexRequests = {}
+
+        this.retryAttempt += 1
+        const delayMs = computeReconnectDelayMs(this.retryAttempt)
+        this.nextRetryAt = Date.now() + delayMs
+        runtime.retryTimer = window.setTimeout(() => {
+          runtime.retryTimer = null
+          this.nextRetryAt = null
+          this.connectToServer()
+        }, delayMs)
+
+        console.error('WebSocket connection interrupted:', error)
+      }
 
       stompClient.connect(
         {},
         () => {
+          if (runtime.activeClient !== stompClient) return
           this.subscribeToMessages()
         },
-        (error: unknown) => {
-          this.connected = false
-          if (this.walletSubmitting || this.stakingSubmitting) {
-            this.walletSubmitting = false
-            this.stakingSubmitting = false
-            this.toastError = { title: 'Communication Error', message: 'Disconnected before receiving the transaction result.' }
-          }
-          for (const pending of pendingRequests.values()) {
-            clearTimeout(pending.timer)
-            pending.reject(new Error('Disconnected; the operation outcome may be uncertain'))
-          }
-          pendingRequests.clear()
-          this.invalidateAllNetworkObservations()
-          this.nodeIndexStatus = {}
-          this.nodeIndexRequests = {}
-          console.error('WebSocket connection error:', error)
-        }
+        handleDisconnect
       )
+    },
+
+    reconnectNow() {
+      if (this.connected && this.stompClient?.connected) return
+      const runtime = getConnectionRuntime(this)
+      clearRuntimeTimer(runtime)
+      this.nextRetryAt = null
+      if (this.retryAttempt === 0 && (this.connectionState === 'offline' || this.lastLiveSyncAt !== null)) {
+        this.retryAttempt = 1
+      }
+      this.connectToServer()
+    },
+
+    disconnectFromServer() {
+      const runtime = getConnectionRuntime(this)
+      clearRuntimeTimer(runtime)
+      detachStompClient(runtime.activeClient ?? this.stompClient, runtime.activeSocket, runtime.subscription)
+      runtime.subscription = null
+      runtime.activeClient = null
+      runtime.activeSocket = null
+      this.stompClient = null
+      this.connected = false
+      this.connectionState = 'offline'
+      this.nextRetryAt = null
     },
 
     subscribeToMessages() {
       if (!this.stompClient) return
 
-      this.stompClient.subscribe('/topic/messages', (tick: Message) => {
+      const runtime = getConnectionRuntime(this)
+      clearRuntimeTimer(runtime)
+      if (runtime.subscription) {
+        try {
+          runtime.subscription.unsubscribe()
+        } catch {
+          // Ignore stale subscription cleanup failure
+        }
+        runtime.subscription = null
+      }
+
+      runtime.subscription = this.stompClient.subscribe('/topic/messages', (tick: Message) => {
         const message = exactJson.parse(tick.body) as { type: string; data?: unknown; exception?: { message: string; requestId?: string; target?: string; code?: string } }
         this.handleMessage(message)
-      })
+      }) ?? null
       this.invalidateAllNetworkObservations()
       this.connected = true
+      this.connectionState = 'connected'
+      this.retryAttempt = 0
+      this.nextRetryAt = null
+      this.lastLiveSyncAt = Date.now()
       this.nodeIndexStatus = {}
       this.nodeIndexRequests = {}
+      this.requestAppVersion()
       this.requestHosts()
       this.requestHostDefaults()
       this.requestNodes()
+      this.requestBlocks()
+      this.requestFileOptions()
+      this.fetchWalletItems()
     },
 
     handleMessage(message: { type: string; data?: unknown; exception?: { message: string; requestId?: string; target?: string; code?: string } }) {
+      this.lastLiveSyncAt = Date.now()
       switch (message.type) {
         case 'governancesubmit':
         case 'pool_retirement_submit':
@@ -1033,8 +1233,11 @@ export const useJorManagerStore = defineStore('jormanager', {
         } else {
           this.stompClient.send(endpoint)
         }
-      } else {
-        this.toastError = { title: 'Communication Error!', message: 'stompClient not connected!' }
+      } else if (!READ_QUERY_ENDPOINTS.has(endpoint)) {
+        this.toastError = {
+          title: 'Connection Offline',
+          message: 'Cannot complete this action while disconnected from the server. Wait for reconnection and try again.'
+        }
       }
     },
     requestNodeIndexStatus(nodeId: number) {
@@ -1265,6 +1468,10 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     deleteWalletItem(deleteRequest: unknown) {
+      if (!this.stompClient?.connected) {
+        this.sendMessage('/jormanager/deletewalletentry', deleteRequest)
+        return
+      }
       this.walletItems = []
       this.sendMessage('/jormanager/deletewalletentry', deleteRequest)
     },

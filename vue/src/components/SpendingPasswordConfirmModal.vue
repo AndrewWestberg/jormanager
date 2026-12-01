@@ -8,6 +8,7 @@
       :no-close-on-backdrop="true"
       ok-title="Confirm"
       ok-variant="danger"
+      :ok-disabled="!connected"
       @shown="focusPasswordInput"
       @ok="confirmClicked"
       @hidden="onHidden"
@@ -25,6 +26,14 @@
 
       <p class="small text-secondary mb-3">
         Enter your spending password to authorize this privileged operation.
+      </p>
+
+      <p
+        v-if="!connected"
+        class="small text-warning mb-2"
+        role="status"
+      >
+        Connection lost — authorization is paused until the server reconnects.
       </p>
 
       <div class="input-group">
@@ -55,9 +64,13 @@
 
 <script setup lang="ts">
 import { nextTick, ref, onMounted, onUnmounted } from 'vue'
+import { storeToRefs } from 'pinia'
 import { BModal, BFormInput } from 'bootstrap-vue-next'
+import { useJorManagerStore } from '@/stores/jormanager'
 import { useEventBus } from '@/composables/useEventBus'
 
+const store = useJorManagerStore()
+const { connected } = storeToRefs(store)
 const emitter = useEventBus()
 
 const isVisible = ref(false)
@@ -84,7 +97,11 @@ function show(action: string, data?: unknown) {
   isVisible.value = true
 }
 
-function confirmClicked() {
+function confirmClicked(event?: { preventDefault?: () => void }) {
+  if (!store.connected) {
+    event?.preventDefault?.()
+    return
+  }
   const action = pendingAction.value
   const password = spendingPassword.value
   const originalData = pendingData.value
@@ -107,6 +124,10 @@ function onHidden() {
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter') {
+    if (!store.connected) {
+      event.preventDefault()
+      return
+    }
     confirmClicked()
   }
 }
