@@ -12,13 +12,15 @@
           v-for="item in latestValues"
           :key="item.name"
           class="jm-node-pill jm-mono"
+          :class="{ 'jm-pill jm-pill-rose jm-node-pill-stale': item.stale }"
         >
           <span
             class="jm-dot"
             :style="{ backgroundColor: item.color }"
           />
           <span>{{ item.name }}</span>
-          <strong>{{ item.value.toLocaleString() }}</strong>
+          <strong v-if="item.value !== null">{{ item.value.toLocaleString() }}</strong>
+          <span v-else>Stale</span>
         </span>
       </div>
     </div>
@@ -47,26 +49,49 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { getActivePinia } from 'pinia'
 import moment from 'moment-timezone'
+import { useJorManagerStore } from '@/stores/jormanager'
 
 interface Props {
   title: string
-  series: Array<{ name: string; data: [number, number][] }>
-  colors?: string[]
+  series: Array<{ name: string; data: [number, number | null][] }>
+  colors?: string[] | Record<string, string>
+  colorMap?: Record<string, string>
   min?: number
   curve?: 'smooth' | 'straight' | 'stepline'
 }
 
 const props = withDefaults(defineProps<Props>(), {
   colors: () => [],
+  colorMap: undefined,
   min: undefined,
   curve: 'smooth'
 })
 
 const fallbackPalette = ['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#818cf8']
 
+const storeColorMap = computed<Record<string, string>>(() => {
+  if (!getActivePinia()) return {}
+  return useJorManagerStore().nodeColorMap
+})
+
 const resolvedColors = computed(() =>
-  props.series.map((_, idx) => props.colors[idx] || fallbackPalette[idx % fallbackPalette.length])
+  props.series.map((s, idx) => {
+    if (props.colorMap?.[s.name]) {
+      return props.colorMap[s.name]
+    }
+    if (props.colors && !Array.isArray(props.colors) && props.colors[s.name]) {
+      return props.colors[s.name]
+    }
+    if (storeColorMap.value[s.name]) {
+      return storeColorMap.value[s.name]
+    }
+    if (Array.isArray(props.colors) && props.colors[idx]) {
+      return props.colors[idx]
+    }
+    return fallbackPalette[idx % fallbackPalette.length]
+  })
 )
 
 const latestValues = computed(() =>
@@ -77,10 +102,11 @@ const latestValues = computed(() =>
       return {
         name: s.name,
         value: point[1],
+        stale: point[1] === null,
         color: resolvedColors.value[idx]
       }
     })
-    .filter((entry): entry is { name: string; value: number; color: string } => entry !== null)
+    .filter((entry): entry is { name: string; value: number | null; stale: boolean; color: string } => entry !== null)
 )
 
 const chartOptions = computed(() => ({
@@ -224,6 +250,12 @@ const chartOptions = computed(() => ({
 .jm-node-pill strong {
   color: var(--jm-text-primary);
   font-weight: 600;
+}
+
+.jm-node-pill-stale {
+  background: var(--jm-rose-soft);
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.36);
 }
 
 .jm-chart-body {

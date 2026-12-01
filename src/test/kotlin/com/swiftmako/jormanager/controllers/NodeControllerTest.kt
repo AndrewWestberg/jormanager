@@ -210,6 +210,8 @@ class NodeControllerTest {
         webSocketTemplate: SimpMessagingTemplate = mockk(relaxed = true),
         cardanoRepository: CardanoRepository = mockk(relaxed = true),
         nodeConfigurationFiles: NodeConfigurationFiles = mockk(relaxed = true),
+        kesPendingRestartNodeIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap
+            .newKeySet(),
     ) = NodeController(
         nodeRepository = nodeRepository,
         relayRepository = relayRepository,
@@ -227,6 +229,7 @@ class NodeControllerTest {
         keyFileJsonAdapter = config.getKeyAdapter(moshi),
         cardanoRepository = cardanoRepository,
         nodeConfigurationFiles = nodeConfigurationFiles,
+        kesPendingRestartNodeIds = kesPendingRestartNodeIds,
     )
 
     private class RationaleHttpFixture(
@@ -1507,7 +1510,7 @@ class NodeControllerTest {
             val bulkJson = objectMapper.readTree(remoteFiles.getValue("/nodes/core-1/credentials.json"))
             assertThat(bulkJson.size()).isEqualTo(2)
 
-            // Nodes broadcast includes updated KES expiry and relays
+            // Nodes broadcast includes updated KES expiry, kesPendingRestart, and relays
             assertThat(coreNode.kesExpireTimeSec).isEqualTo(1700000000L + 62L * 129600L)
             verify(exactly = 1) {
                 webSocketTemplate.convertAndSend(
@@ -1515,7 +1518,181 @@ class NodeControllerTest {
                     match<SocketResponse.Success<List<Node>>> {
                         it.type == "nodes" &&
                             it.data.none { n -> n.isDeleted } &&
-                            it.data.single { n -> n.id == 10L }.relays == listOf(relay)
+                            it.data.single { n -> n.id == 10L }.relays == listOf(relay) &&
+                            it.data.single { n -> n.id == 10L }.kesPendingRestart &&
+                            !it.data.single { n -> n.id == 1L }.kesPendingRestart
+                    },
+                )
+            }
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
+    fun rotateKesOnChildPoolMarksBothChildPoolAndParentCorePendingRestart() {
+        val nodeRepository = mockk<NodeRepository>()
+        val relayRepository = mockk<RelayRepository>()
+        val hostRepository = mockk<HostRepository>()
+        val fileRepository = mockk<FileRepository>()
+        val cardanoRepository = mockk<CardanoRepository>()
+        val walletUtils = mockk<WalletUtils>()
+        val webSocketTemplate = mockk<SimpMessagingTemplate>(relaxed = true)
+        val pendingIds = java.util.concurrent.ConcurrentHashMap
+            .newKeySet<Long>()
+
+        val host =
+            Host(
+                id = 1L,
+                type = "local",
+                cardanoCliPath = "/bin/cardano-cli",
+                cardanoNodePath = "/bin/cardano-node",
+                hostname = "localhost",
+                sshUser = "user",
+                nodeHomePath = "/nodes",
+            )
+        val coreNode =
+            Node(
+                id = 10L,
+                hostId = 1L,
+                color = "#112233",
+                type = "core",
+                processorThreads = 4,
+                name = "core-1",
+                listen = "0.0.0.0",
+                port = 3001,
+                promPort = 12798,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 5L,
+                isDefault = true,
+                coreSKeyId = 11L,
+                coreCounterId = 12L,
+                vrfSKeyId = 13L,
+                kesSKeyId = 14L,
+                kesVKeyId = 15L,
+                opcertId = 16L,
+            )
+        var childPool =
+            coreNode.copy(
+                id = 20L,
+                name = "pool-child",
+                type = "pool",
+                parentId = 10L,
+                isDefault = false,
+                coreSKeyId = 31L,
+                coreCounterId = 32L,
+                vrfSKeyId = 22L,
+                kesSKeyId = 23L,
+                kesVKeyId = 24L,
+                opcertId = 21L,
+            )
+
+        val files =
+            mutableMapOf(
+                1L to File(1L, "byron.json", """{"startTime":1506203091,"protocolConsts":{"k":2160},"blockVersionData":{"slotDuration":20000}}"""),
+                2L to File(2L, "shelley.json", """{"activeSlotsCoeff":0.05,"networkId":"Testnet","networkMagic":42,"slotLength":1,"epochLength":432000,"slotsPerKESPeriod":129600,"systemStart":"2017-09-23T21:44:51Z","maxKESEvolutions":62}"""),
+                13L to File(13L, "core.vrf.skey", """{"type":"VrfSigningKey_PraosVRF","description":"","cborHex":"5840${"bb".repeat(64)}"}"""),
+                14L to File(14L, "core.kes.skey", """{"type":"KesSigningKey_ed25519_kes_2^6","description":"","cborHex":"5820${"cc".repeat(32)}"}"""),
+                16L to File(16L, "core.opcert", """{"type":"NodeOperationalCertificate","description":"","cborHex":"5820${"ee".repeat(32)}"}"""),
+                21L to File(21L, "child.opcert", """{"type":"NodeOperationalCertificate","description":"","cborHex":"5820${"21".repeat(32)}"}"""),
+                22L to File(22L, "child.vrf.skey", """{"type":"VrfSigningKey_PraosVRF","description":"","cborHex":"5840${"22".repeat(64)}"}"""),
+                23L to File(23L, "child.kes.skey", """{"type":"KesSigningKey_ed25519_kes_2^6","description":"","cborHex":"5820${"23".repeat(32)}"}"""),
+                24L to File(24L, "child.kes.vkey", """{"type":"KesVerificationKey_ed25519_kes_2^6","description":"","cborHex":"5820${"24".repeat(32)}"}"""),
+                31L to File(31L, "child.skey", """{"type":"NodeOperationalCertificateIssueCounter","description":"","cborHex":"5820${"31".repeat(32)}"}"""),
+                32L to File(32L, "child.counter", """{"type":"NodeOperationalCertificateIssueCounter","description":"","cborHex":"01"}"""),
+            )
+        var nextFileId = 200L
+
+        every { walletUtils.isValidSpendingPassword("secret") } returns true
+        every { walletUtils.getSKeyContent(any(), "secret") } answers { firstArg<File>().content }
+        every { walletUtils.encryptSKeyContent(any(), "secret") } answers { firstArg() }
+        every { nodeRepository.findDefault() } returns coreNode
+        every { nodeRepository.findById(10L) } returns Optional.of(coreNode)
+        every { nodeRepository.findById(20L) } answers { Optional.of(childPool) }
+        every { nodeRepository.findByParentId(10L) } answers { listOf(childPool) }
+        every { nodeRepository.findAll(any<Sort>()) } answers { listOf(coreNode, childPool) }
+        every { nodeRepository.save(any<Node>()) } answers {
+            childPool = firstArg()
+            childPool
+        }
+        every { relayRepository.findAll() } returns emptyList()
+        every { hostRepository.findById(1L) } returns Optional.of(host)
+        every { fileRepository.findById(any()) } answers { Optional.ofNullable(files[firstArg()]) }
+        every { fileRepository.save(any<File>()) } answers {
+            val incoming = firstArg<File>()
+            val saved = if (incoming.id == null) incoming.copy(id = nextFileId++) else incoming
+            files[requireNotNull(saved.id)] = saved
+            saved
+        }
+        every { cardanoRepository.networkKey(any()) } returns "same-network"
+        every { cardanoRepository.getEra(any(), any(), any(), any()) } returns "conway"
+
+        val remoteFiles = mutableMapOf<String, String>()
+        mockkConstructor(HostConnection::class)
+        try {
+            every { anyConstructed<HostConnection>().bashCommand(any(), any()) } returns "SSH connectivity verified"
+            every { anyConstructed<HostConnection>().commandFileExists(any()) } returns false
+            every { anyConstructed<HostConnection>().commandWriteSecret(any(), any()) } answers {
+                remoteFiles[firstArg()] = secondArg()
+            }
+            every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } answers {
+                remoteFiles[firstArg()] = secondArg()
+                ""
+            }
+            every { anyConstructed<HostConnection>().commandReadFile(any()) } answers {
+                remoteFiles.getValue(firstArg())
+            }
+            every { anyConstructed<HostConnection>().command(any<String>()) } answers {
+                val cmd = firstArg<String>()
+                when {
+                    "key-gen-KES" in cmd -> {
+                        val vkey = Regex("--verification-key-file\\s+([^\\s]+)").find(cmd)!!.groupValues[1]
+                        val skey = Regex("--signing-key-file\\s+([^\\s]+)").find(cmd)!!.groupValues[1]
+                        remoteFiles[vkey] = """{"type":"KesVerificationKey_ed25519_kes_2^6","description":"","cborHex":"5820${"ef".repeat(32)}"}"""
+                        remoteFiles[skey] = """{"type":"KesSigningKey_ed25519_kes_2^6","description":"","cborHex":"5820${"fe".repeat(32)}"}"""
+                        ""
+                    }
+                    "issue-op-cert" in cmd -> {
+                        val counter = Regex("--operational-certificate-issue-counter\\s+([^\\s]+)").find(cmd)!!.groupValues[1]
+                        val out = Regex("--out-file\\s+([^\\s]+)").find(cmd)!!.groupValues[1]
+                        remoteFiles[counter] = """{"type":"NodeOperationalCertificateIssueCounter","description":"","cborHex":"02"}"""
+                        remoteFiles[out] = """{"type":"NodeOperationalCertificate","description":"","cborHex":"5820${"99".repeat(32)}"}"""
+                        ""
+                    }
+                    cmd.startsWith("date --date=2017-") -> "1506203091"
+                    cmd == "date -u +%s" -> "1700000000"
+                    cmd.startsWith("date --date=@") -> "Sun Feb 01 00:00:00 UTC 2026"
+                    else -> ""
+                }
+            }
+            every { anyConstructed<HostConnection>().command(any<List<String>>()) } returns ""
+            every { anyConstructed<HostConnection>().commandArgs(any()) } returns ""
+
+            val target =
+                createTarget(
+                    nodeRepository = nodeRepository,
+                    relayRepository = relayRepository,
+                    hostRepository = hostRepository,
+                    fileRepository = fileRepository,
+                    walletUtils = walletUtils,
+                    webSocketTemplate = webSocketTemplate,
+                    cardanoRepository = cardanoRepository,
+                    kesPendingRestartNodeIds = pendingIds,
+                )
+
+            target.rotateKes(RotateKesRequest(id = 20L, spendingPassword = "secret"))
+
+            assertThat(pendingIds).containsExactly(10L, 20L)
+            verify(exactly = 1) {
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    match<SocketResponse.Success<List<Node>>> {
+                        it.type == "nodes" &&
+                            it.data.single { n -> n.id == 10L }.kesPendingRestart &&
+                            it.data.single { n -> n.id == 20L }.kesPendingRestart
                     },
                 )
             }

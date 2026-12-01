@@ -78,6 +78,7 @@ export interface Node {
   isDefault?: boolean
   isDeleted?: boolean
   kesExpireTimeSec?: number | null
+  kesPendingRestart?: boolean
   processorThreads?: number
   listen?: string
   port?: number
@@ -108,6 +109,7 @@ export interface DisplayNode {
   host: string
   isDefault?: boolean
   kesExpireTimeSec?: number | null
+  kesPendingRestart?: boolean
 }
 
 export interface Block {
@@ -199,7 +201,7 @@ export interface PoolRegistrationResult extends PoolRetirementResult {
 
 export interface SeriesDataPoint {
   name: string
-  data: [number, number][]
+  data: [number, number | null][]
 }
 
 export interface KESSeries {

@@ -186,9 +186,15 @@
             >
               <span
                 class="jm-pill jm-mono"
-                :class="kesPillClass(value as number)"
+                :class="kesPillClass(value as number, item)"
               >
                 {{ formatKesExpiry(value as number) }}
+              </span>
+              <span
+                v-if="isKesPendingRestart(item)"
+                class="jm-pill jm-pill-amber"
+              >
+                Pending Restart
               </span>
               <button
                 v-b-tooltip.hover.right="{ title: 'Rotate KES Key', variant: 'warning' }"
@@ -880,7 +886,7 @@ import {
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useEventBus } from '@/composables/useEventBus'
 import { generateUUID } from '@/utils/filters'
-import type { PoolRegistrationResult, PoolRetirementResult } from '@/types'
+import type { DisplayNode, PoolRegistrationResult, PoolRetirementResult } from '@/types'
 import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
 import AddNodeWizard from '@/components/AddNodeWizard.vue'
 import GovernanceVoteModal from '@/components/GovernanceVoteModal.vue'
@@ -1056,8 +1062,62 @@ function formatKesExpiry(timestamp: number): string {
   return `${date.format('YYYY-MM-DD h:mma UTCZ')} (${date.fromNow()})`
 }
 
-function kesPillClass(timestamp: number): string {
-  const daysLeft = (timestamp - Math.floor(Date.now() / 1000)) / 86400
+function liveKesDaysForNodeName(nodeName: string): number | undefined {
+  if (store.nodeRemainingKESPeriods[nodeName] !== undefined) {
+    return store.nodeRemainingKESPeriods[nodeName] * 1.5
+  }
+  const idx = store.remainingKESSeriesCategories.indexOf(nodeName)
+  if (idx >= 0) {
+    const low = store.remainingKESSeries[0]?.data[idx] ?? 0
+    const ok = store.remainingKESSeries[1]?.data[idx] ?? 0
+    const good = store.remainingKESSeries[2]?.data[idx] ?? 0
+    return low + ok + good
+  }
+  return undefined
+}
+
+function resolveLiveKesDays(item: DisplayNode): number | undefined {
+  const direct = liveKesDaysForNodeName(item.name)
+  if (direct !== undefined) return direct
+  const rawNode = nodes.value.find((n) => n.id === item.id)
+  if (rawNode?.type === 'pool' && rawNode.parentId != null) {
+    const parentNode = nodes.value.find((n) => n.id === rawNode.parentId)
+    if (parentNode) {
+      return liveKesDaysForNodeName(parentNode.name)
+    }
+  }
+  return undefined
+}
+
+function isKesPendingRestart(item: DisplayNode): boolean {
+  const rawNode = nodes.value.find((n) => n.id === item.id)
+  if (item.kesPendingRestart === true || rawNode?.kesPendingRestart === true) {
+    return true
+  }
+  if (rawNode?.type === 'core') {
+    const hasPendingChild = nodes.value.some(
+      n => !n.isDeleted && n.parentId === rawNode.id && n.kesPendingRestart === true
+    )
+    if (hasPendingChild) return true
+  }
+  const expireSec = item.kesExpireTimeSec ?? rawNode?.kesExpireTimeSec
+  if (typeof expireSec === 'number' && expireSec > 0) {
+    const liveDays = resolveLiveKesDays(item)
+    if (liveDays !== undefined) {
+      const dbDaysLeft = (expireSec - Math.floor(Date.now() / 1000)) / 86400
+      if (dbDaysLeft - liveDays > 2.25) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function kesPillClass(timestamp: number, item?: DisplayNode): string {
+  if (item && isKesPendingRestart(item)) return 'jm-pill-amber'
+  const dbDaysLeft = (timestamp - Math.floor(Date.now() / 1000)) / 86400
+  const liveDays = item ? resolveLiveKesDays(item) : undefined
+  const daysLeft = liveDays !== undefined ? Math.min(dbDaysLeft, liveDays) : dbDaysLeft
   if (daysLeft <= 5) return 'jm-pill-rose'
   if (daysLeft <= 20) return 'jm-pill-amber'
   return 'jm-pill-emerald'
