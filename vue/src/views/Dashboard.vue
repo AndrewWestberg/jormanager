@@ -83,6 +83,12 @@
         <div class="jm-epoch-slot jm-mono">
           Slot {{ slot.toLocaleString() }} / {{ epochLength.toLocaleString() }}
         </div>
+        <div
+          v-if="!connected"
+          class="jm-epoch-foot mt-2"
+        >
+          <span class="jm-pill jm-pill-slate jm-paused-badge">Paused</span>
+        </div>
       </section>
 
       <div class="jm-kpi-grid">
@@ -108,6 +114,12 @@
               <span class="jm-pill jm-pill-emerald">{{ coreNodeCount }} Core/Pool</span>
               <span class="jm-pill jm-pill-rose">{{ relayNodeCount }} Relay</span>
             </div>
+            <span
+              v-if="!connected"
+              class="jm-pill jm-pill-slate jm-paused-badge"
+            >
+              Paused
+            </span>
           </div>
         </div>
 
@@ -132,9 +144,9 @@
               <span
                 v-if="tipDelta !== null || staleNodeCount === 0"
                 class="jm-pill"
-                :class="tipDelta === null ? 'jm-pill-slate' : tipDelta <= 2 ? 'jm-pill-emerald' : 'jm-pill-amber'"
+                :class="!connected ? 'jm-pill-slate' : tipDelta === null ? 'jm-pill-slate' : tipDelta <= 2 ? 'jm-pill-emerald' : 'jm-pill-amber'"
               >
-                {{ tipDelta === null ? 'Awaiting telemetry' : tipDelta <= 2 ? 'Nodes in sync' : `Δ ${tipDelta} blocks` }}
+                {{ tipDelta === null ? 'Awaiting telemetry' : !connected ? (tipDelta <= 2 ? 'Last tip in sync' : `Δ ${tipDelta} blocks`) : tipDelta <= 2 ? 'Nodes in sync' : `Δ ${tipDelta} blocks` }}
               </span>
               <span
                 v-if="staleNodeCount > 0"
@@ -144,7 +156,13 @@
               </span>
             </div>
             <span
-              v-if="blockHeightSeries.length"
+              v-if="!connected"
+              class="jm-pill jm-pill-slate jm-paused-badge"
+            >
+              Paused
+            </span>
+            <span
+              v-else-if="blockHeightSeries.length"
               class="jm-mono"
             >
               {{ staleNodeCount > 0 ? `${latestBlockHeights.length} of ${blockHeightSeries.length} reporting` : `${latestBlockHeights.length} reporting` }}
@@ -177,7 +195,7 @@
             <div class="d-flex align-items-center gap-1 flex-wrap">
               <span
                 class="jm-pill"
-                :class="kesStatusPill.cls"
+                :class="!connected && kesStatusPill.cls === 'jm-pill-emerald' ? 'jm-pill-slate' : kesStatusPill.cls"
               >
                 {{ kesStatusPill.label }}
               </span>
@@ -189,7 +207,13 @@
               </span>
             </div>
             <span
-              v-if="remainingKESSeriesCategoryLabels.length"
+              v-if="!connected"
+              class="jm-pill jm-pill-slate jm-paused-badge"
+            >
+              Paused
+            </span>
+            <span
+              v-else-if="remainingKESSeriesCategoryLabels.length"
               class="jm-mono"
             >
               {{ remainingKESSeriesCategoryLabels.length }} core tracked
@@ -214,14 +238,22 @@
             {{ totalPeers }} <span class="jm-kpi-unit">connected</span>
           </div>
           <div class="jm-kpi-foot">
+            <div class="d-flex gap-2 flex-wrap">
+              <span
+                class="jm-mono"
+                style="color: #7dd3fc;"
+              >↑ {{ totalOutgoingPeers }} Outgoing</span>
+              <span
+                class="jm-mono"
+                style="color: #6ee7b7;"
+              >↓ {{ totalIncomingPeers }} Incoming</span>
+            </div>
             <span
-              class="jm-mono"
-              style="color: #7dd3fc;"
-            >↑ {{ totalOutgoingPeers }} Outgoing</span>
-            <span
-              class="jm-mono"
-              style="color: #6ee7b7;"
-            >↓ {{ totalIncomingPeers }} Incoming</span>
+              v-if="!connected"
+              class="jm-pill jm-pill-slate jm-paused-badge"
+            >
+              Paused
+            </span>
           </div>
         </div>
       </div>
@@ -272,6 +304,7 @@ import StackedBarChart from '@/components/StackedBarChart.vue'
 
 const store = useJorManagerStore()
 const {
+  connected,
   nodes,
   peersSeries,
   incomingPeersSeries,

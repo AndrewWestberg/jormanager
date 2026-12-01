@@ -24,12 +24,20 @@ class WebSocketConfig : WebSocketMessageBrokerConfigurer {
     override fun registerStompEndpoints(registry: StompEndpointRegistry) {
         registry
             .addEndpoint("/jormanager-websocket")
-            .setAllowedOrigins(
-                "http://localhost:8082",
-                "chrome-extension://ggnhohnkfcpcanfekomdkjffnfcjnjam"
-            )
-//                .setAllowedOrigins("*")
-            .withSockJS()
-//                .setSupressCors(true)
+            .setAllowedOriginPatterns(
+                "http://localhost",
+                "http://localhost:*",
+                "https://localhost",
+                "https://localhost:*",
+                "http://127.0.0.1",
+                "http://127.0.0.1:*",
+                "https://127.0.0.1",
+                "https://127.0.0.1:*",
+                "http://[::1]",
+                "http://[::1]:*",
+                "https://[::1]",
+                "https://[::1]:*",
+                "chrome-extension://ggnhohnkfcpcanfekomdkjffnfcjnjam",
+            ).withSockJS()
     }
 }
