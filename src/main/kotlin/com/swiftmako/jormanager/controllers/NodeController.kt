@@ -36,6 +36,7 @@ import com.swiftmako.jormanager.utils.Blake2b
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import okhttp3.CacheControl
@@ -79,6 +80,7 @@ class NodeController
         private val cardanoRepository: CardanoRepository,
         private val nodeConfigurationFiles: NodeConfigurationFiles,
         private val relayRepository: RelayRepository,
+        @param:Qualifier("kesPendingRestartNodeIds") private val kesPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
         // @param:Value("\${jormanager.era}") private val eraString: String,
     ) {
         private val log by lazy { LoggerFactory.getLogger("NodeController") }
@@ -100,7 +102,13 @@ class NodeController
             if (nodes.isEmpty()) return emptyList()
             val relaysByNodeId = relayRepository.findAll().groupBy { it.nodeId }
             return nodes.map { node ->
-                node.copy(relays = node.id?.let { relaysByNodeId[it] }.orEmpty())
+                val isPending =
+                    node.kesPendingRestart ||
+                        (node.id != null && node.id in kesPendingRestartNodeIds)
+                node.copy(
+                    relays = node.id?.let { relaysByNodeId[it] }.orEmpty(),
+                    kesPendingRestart = isPending,
+                )
             }
         }
 
@@ -470,7 +478,8 @@ class NodeController
                                 kesVKeyId = kesVKeyId,
                                 opcertId = opcertId,
                                 kesExpireDate = kesExpireDate,
-                                kesExpireTimeSec = kesExpireTimeSec
+                                kesExpireTimeSec = kesExpireTimeSec,
+                                kesPendingRestart = true,
                             )
                         )
 
@@ -564,6 +573,8 @@ class NodeController
                             }
                         createBulkCredentials(hostConnection, nodeFolder, credentials)
                     }
+                    updatedNode.id?.let(kesPendingRestartNodeIds::add)
+                    coreNode.id?.let(kesPendingRestartNodeIds::add)
                 } finally {
                     // cleanup
                     defaultHostConnection.commandArgs(

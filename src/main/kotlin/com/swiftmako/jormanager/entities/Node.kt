@@ -107,4 +107,7 @@ data class Node(
     @Transient
     @get:JsonProperty("relays")
     val relays: List<Relay> = emptyList(),
+    @Transient
+    @get:JsonProperty("kesPendingRestart")
+    val kesPendingRestart: Boolean = false,
 )
