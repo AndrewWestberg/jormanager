@@ -176,7 +176,6 @@
 import { generateUUID } from '@/utils/filters'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
-import { filter } from 'lodash-es'
 import {
   BModal,
   BFormGroup,
@@ -273,7 +272,7 @@ const nodeFields = [
 ]
 
 const coreNodes = computed(() => {
-  return filter(nodes.value, (node) => node.type !== 'relay' && !node.isDeleted)
+  return nodes.value.filter((node) => node.type !== 'relay' && !node.isDeleted)
 })
 
 const coreNodesWithVotes = computed(() => {

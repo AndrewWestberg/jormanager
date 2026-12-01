@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isProxy, reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import Hosts from '@/views/Hosts.vue'
@@ -376,6 +377,54 @@ describe('AddEditHostModal.vue host detail, sshUser requirement & ITN JCLI retir
     } finally {
       emitter.off('edit-host', onEdit)
     }
+  })
+
+  it('clones a Vue reactive Host proxy in clickEditHost without throwing DataCloneError or mutating store state', async () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [{ ...pinnedHost }]
+    const addHostSpy = vi.spyOn(store, 'addHost').mockImplementation(() => {})
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const reactiveStoreHost = store.hosts[0]
+    expect(isProxy(reactiveStoreHost)).toBe(true)
+    expect(() => structuredClone(reactiveStoreHost)).toThrow()
+
+    const wrapper = mount(AddEditHostModal, {
+      global: {
+        stubs: {
+          'font-awesome-icon': true,
+          BModal: {
+            props: ['modelValue', 'title'],
+            template: '<div v-if="modelValue" data-testid="bmodal-stub"><h5>{{ title }}</h5><slot /></div>'
+          }
+        }
+      }
+    })
+    wrappers.push(wrapper)
+
+    // Emit the reactive Pinia Host proxy (and also verify standalone reactive() proxy)
+    expect(() => emitter.emit('edit-host', reactiveStoreHost)).not.toThrow()
+    await flushPromises()
+
+    const hostnameInput = wrapper.find('#hostname-input')
+    expect((hostnameInput.element as HTMLInputElement).value).toBe('relay1.stakepool.io')
+    await hostnameInput.setValue('edited-relay.stakepool.io')
+    await flushPromises()
+
+    // Editing modal form must not mutate the reactive Host in store
+    expect(store.hosts[0].hostname).toBe('relay1.stakepool.io')
+
+    // Also verify a standalone Vue reactive() Host proxy
+    const standaloneProxy = reactive({ ...mismatchedHost })
+    expect(isProxy(standaloneProxy)).toBe(true)
+    expect(() => emitter.emit('edit-host', standaloneProxy)).not.toThrow()
+    await flushPromises()
+    expect((wrapper.find('#hostname-input').element as HTMLInputElement).value).toBe('bp1.stakepool.io')
+    await wrapper.find('#hostname-input').setValue('mutated-bp.stakepool.io')
+    expect(standaloneProxy.hostname).toBe('bp1.stakepool.io')
+    expect(addHostSpy).not.toHaveBeenCalled()
   })
 })
 

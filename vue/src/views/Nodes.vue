@@ -868,7 +868,6 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import moment from 'moment-timezone'
-import { find } from 'lodash-es'
 import {
   BButton,
   BTable,
@@ -1075,7 +1074,7 @@ function handleSaveColor() {
 }
 
 function openPoolConfigModal(nodeId: number) {
-  const node = find(nodes.value, { id: nodeId })
+  const node = nodes.value.find((n) => n.id === nodeId)
   if (node) {
     editPoolConfigForm.value = {
       nodeId,
@@ -1178,7 +1177,7 @@ function handleSaveMetadata() {
 
 function openRelaysModal(nodeId: number) {
   poolChangeFeeAccount.value = null
-  const node = find(nodes.value, { id: nodeId })
+  const node = nodes.value.find((n) => n.id === nodeId)
   editRelaysForm.value = {
     nodeId,
     relays: node?.relays?.map((r) => ({ addr: r.addr, port: r.port })) || []

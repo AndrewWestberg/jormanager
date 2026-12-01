@@ -276,7 +276,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
-import { startCase } from 'lodash-es'
 import {
   BButton,
   BFormGroup,
@@ -290,6 +289,7 @@ import {
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useEventBus } from '@/composables/useEventBus'
+import { startCase } from '@/utils/filters'
 import type { Block } from '@/types'
 
 const store = useJorManagerStore()
