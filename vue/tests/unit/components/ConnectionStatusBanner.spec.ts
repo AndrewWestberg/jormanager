@@ -13,7 +13,7 @@ import SpendingPasswordConfirmModal from '@/components/SpendingPasswordConfirmMo
 import Nodes from '@/views/Nodes.vue'
 import Dashboard from '@/views/Dashboard.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { emitter } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 
 vi.mock('sockjs-client', () => ({ default: vi.fn() }))
 
@@ -222,6 +222,9 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
       poolPledge: 100000000,
       poolCost: 340000000,
       poolMargin: 0.03,
+      generateColdKeys: false,
+      generateVRFKeys: true,
+      generateKESKeys: true,
       relays: [{ addr: 'relay1.pool.example', port: 3001 }],
       metadata: {
         ...wizardVm.formNode.metadata,
@@ -241,12 +244,19 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
     })
     const uploadedKeyFile = new File(['{"type":"StakePoolVerificationKey_ed25519"}'], 'cold.vkey', { type: 'application/json' })
     wizardVm.fileContents.coldVKey = uploadedKeyFile
+    wizardVm.fileContents.coldSKey = new File(['{"type":"StakePoolSigningKey_ed25519"}'], 'cold.skey', { type: 'application/json' })
+    wizardVm.fileContents.coldCounter = new File(['{"type":"NodeOperationalCertificateIssueCounter"}'], 'cold.counter', { type: 'application/json' })
     await flushPromises()
 
-    // Capture initial requestId before disconnect via a rejected submission attempt, matching AddNodeWizard.spec.ts:L58-L84
+    // Capture initial requestId before disconnect via a rejected submission attempt, matching AddNodeWizard.spec.ts
+    const modalStore = useSpendingPasswordModalStore()
     const socketSpy = vi.spyOn(store, 'socketRequest').mockRejectedValueOnce(new Error('socket interrupted'))
-    await wizardVm.onComplete()
-    emitter.emit('confirm-spending-password-with-action', { action: 'create-node', password: 'secret', originalData: undefined })
+    const firstAttempt = wizardVm.onComplete()
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(true)
+    await expect(modalStore.submitPassword('secret')).resolves.toBe(false)
+    modalStore.cancel()
+    await firstAttempt
     await flushPromises()
     const initialRequestId = socketSpy.mock.calls[0][2].requestId
     expect(typeof initialRequestId).toBe('string')
@@ -283,8 +293,11 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
     expect(wrapper.findComponent(AddNodeWizard).exists()).toBe(true)
 
     socketSpy.mockResolvedValueOnce({ requestId: initialRequestId as string, nodeId: 99, message: 'Created' })
-    await wizardVm.onComplete()
-    emitter.emit('confirm-spending-password-with-action', { action: 'create-node', password: 'secret', originalData: undefined })
+    const secondAttempt = wizardVm.onComplete()
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(true)
+    await expect(modalStore.submitPassword('secret')).resolves.toBe(true)
+    await secondAttempt
     await flushPromises()
     expect(socketSpy.mock.calls[1][2].requestId).toBe(initialRequestId)
   })
@@ -293,11 +306,9 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = false
-    const createWalletSpy = vi.spyOn(store, 'createWalletEntry').mockImplementation(() => {})
-    const confirmedEvents: unknown[] = []
-    const onConfirmed = (payload: unknown) => confirmedEvents.push(payload)
-    emitter.on('confirm-spending-password-with-action', onConfirmed)
+    const createWalletSpy = vi.spyOn(store, 'createWalletEntry').mockResolvedValue('Created')
 
     const walletWizard = mount(AddWalletEntryWizard, {
       global: {
@@ -317,24 +328,34 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
     const createBtn = walletWizard.findAll('button').find(b => b.text().includes('Create Wallet Entry'))!
     expect(createBtn.attributes('disabled')).toBeDefined()
 
-    // Even if password confirmation event fires while offline, wizard stays open and does not dispatch
-    emitter.emit('confirm-spending-password-with-action', { action: 'create-wallet', password: 'secret', originalData: null })
+    // While offline, AddWalletEntryWizard stays open and does not dispatch
+    await createBtn.trigger('click')
     await flushPromises()
     expect(createWalletSpy).not.toHaveBeenCalled()
     expect(walletWizard.emitted('hide-wallet-entry-wizard')).toBeUndefined()
 
     // Open SpendingPasswordConfirmModal and verify Enter key / Confirm is blocked while offline
-    confirmedEvents.length = 0
-    emitter.emit('show-spending-password-modal', { action: 'rotate-kes', data: 'bp01' })
+    const onAuthorize = vi.fn().mockResolvedValue(undefined)
+    const pendingConfirm = modalStore.requestConfirmation({
+      action: 'rotate-kes',
+      actionLabel: 'Rotate KES Keys',
+      targetLabel: 'bp01',
+      summaryValue: 'Generate a new KES key pair and operational certificate',
+      onAuthorize
+    })
     await flushPromises()
+
+    const confirmBtn = document.querySelector<HTMLButtonElement>('#modal-confirm')!
+    expect(confirmBtn.disabled).toBe(true)
 
     const pwInput = document.querySelector<HTMLInputElement>('#spending-password-input')!
     pwInput.value = 'secret'
     pwInput.dispatchEvent(new Event('input', { bubbles: true }))
     pwInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await flushPromises()
-    expect(confirmedEvents).toHaveLength(0)
+    expect(onAuthorize).not.toHaveBeenCalled()
 
-    emitter.off('confirm-spending-password-with-action', onConfirmed)
+    modalStore.cancel()
+    await pendingConfirm
   })
 })

@@ -6,6 +6,7 @@ import { createBootstrap } from 'bootstrap-vue-next'
 import Wallet from '@/views/Wallet.vue'
 import SendAdaModal from '@/components/SendAdaModal.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { emitter } from '@/composables/useEventBus'
 
 const BModalStub = {
@@ -140,8 +141,7 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
     store.walletItems = [walletItem]
 
     const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
+    const modalStore = useSpendingPasswordModalStore()
 
     const wrapper = mount(SendAdaModal, {
       global: commonGlobalConfig(pinia)
@@ -211,12 +211,13 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
     expect(summary.find('progress').attributes('value')).toBe('3840')
 
     await submit.trigger('click')
-    expect(prompt).toHaveBeenCalledWith({ action: 'submit-wallet-send', data: store.responseFeesUUID })
-    emitter.emit('confirm-spending-password-with-action', {
-      action: 'submit-wallet-send',
-      password: 'test-password',
-      originalData: prompt.mock.lastCall![0].data
-    })
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Defragment Wallet UTxOs')
+    expect(modalStore.targetLabel).toBe('dusty-ops → dusty-ops (consolidate)')
+    expect(modalStore.summaryValue).toContain('64 → 3 UTxOs')
+    expect(modalStore.summaryValue).toContain('Fee ₳0.385000')
+
+    const pendingSubmit = modalStore.submitPassword('test-password')
     await nextTick()
 
     expect(send).toHaveBeenCalledWith('/jormanager/submittransaction', expect.objectContaining({
@@ -227,7 +228,8 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
       tokenKeepFee: '1350000',
       toAccounts: [expect.objectContaining({ account: 7, percent: 100, amount: '0' })]
     }))
-    emitter.off('show-spending-password-modal', prompt)
+    store.handleMessage({ type: 'submittransaction', data: 'Submitted' })
+    await expect(pendingSubmit).resolves.toBe(true)
     wrapper.unmount()
   })
 
