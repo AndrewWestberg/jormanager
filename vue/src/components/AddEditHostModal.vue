@@ -371,9 +371,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, toRaw } from 'vue'
 import { storeToRefs } from 'pinia'
-import { cloneDeep } from 'lodash-es'
 import {
   BButton,
   BModal,
@@ -507,7 +506,7 @@ function clickEditHost(host: Host) {
   if (!localUser.value && store.connected) {
     store.requestHostDefaults()
   }
-  formHost.value = cloneDeep(host) as HostForm
+  formHost.value = structuredClone(toRaw(host)) as HostForm
   applyLocalHostDefaults()
   isVisible.value = true
 }

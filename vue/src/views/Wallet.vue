@@ -447,7 +447,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { find } from 'lodash-es'
 import {
   BButton,
   BFormGroup,
@@ -656,7 +655,7 @@ watch(() => store.connected, connected => {
 })
 
 function findWalletItemByName(name: string): WalletItem | undefined {
-  return find(walletItems.value, ['name', name])
+  return walletItems.value.find((item) => item.name === name)
 }
 
 function hasNativeAssets(name: string): boolean {
