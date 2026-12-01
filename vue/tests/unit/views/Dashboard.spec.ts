@@ -1,9 +1,27 @@
 import { afterEach, describe, it, expect } from 'vitest'
+import { defineComponent, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
 import Dashboard from '@/views/Dashboard.vue'
+import NodeChart from '@/components/NodeChart.vue'
+import StackedBarChart from '@/components/StackedBarChart.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import type { Node } from '@/types'
+import type { Node, NodeStatEvent } from '@/types'
+
+function makeStatEvent(overrides: Partial<NodeStatEvent> & Pick<NodeStatEvent, 'nodeName' | 'timestamp'>): NodeStatEvent {
+  return {
+    blockHeight: null,
+    peers: null,
+    incomingPeers: null,
+    remainingKESPeriods: null,
+    epoch: null,
+    slotInEpoch: null,
+    epochLength: 432000,
+    txsProcessed: null,
+    color: '#38bdf8',
+    ...overrides
+  }
+}
 
 const wrappers: { unmount: () => void }[] = []
 afterEach(() => {
@@ -160,5 +178,218 @@ describe('Dashboard.vue rendering', () => {
     expect(fleetCard.text()).toContain('1 Core/Pool')
     expect(fleetCard.text()).toContain('1 Relay')
     expect(fleetCard.findAll('.jm-dot')).toHaveLength(0)
+  })
+
+  it('excludes stale nodes from Chain Tip Height sync and Network Peers totals and displays Stale epoch badge', async () => {
+    const { wrapper, store } = mountDashboard([
+      { id: 1, name: 'alpha-core', color: '#38bdf8', type: 'core', isDefault: true },
+      { id: 2, name: 'relay-1', color: '#10b981', type: 'relay' }
+    ])
+
+    // Initial live samples for both nodes (alpha-core had higher tip & peers before disconnecting)
+    store.saveNodeStats([
+      makeStatEvent({
+        timestamp: 1000,
+        nodeName: 'alpha-core',
+        color: '#38bdf8',
+        isDefault: true,
+        epoch: 512,
+        slotInEpoch: 108000,
+        epochLength: 432000,
+        blockHeight: 11250,
+        peers: 10,
+        incomingPeers: 5,
+        remainingKESPeriods: 40,
+        txsProcessed: 12
+      }),
+      makeStatEvent({
+        timestamp: 1000,
+        nodeName: 'relay-1',
+        color: '#10b981',
+        blockHeight: 11199,
+        peers: 4,
+        incomingPeers: 2,
+        txsProcessed: 25
+      })
+    ])
+
+    // Next tick: alpha-core disconnects while relay-1 advances cleanly
+    store.saveNodeStats([
+      makeStatEvent({
+        timestamp: 2000,
+        nodeName: 'alpha-core',
+        color: '#38bdf8',
+        isDefault: true
+      }),
+      makeStatEvent({
+        timestamp: 2000,
+        nodeName: 'relay-1',
+        color: '#10b981',
+        blockHeight: 11200,
+        peers: 4,
+        incomingPeers: 2,
+        txsProcessed: 30
+      })
+    ])
+
+    await wrapper.vm.$nextTick()
+
+    const epochHero = wrapper.find('.jm-epoch-hero')
+    expect(epochHero.text()).toContain('Stale')
+
+    const kpiCards = wrapper.findAll('.jm-kpi-card')
+    const tipCard = kpiCards[1]
+    expect(tipCard.text()).toContain('Chain Tip Height')
+    expect(tipCard.text()).toContain('11,200')
+    expect(tipCard.text()).toContain('Nodes in sync')
+    expect(tipCard.text()).toContain('1 Unreachable Node')
+    expect(tipCard.text()).toContain('1 of 2 reporting')
+
+    const peersCard = kpiCards[3]
+    expect(peersCard.text()).toContain('Network Peers')
+    expect(peersCard.find('.jm-kpi-value').text()).toContain('6')
+    expect(peersCard.text()).toContain('↑ 4 Outgoing')
+    expect(peersCard.text()).toContain('↓ 2 Incoming')
+  })
+
+  it('retains zero-day expired KES in minKesDays and renders Pending Restart badge', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const { wrapper, store } = mountDashboard([
+      {
+        id: 1,
+        name: 'alpha-core',
+        color: '#38bdf8',
+        type: 'core',
+        kesExpireTimeSec: nowSec + 93 * 86400,
+        kesPendingRestart: true
+      },
+      {
+        id: 2,
+        name: 'omega-core',
+        color: '#f43f5e',
+        type: 'core',
+        kesExpireTimeSec: nowSec - 86400
+      }
+    ])
+
+    store.saveNodeStats([
+      makeStatEvent({
+        timestamp: 1000,
+        nodeName: 'alpha-core',
+        color: '#38bdf8',
+        remainingKESPeriods: 4
+      }),
+      makeStatEvent({
+        timestamp: 1000,
+        nodeName: 'omega-core',
+        color: '#f43f5e',
+        remainingKESPeriods: 0
+      })
+    ])
+
+    await wrapper.vm.$nextTick()
+
+    const kesCard = wrapper.findAll('.jm-kpi-card')[2]
+    expect(kesCard.text()).toContain('KES Key Readiness')
+    expect(kesCard.text()).toContain('0.0 days min')
+    expect(kesCard.text()).toContain('Expired — Rotate Now')
+    expect(kesCard.text()).toContain('1 Pending Restart')
+  })
+})
+
+const ApexChartStub = defineComponent({
+  name: 'ApexChartStub',
+  props: {
+    type: { type: String, default: '' },
+    height: { type: [String, Number], default: '' },
+    options: { type: Object, default: () => ({}) },
+    series: { type: Array, default: () => [] }
+  },
+  setup(props) {
+    return () => h('div', { class: 'apexchart-stub' }, JSON.stringify({ colors: props.options.colors, series: props.series }))
+  }
+})
+
+describe('NodeChart.vue', () => {
+  it('renders a Stale pill when latest sample is null and resolves colors by node name', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.nodeColorMap = {
+      'alpha-core': '#38bdf8',
+      'relay-1': '#10b981'
+    }
+
+    const wrapper = mount(NodeChart, {
+      props: {
+        title: 'Transactions Processed',
+        series: [
+          { name: 'relay-1', data: [[1000, 42]] },
+          { name: 'alpha-core', data: [[1000, 12], [2000, null]] }
+        ],
+        colors: store.nodeColorMap
+      },
+      global: {
+        stubs: {
+          apexchart: ApexChartStub,
+          'font-awesome-icon': true
+        }
+      }
+    })
+    wrappers.push(wrapper)
+
+    const pills = wrapper.findAll('.jm-node-pill')
+    expect(pills).toHaveLength(2)
+    expect(pills[0].text()).toContain('relay-1')
+    expect(pills[0].text()).toContain('42')
+    expect(pills[0].classes()).not.toContain('jm-node-pill-stale')
+    expect(pills[0].find('.jm-dot').attributes('style')).toContain('rgb(16, 185, 129)')
+
+    expect(pills[1].text()).toContain('alpha-core')
+    expect(pills[1].text()).toContain('Stale')
+    expect(pills[1].classes()).toContain('jm-node-pill-stale')
+    expect(pills[1].find('.jm-dot').attributes('style')).toContain('rgb(56, 189, 248)')
+
+    const apexStub = wrapper.findComponent(ApexChartStub)
+    expect(apexStub.props('options').colors).toEqual(['#10b981', '#38bdf8'])
+  })
+})
+
+describe('StackedBarChart.vue', () => {
+  it('renders a visible stub bar and Expired tooltip for zero-day KES entries', () => {
+    const wrapper = mount(StackedBarChart, {
+      props: {
+        title: 'KES Days Remaining',
+        categories: ['alpha-core', 'omega-core'],
+        series: [
+          { name: 'Low', data: [5, 0] },
+          { name: 'Ok', data: [15, 0] },
+          { name: 'Good', data: [37, 0] }
+        ]
+      },
+      global: {
+        stubs: {
+          apexchart: ApexChartStub,
+          'font-awesome-icon': true
+        }
+      }
+    })
+    wrappers.push(wrapper)
+
+    expect(wrapper.find('.jm-chart-empty').exists()).toBe(false)
+    expect(wrapper.text()).toContain('1 Expired')
+
+    const apexStub = wrapper.findComponent(ApexChartStub)
+    expect(apexStub.props('series')).toEqual([
+      { name: 'Low', data: [5, 1.5] },
+      { name: 'Ok', data: [15, 0] },
+      { name: 'Good', data: [37, 0] }
+    ])
+
+    const formatter = apexStub.props('options').tooltip.y.formatter as (
+      val: number,
+      opts?: { dataPointIndex?: number; seriesIndex?: number }
+    ) => string
+    expect(formatter(1.5, { dataPointIndex: 1, seriesIndex: 0 })).toBe('Expired (0.0 days)')
+    expect(formatter(5, { dataPointIndex: 0, seriesIndex: 0 })).toBe('5.0 days')
   })
 })

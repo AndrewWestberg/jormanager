@@ -29,6 +29,7 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import java.math.BigDecimal
 import java.time.OffsetDateTime
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -243,4 +244,8 @@ class Configuration {
     @Bean("latestNodeStats")
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
     fun getLatestNodeStats(): AtomicReference<NodeStats?> = AtomicReference(null)
+
+    @Bean("kesPendingRestartNodeIds")
+    @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
+    fun getKesPendingRestartNodeIds(): MutableSet<Long> = ConcurrentHashMap.newKeySet()
 }
