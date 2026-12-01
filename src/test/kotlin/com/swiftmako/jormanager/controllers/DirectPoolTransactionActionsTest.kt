@@ -436,4 +436,224 @@ class DirectPoolTransactionActionsTest {
             unmockkConstructor(HostConnection::class)
         }
     }
+
+    @Test
+    fun conwayNestedPoolStateDepositsWorksForRegistrationUpdateAndRetirement() {
+        val nodes = mockk<NodeRepository>()
+        val hosts = mockk<HostRepository>()
+        val files = mockk<FileRepository>()
+        val accounts = mockk<WalletRepository>()
+        val eras = mockk<CardanoRepository>()
+        val parameters = mockk<ProtocolParametersRepository>()
+        val builder = mockk<WalletTransactionBuilder>()
+        val relays = mockk<RelayRepository>(relaxed = true)
+        val messages = mockk<SimpMessagingTemplate>(relaxed = true)
+        val poolId = "b".repeat(56)
+        val host =
+            Host(
+                id = 1L,
+                type = "local",
+                cardanoCliPath = "/bin/cardano-cli",
+                cardanoNodePath = "/bin/cardano-node",
+                hostname = "host",
+                sshUser = "user",
+                nodeHomePath = "/nodes",
+                jcliPath = null,
+            )
+        val pool =
+            Node(
+                id = 1L,
+                hostId = 1L,
+                color = "#112233",
+                type = "core",
+                processorThreads = 4,
+                name = "pool",
+                listen = "0.0.0.0",
+                port = 3001,
+                promPort = 12798,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 5L,
+                genesisAlonzoFileId = 2L,
+                genesisConwayFileId = 3L,
+                configFileId = 6L,
+                poolId = poolId,
+                isDefault = true,
+                coreVKeyId = 4L,
+                coreSKeyId = 4L,
+                vrfVKeyId = 4L,
+                ownerStakingAccountId = 2L,
+                rewardsStakingAccountId = 2L,
+                poolPledge = BigInteger.valueOf(100_000_000L),
+                poolCost = BigInteger.valueOf(340_000_000L),
+                poolMargin = "0.05",
+            )
+        val key = File(4L, "key", """{"cborHex":"5820${"22".repeat(32)}"}""")
+        val genesis = File(5L, "genesis", """{"networkId":"mainnet"}""")
+        val account =
+            WalletEntry(
+                id = 2L,
+                name = "owner",
+                type = "stake",
+                paymentAddr = "addr1_owner",
+                paymentSkey = key,
+                stakingAddr = "stake1_owner",
+                stakingSkey = key,
+                stakingVkey = key,
+            )
+
+        every { nodes.findDefault() } returns pool
+        every { nodes.findById(1L) } returns Optional.of(pool)
+        every { nodes.save(any<Node>()) } answers { firstArg() }
+        every { hosts.findById(1L) } returns Optional.of(host)
+        every { files.findById(4L) } returns Optional.of(key)
+        every { files.findById(5L) } returns Optional.of(genesis)
+        every { accounts.findById(2L) } returns Optional.of(account)
+        every { eras.networkKey(any()) } returns "mainnet"
+        every { eras.getEra(any(), any(), any(), any()) } returns "conway"
+        every { parameters.query(any(), any(), any(), any(), any(), any()) } returns
+            """{"stakePoolDeposit":500000000,"stakeAddressDeposit":2000000,"poolRetireMaxEpoch":18}"""
+        every { walletUtils.isValidSpendingPassword("secret") } returns true
+        every { walletUtils.getSKeyContent(any(), "secret") } returns key.content
+        every { walletUtils.getUtxos(any(), any(), any(), any(), any(), any()) } returns
+            listOf(Utxo("a".repeat(64), 0, BigInteger.valueOf(10_000_000L), emptyList()))
+        every { walletUtils.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0
+        every { builder.selectAdminInputs(any(), any(), any(), any(), any(), any(), any()) } answers { firstArg() }
+        every { builder.validateSignedEnvelopeSize(any(), any()) } returns Unit
+        every { ledger.withSubmissionLock(any<() -> Any>()) } answers {
+            firstArg<() -> Any>()()
+        }
+        every { ledger.recordSubmitted(any(), any(), any(), any(), any()) } returns Unit
+        every { nodeController.activeNodesWithRelays() } returns listOf(pool)
+        every { certificates.build(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+            PoolRegistrationCertificateBuilder.Result(
+                certPath = "/tmp/pool.cert",
+                signingFileIds = listOf(4L),
+                targetPublicKey = null,
+                deposit = BigInteger.ZERO,
+                cleanupPaths = listOf("/tmp/pool.cert"),
+                ownerAccountIds = listOf(2L),
+                rewardAccountId = 2L,
+            )
+        every {
+            builder.build(
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+            )
+        } returns
+            WalletTransactionBuilder.CliBody(
+                textEnvelope = """{"type":"TxBodyConway","description":"","cborHex":"81a1021a00029810"}""",
+                txId = "e".repeat(64),
+            )
+
+        val regController =
+            PoolRegistrationController(
+                json,
+                nodes,
+                hosts,
+                files,
+                accounts,
+                eras,
+                parameters,
+                walletUtils,
+                certificates,
+                builder,
+                ledger,
+                nodeController,
+                relays,
+                messages,
+            )
+        val retireController =
+            PoolRetirementController(
+                json,
+                nodes,
+                hosts,
+                files,
+                accounts,
+                eras,
+                walletUtils,
+                builder,
+                parameters,
+                ledger,
+            )
+
+        val conwayPoolState =
+            """
+            {
+              "stakePoolParams": {
+                "$poolId": {
+                  "publicKey": "$poolId",
+                  "pledge": 100000000,
+                  "cost": 340000000,
+                  "margin": 0.05
+                }
+              },
+              "futureStakePoolParams": {},
+              "retiring": {},
+              "deposits": {
+                "$poolId": 500000000
+              }
+            }
+            """.trimIndent()
+
+        mockkConstructor(HostConnection::class)
+        try {
+            every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } returns ""
+            every { anyConstructed<HostConnection>().commandWriteSecret(any(), any()) } returns Unit
+            every { anyConstructed<HostConnection>().commandReadFile(any()) } returns """{"cborHex":"84a0a0f5f6"}"""
+            every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
+                val args = firstArg<List<String>>()
+                when {
+                    "pool-state" in args -> conwayPoolState
+                    "stake-address-info" in args -> """[{"address":"stake1_owner","rewardAccountBalance":0}]"""
+                    "tip" in args -> """{"slot":1000,"era":"conway","hash":"${"b".repeat(64)}","epoch":500}"""
+                    else -> ""
+                }
+            }
+
+            val updateResult =
+                regController.execute(
+                    PoolRegistrationController.SubmitRequest(
+                        requestId = UUID.randomUUID().toString(),
+                        nodeId = 1L,
+                        feePayerAccountId = 2L,
+                        action = "update",
+                        changes = json.readTree("""{"pledge":"150000000"}"""),
+                        spendingPassword = "secret",
+                    ),
+                )
+            assertThat(updateResult.state).isEqualTo("submitted")
+            assertThat(updateResult.deposit).isEqualTo("0")
+
+            val retireResult =
+                retireController.execute(
+                    PoolRetirementController.SubmitRequest(
+                        requestId = UUID.randomUUID().toString(),
+                        nodeId = 1L,
+                        feePayerAccountId = 2L,
+                        retireEpoch = "505",
+                        spendingPassword = "secret",
+                    ),
+                )
+            assertThat(retireResult.state).isEqualTo("submitted")
+            assertThat(retireResult.era).isEqualTo("conway")
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
 }

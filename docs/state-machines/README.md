@@ -11,13 +11,13 @@ The [frontend inventory](frontend.md) is deliberately deferred. Backend proposal
 | Machine | Recommended explicit representation | Why this boundary matters |
 | --- | --- | --- |
 | [Wallet transactions](reviewed-transactions.md) | Implemented direct CLI submission with success-only in-memory change | Rejected attempts do not create persistent spend locks. |
-| [Pool draft deployment](pool-deployment.md) | Durable attempt with sealed outcome and recovery checkpoints | Certificate issuance and host mutation cannot be atomic with database updates; uncertain effects require inspection, not retry. |
+| [Pool deployment](pool-deployment.md) | Historical proposal superseded by all-or-nothing `PoolCreationController` + `PoolDeploymentService` | Draft tables were removed in migration 049; setup rolls back host mutations on failure. |
 | [Leios key installation](leios-key-installation.md) | Separate durable installation attempt and typed host evidence | Installed, loaded, registered and adopted are different facts; shared producer files require exclusive mutation ownership. |
 | [Chain synchronization](chain-synchronization.md) | Readiness enum and explicit transitions over the locked durable snapshot | Keep ledger projection, rollback, coverage and session fencing in the same database authority. |
-| [Queued block-fetch validity](block-fetch-validity.md) | Refine existing protocol substates and expose ownership-transfer operations | Bounded queues, exact permit release and durable generation checks matter more than a new per-block object hierarchy. |
+| [Queued block-fetch validity](block-fetch-validity.md) | Refine existing protocol substates and expose ownership-transfer operations | Bounded queues, batched range fetches, exact permit release and durable generation checks matter more than a new per-block object hierarchy. |
 | [Block-production adjudication](block-adjudication.md) | Status enum, pure classifier and concurrency-safe writer boundaries | Make classification policy visible without inventing stronger network identity or reorg guarantees. |
 | [Current-era queries](era-evidence.md) | Implemented direct node query with latest in-memory observation | The CLI-reported era selects transaction syntax. |
-| [Capability qualification](capability-qualification.md) | Sealed effective validation result over stored attestation and current inputs | This is principally a derived validity judgment, not a persistent lifecycle worth turning into an FSM engine. |
+| [Capability qualification](capability-qualification.md) | Retired (removed in migration 048) | Capability tables and qualification endpoints were retired in favor of direct era queries. |
 | [Monitor and connection supervision](connection-supervision.md) | Explicit service/worker lifetimes, typed control events and owned coroutine scopes | Cancellation, teardown, replacement and observation ownership need precise boundaries; sampling itself can remain a loop. |
 
 ## Kotlin design principles

@@ -434,7 +434,7 @@ class LedgerPruningIntegrationTest {
                         setInt(3, 1_000)
                     }
             }
-            assertThat(spentPlanDense).contains("idx_slot_spent")
+            assertThat(spentPlanDense).contains("ix_ledger_utxos_prune_spent")
             assertThat(spentPlanDense).doesNotContain("Seq Scan")
 
             val sizeBefore = measureStorageBytes(dataSource)

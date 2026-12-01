@@ -41,6 +41,15 @@
       {{ store.leiosStatusError }}
     </div>
 
+    <div
+      v-if="isNonDijkstraEra"
+      class="alert alert-info py-2 small"
+      role="status"
+    >
+      Leios voting keys require the Dijkstra era (current era: <strong class="jm-mono">{{ status?.era }}</strong>).
+      Pool registration and scheduled retirement cancellation remain available below.
+    </div>
+
     <template v-if="status">
       <div class="jm-sub-panel mb-3">
         <div class="d-flex align-items-center justify-content-between mb-2 flex-wrap gap-2">
@@ -49,16 +58,16 @@
           </h5>
           <span
             class="jm-pill"
-            :class="statusHistorical ? 'jm-pill-amber' : 'jm-pill-emerald'"
+            :class="isNonDijkstraEra ? 'jm-pill-slate' : (statusHistorical ? 'jm-pill-amber' : 'jm-pill-emerald')"
           >
-            {{ statusHistorical ? 'historical / stale' : (status.readState?.status || 'unavailable') }}
+            {{ isNonDijkstraEra ? `inactive (${status.era})` : (statusHistorical ? 'historical / stale' : (status.readState?.status || 'unavailable')) }}
           </span>
         </div>
         <dl class="jm-dl-grid mb-0">
           <div>
             <dt>Read state</dt>
             <dd class="jm-mono">
-              {{ statusHistorical ? 'historical / stale' : (status.readState?.status || 'unavailable') }}
+              {{ isNonDijkstraEra ? `inactive (${status.era})` : (statusHistorical ? 'historical / stale' : (status.readState?.status || 'unavailable')) }}
             </dd>
           </div>
           <div>
@@ -70,31 +79,34 @@
           <div>
             <dt>Observed point</dt>
             <dd class="jm-mono text-break">
-              {{ status.readState?.observedPoint ?? 'not observed' }}
+              {{ formatPoint(status.readState?.observedPoint) }}
             </dd>
           </div>
           <div>
             <dt>Last complete point</dt>
             <dd class="jm-mono text-break">
-              {{ status.readState?.lastCompletePoint ?? 'not observed' }}
+              {{ formatPoint(status.readState?.lastCompletePoint) }}
             </dd>
           </div>
           <div>
             <dt>Reason</dt>
             <dd class="jm-mono">
-              {{ status.readState?.reasonCode || 'none reported' }}
+              {{ isNonDijkstraEra ? 'LEIOS_INACTIVE_IN_ERA' : (status.readState?.reasonCode || 'none reported') }}
             </dd>
           </div>
           <div>
             <dt>Affected data</dt>
             <dd class="jm-mono">
-              {{ status.readState?.affectedData ?? 'not reported' }}
+              {{ formatAffectedData(status.readState?.affectedData) }}
             </dd>
           </div>
         </dl>
       </div>
 
-      <div class="jm-sub-panel mb-3">
+      <div
+        v-if="!isNonDijkstraEra || status.keys?.length"
+        class="jm-sub-panel mb-3"
+      >
         <h5 class="jm-sub-panel-title">
           Public key history
         </h5>
@@ -136,7 +148,7 @@
             <div>
               <dt>Registration{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
               <dd class="jm-mono text-break">
-                {{ key.registration ?? 'not observed' }}
+                {{ formatRegistration(key.registration) }}
               </dd>
             </div>
             <template v-if="key.registration">
@@ -156,17 +168,18 @@
             <div>
               <dt>Eligibility / snapshots{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
               <dd class="jm-mono text-break">
-                {{ key.eligibility ?? 'not observed' }}
+                {{ formatEligibility(key.eligibility) }}
               </dd>
             </div>
             <div>
               <dt>Installation / loaded fingerprint</dt>
               <dd class="jm-mono text-break">
-                {{ key.installation ?? 'not observed' }}
+                {{ formatInstallation(key.installation) }}
               </dd>
             </div>
           </dl>
           <BButton
+            v-if="!isNonDijkstraEra"
             variant="outline-primary"
             size="sm"
             :disabled="key.keyId == null || !targetReady() || !!pending"
@@ -178,7 +191,10 @@
       </div>
     </template>
 
-    <div class="jm-sub-panel mb-3">
+    <div
+      v-if="!isNonDijkstraEra"
+      class="jm-sub-panel mb-3"
+    >
       <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
         <h5 class="jm-sub-panel-title mb-0">
           Key preparation and import
@@ -256,7 +272,10 @@
       </p>
     </div>
 
-    <div class="jm-sub-panel mb-3">
+    <div
+      v-if="!isNonDijkstraEra"
+      class="jm-sub-panel mb-3"
+    >
       <label class="form-label d-block mb-1">
         Sudo password for installation (if needed)
         <input
@@ -293,7 +312,12 @@
               :disabled="!!pending || registrationBusy"
             >
               <option value="register">Register pool</option>
-              <option value="rotate">Rotate registered key</option>
+              <option
+                v-if="status?.era === 'dijkstra'"
+                value="rotate"
+              >
+                Rotate registered key
+              </option>
               <option value="cancel">Cancel scheduled retirement</option>
             </select>
           </label>
@@ -390,6 +414,65 @@ const status = computed(() => {
 })
 const statusHistorical = computed(() => !store.connected || !!store.leiosStatusError ||
   !status.value?.readState || ['stale', 'unavailable'].includes(status.value.readState.status ?? 'unavailable'))
+const isNonDijkstraEra = computed(() => !!status.value?.era && status.value.era !== 'dijkstra')
+
+function formatPoint(point: unknown): string {
+  if (point == null) return 'not observed'
+  if (typeof point === 'string') return point
+  if (typeof point === 'object') {
+    const { slot, hash } = point as { slot?: string | number; hash?: string }
+    if (slot != null && hash) return `slot ${slot} (${hash.slice(0, 12)}…)`
+    if (slot != null) return `slot ${slot}`
+  }
+  return String(point)
+}
+
+function formatAffectedData(data: unknown): string {
+  if (data == null) return 'not reported'
+  if (Array.isArray(data)) return data.length ? data.join(', ') : 'none'
+  return String(data)
+}
+
+function formatRegistration(registration: KeyView['registration']): string {
+  if (!registration) return 'not observed'
+  const states: string[] = []
+  if (registration.current) states.push('current')
+  if (registration.future) states.push('future')
+  if (registration.scheduledRetirement) states.push(`retiring epoch ${registration.scheduledRetirement}`)
+  return states.length ? states.join(', ') : 'not registered'
+}
+
+function formatEligibility(eligibility: unknown): string {
+  if (!eligibility) return 'not observed'
+  if (typeof eligibility === 'string') return eligibility
+  if (typeof eligibility === 'object') {
+    const e = eligibility as { eligible?: boolean | null; selected?: boolean | null; expired?: boolean | null; markEpoch?: string | null; setEpoch?: string | null }
+    const parts: string[] = []
+    if (e.eligible != null) parts.push(`eligible: ${e.eligible ? 'yes' : 'no'}`)
+    if (e.selected != null) parts.push(`selected: ${e.selected ? 'yes' : 'no'}`)
+    if (e.expired != null) parts.push(`expired: ${e.expired ? 'yes' : 'no'}`)
+    if (e.markEpoch) parts.push(`mark: ${e.markEpoch}`)
+    if (e.setEpoch) parts.push(`set: ${e.setEpoch}`)
+    return parts.length ? parts.join(', ') : 'not observed'
+  }
+  return String(eligibility)
+}
+
+function formatInstallation(installation: unknown): string {
+  if (!installation) return 'not observed'
+  if (typeof installation === 'string') return installation
+  if (typeof installation === 'object') {
+    const inst = installation as { state?: string; installedFingerprint?: string | null; loadedFingerprint?: string | null; stale?: boolean; error?: string | null }
+    const parts: string[] = []
+    if (inst.state) parts.push(inst.state)
+    if (inst.stale) parts.push('stale')
+    if (inst.installedFingerprint) parts.push(`installed: ${inst.installedFingerprint.slice(0, 12)}…`)
+    if (inst.loadedFingerprint) parts.push(`loaded: ${inst.loadedFingerprint.slice(0, 12)}…`)
+    if (inst.error) parts.push(`error: ${inst.error}`)
+    return parts.length ? parts.join(' • ') : 'not observed'
+  }
+  return String(installation)
+}
 const sudoPassword = ref('')
 const signingKey = ref('')
 const publicKeyHex = ref('')
@@ -423,10 +506,17 @@ let registrationRequestId = generateUUID()
 watch([registrationAction, registrationKeyId, registrationPayer, () => props.nodeId], () => {
   registrationRequestId = generateUUID()
 }, { flush: 'sync' })
+watch(() => status.value?.era, era => {
+  if (era && era !== 'dijkstra' && registrationAction.value === 'rotate') {
+    registrationAction.value = 'cancel'
+  }
+}, { immediate: true })
 const canSubmitRegistration = computed(() => !!node.value && store.connected && !store.leiosStatusError && !pending.value && !registrationBusy.value &&
   ['dijkstra', 'conway'].includes(status.value?.era ?? '') && !!status.value?.target?.networkKey &&
   registrationPayer.value != null &&
-  (status.value.era === 'conway' || registrationAction.value === 'cancel' || registrationKeyId.value != null))
+  (status.value.era === 'conway'
+    ? registrationAction.value !== 'rotate'
+    : (registrationAction.value === 'cancel' || registrationKeyId.value != null)))
 
 function requestRegistration() {
   if (!canSubmitRegistration.value || !node.value || !status.value?.target?.networkKey || registrationPayer.value == null) return

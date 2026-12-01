@@ -736,6 +736,7 @@ class NodeController
             retainedPrivateKeyId: Long = -1,
             retainedPublicKeyId: Long = -1,
             targetNodeForItnConnection: Node? = null,
+            observerEvidence: CardanoRepository.EraEvidence? = null,
         ): PreparedPoolMetadata {
             require(walletUtils.isValidSpendingPassword(spendingPassword)) { "Invalid spending password" }
             val name = requireNotNull(metadata.name)
@@ -751,7 +752,7 @@ class NodeController
             ) { "Invalid homepage" }
             require(!observer.isDeleted)
             val observerHost = requireNotNull(hostRepository.findByIdOrNull(observer.hostId))
-            val evidence = cardanoRepository.evidence(observer)
+            val evidence = observerEvidence ?: cardanoRepository.evidence(observer)
             require(evidence.freshness == "current" && evidence.source == "host:${observerHost.id ?: observer.hostId}/node:${observer.id}")
             val era = requireNotNull(evidence.era)
             require(observerHost.cardanoCliPath.matches(Regex("[A-Za-z0-9_./-]+")) && !observerHost.cardanoCliPath.startsWith("-"))
@@ -874,13 +875,34 @@ class NodeController
             spendingPassword: String
         ): PublishedPoolMetadata {
             val pool = requireNotNull(node.poolId)
-            val observer =
+            val nodeNetwork = cardanoRepository.networkKey(node)
+            val primaryObserver =
                 when (node.type) {
                     NODE_TYPE_POOL ->
                         requireNotNull(node.parentId?.let(nodeRepository::findByIdOrNull) ?: nodeRepository.findDefault())
                     else -> node
                 }
-            require(!observer.isDeleted && cardanoRepository.networkKey(observer) == cardanoRepository.networkKey(node))
+            val primaryEvidence =
+                if (!primaryObserver.isDeleted && cardanoRepository.networkKey(primaryObserver) == nodeNetwork) {
+                    cardanoRepository.evidence(primaryObserver)
+                } else {
+                    null
+                }
+            val (observer, resolvedEvidence) =
+                if (primaryEvidence?.freshness == "current") {
+                    primaryObserver to primaryEvidence
+                } else {
+                    val fallback =
+                        nodeRepository
+                            .findDefault()
+                            ?.takeIf { !it.isDeleted && cardanoRepository.networkKey(it) == nodeNetwork }
+                    if (fallback != null && fallback.id != primaryObserver.id) {
+                        fallback to null
+                    } else {
+                        primaryObserver to primaryEvidence
+                    }
+                }
+            require(!observer.isDeleted && cardanoRepository.networkKey(observer) == nodeNetwork)
             val prepared =
                 publishPoolMetadataMaterial(
                     poolId = pool,
@@ -891,6 +913,7 @@ class NodeController
                     retainedPrivateKeyId = node.itnPrivateKeyId,
                     retainedPublicKeyId = node.itnPublicKeyId,
                     targetNodeForItnConnection = node,
+                    observerEvidence = resolvedEvidence,
                 )
             val privateId = prepared.encryptedItnPrivateKey?.let {
                 fileRepository

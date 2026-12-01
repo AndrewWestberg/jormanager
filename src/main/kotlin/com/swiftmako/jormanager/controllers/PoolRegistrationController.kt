@@ -11,7 +11,6 @@ import com.swiftmako.jormanager.entities.Relay
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.model.Metadata
 import com.swiftmako.jormanager.ktx.hexToByteArray
-import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -22,7 +21,6 @@ import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.PoolRegistrationCertificateBuilder
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
-import com.swiftmako.jormanager.utils.Bech32
 import com.swiftmako.jormanager.utils.CborSpans
 import java.math.BigInteger
 import java.util.UUID
@@ -146,26 +144,12 @@ class PoolRegistrationController(
             .reader()
             .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .readTree(query(t, "pool-state", "--stake-pool-id", requireNotNull(t.pool.poolId)))
-        require(poolState.isObject && poolState.size() <= 1) { "Pool state unavailable" }
-        val poolId = requireNotNull(t.pool.poolId)
-        val poolHash = if (poolId.startsWith("pool1")) {
-            Bech32.decode(poolId).let {
-                require(it.prefix == "pool" && it.bytes.size == 28)
-                it.bytes.toHexString()
-            }
-        } else {
-            poolId.lowercase().also { require(it.matches(Regex("[0-9a-f]{56}"))) }
-        }
-        if (poolState.size() == 1) require(poolState.propertyNames().first().equals(poolHash, true)) { "Pool query returned a different target" }
-        require(
-            poolState.size() == 1 && poolState
-                .values()
-                .first()
-                .path("deposit")
-                .isIntegralNumber
-        ) {
-            if (action == "register") "Existing pool registration unavailable" else "Registered pool state unavailable"
-        }
+        val missingMessage = if (action == "register") "Existing pool registration unavailable" else "Registered pool state unavailable"
+        val normalized = com.swiftmako.jormanager.services.PoolStateParser.parseRegistered(
+            poolState = poolState,
+            expectedPoolId = requireNotNull(t.pool.poolId),
+            missingDepositMessage = missingMessage,
+        )
         val currentEpoch = json
             .readTree(query(t, "tip"))
             .path("epoch")
@@ -173,7 +157,7 @@ class PoolRegistrationController(
             ?.asLong()
             ?: throw IllegalStateException("Current epoch unavailable")
         if (action == "cancel") {
-            val retirement = poolState.values().first().path("retiring")
+            val retirement = normalized.retiring
             require(retirement.isIntegralNumber && retirement.canConvertToLong() && retirement.asLong() > currentEpoch) {
                 "Pool has no future scheduled retirement"
             }

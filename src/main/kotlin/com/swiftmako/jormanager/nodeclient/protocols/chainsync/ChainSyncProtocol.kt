@@ -596,8 +596,18 @@ class ChainSyncProtocol(
     }
 
     private fun saveHeader(msg: MsgRollForward) {
-        val producer = nodeVKeyToPoolId(msg.nodeVKey)
+        var matchedExisting: ChainBlock? = null
         transaction {
+            val existing = chainRepository.findByBlockNumber(msg.blockNumber)
+            if (existing != null &&
+                existing.slotNumber == msg.slotNumber &&
+                existing.hash == msg.hash &&
+                existing.prevHash == msg.prevHash
+            ) {
+                matchedExisting = existing
+                return@transaction
+            }
+            val producer = nodeVKeyToPoolId(msg.nodeVKey)
             chainRepository.deleteByBlockNumberAndAbove(msg.blockNumber)
             val previous = chainRepository.findByBlockNumber(msg.blockNumber - 1)?.etaV?.hexToByteArray() ?: shelleyGenesisHash
             val eta = SodiumLibrary.cryptoBlake2bHash(msg.etaVrf.hexToByteArray(), null)
@@ -612,8 +622,17 @@ class ChainSyncProtocol(
                     leaderVrf = msg.leaderVrf,
                 )
             )
+            matchedExisting = ChainBlock(
+                blockNumber = msg.blockNumber,
+                slotNumber = msg.slotNumber,
+                hash = msg.hash,
+                prevHash = msg.prevHash,
+                etaV = "",
+                poolId = producer,
+                leaderVrf = msg.leaderVrf,
+            )
         }
-        logSavedBlock(msg, producer)
+        logSavedBlock(msg, matchedExisting?.poolId ?: nodeVKeyToPoolId(msg.nodeVKey))
     }
 
     internal fun logSavedBlock(

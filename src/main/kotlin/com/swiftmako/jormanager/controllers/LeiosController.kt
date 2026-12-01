@@ -199,17 +199,32 @@ class LeiosController(
             require(request.target.networkKey == null || request.target.networkKey == network)
             val target = Target(request.target.hostId, request.target.nodeId, pool, network)
             val era = try {
-                val observer = when {
+                fun currentEraFor(candidate: com.swiftmako.jormanager.entities.Node?): String? =
+                    candidate?.takeIf { !it.isDeleted && it.type != "pool" && eras.networkKey(it) == network }?.let {
+                        val evidence = eras.evidence(it)
+                        evidence.era.takeIf { _ ->
+                            evidence.freshness == "current" && evidence.networkKey == network &&
+                                evidence.source == "host:${it.hostId}/node:${it.id}"
+                        }
+                    }
+                val primaryObserver = when {
                     node.type == "pool" -> node.parentId?.let(nodes::findByIdOrNull) ?: nodes.findDefault()
                     else -> node
                 }
-                observer?.takeIf { !it.isDeleted && it.type != "pool" && eras.networkKey(it) == network }?.let {
-                    val evidence = eras.evidence(it)
-                    evidence.era.takeIf { _ ->
-                        evidence.freshness == "current" && evidence.networkKey == network &&
-                            evidence.source == "host:${it.hostId}/node:${it.id}"
+                currentEraFor(primaryObserver)
+                    ?: currentEraFor(nodes.findDefault())
+                    ?: run {
+                        val queryNode =
+                            nodes.findDefault()?.takeIf { !it.isDeleted && it.type != "pool" && eras.networkKey(it) == network }
+                                ?: primaryObserver?.takeIf { !it.isDeleted && it.type != "pool" && eras.networkKey(it) == network }
+                        val queryHost = queryNode?.let { hosts.findByIdOrNull(it.hostId) }
+                        if (queryNode != null && queryHost != null) {
+                            eras.reestablishTarget(queryHost, queryNode)
+                            currentEraFor(queryNode)
+                        } else {
+                            null
+                        }
                     }
-                }
             } catch (_: Exception) {
                 null
             }

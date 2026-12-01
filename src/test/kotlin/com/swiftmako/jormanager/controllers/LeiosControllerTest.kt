@@ -342,4 +342,27 @@ class LeiosControllerTest {
         ) as SocketResponse.Success<LeiosController.Status>
         assertThat(fallbackResponse.data.era).isEqualTo("dijkstra")
     }
+
+    @Test
+    fun `standalone core node falls back to default relay conway era when core has no own evidence`() {
+        val defaultRelay = node.copy(
+            id = 1,
+            type = "relay",
+            name = "default-relay",
+            poolId = null,
+            isDefault = true,
+        )
+        every { eras.evidence(node) } returns CardanoRepository.EraEvidence("network", null, "unavailable", null)
+        every { nodes.findDefault() } returns defaultRelay
+        every { eras.networkKey(defaultRelay) } returns "network"
+        every { eras.evidence(defaultRelay) } returns CardanoRepository.EraEvidence("network", "conway", "current", "host:1/node:1")
+        every { observationService.refresh(host, node) } throws IllegalStateException("conway node has no leios observation")
+        every { observations.findFirstByNetworkKeyAndPoolIdOrderByObservedAtDesc("network", "pool") } returns null
+        every { keys.findByNetworkKeyAndPoolId("network", "pool") } returns emptyList()
+        every { installations.findByNodeIdAndHostIdOrderByObservedAtDesc(2, 1) } returns emptyList()
+
+        val response = controller.status(statusRequest) as SocketResponse.Success<LeiosController.Status>
+        assertThat(response.data.era).isEqualTo("conway")
+        assertThat(response.data.keys).isEmpty()
+    }
 }

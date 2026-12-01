@@ -577,7 +577,17 @@
         <BFormSelect
           v-model="poolChangeFeeAccount"
           :options="feeAccountOptions"
-        />
+          :state="poolChangeFeeAccount != null"
+        >
+          <template #first>
+            <BFormSelectOption
+              :value="null"
+              disabled
+            >
+              -- Please select --
+            </BFormSelectOption>
+          </template>
+        </BFormSelect>
       </BFormGroup>
       <div class="jm-sub-panel mb-3">
         <h5 class="jm-sub-panel-title">
@@ -674,7 +684,17 @@
         <BFormSelect
           v-model="poolChangeFeeAccount"
           :options="feeAccountOptions"
-        />
+          :state="poolChangeFeeAccount != null"
+        >
+          <template #first>
+            <BFormSelectOption
+              :value="null"
+              disabled
+            >
+              -- Please select --
+            </BFormSelectOption>
+          </template>
+        </BFormSelect>
       </BFormGroup>
       <div v-if="relaysStep === 1">
         <div

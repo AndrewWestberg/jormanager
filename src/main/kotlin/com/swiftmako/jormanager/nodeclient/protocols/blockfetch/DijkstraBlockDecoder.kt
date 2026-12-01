@@ -139,10 +139,10 @@ object DijkstraBlockDecoder {
         )
         require(fields.keys.containsAll(if (top) setOf(0, 1, 2) else setOf(0, 1))) { "Missing required transaction body field" }
         val witnessData = witnessSet(witnesses, historical)
-        val inputs = inputs(fields.getValue(0), false)
+        val inputs = inputs(fields.getValue(0), false, allowDuplicates = historical && fields.getValue(0).major != 6)
         val outputs = fields.getValue(1).array().map { output(it, era) }
-        val collateral = fields[13]?.let { inputs(it, true) } ?: emptyList()
-        val references = fields[18]?.let { inputs(it, true) } ?: emptyList()
+        val collateral = fields[13]?.let { inputs(it, era >= 6, allowDuplicates = historical && it.major != 6) } ?: emptyList()
+        val references = fields[18]?.let { inputs(it, era >= 6, allowDuplicates = historical && it.major != 6) } ?: emptyList()
         for (key in listOf(3, 8, 21)) fields[key]?.let(::coin)
         fields[22]?.let { require(coin(it).signum() > 0) { "Donation must be positive" } }
         fields[15]?.let { require(unsigned(it) <= BigInteger.ONE) { "Invalid network id" } }
@@ -258,8 +258,12 @@ object DijkstraBlockDecoder {
                 val numerator = coin(margin[0])
                 val denominator = coin(margin[1])
                 require(denominator.signum() > 0 && numerator <= denominator)
-                val owners = setItems(p[base + 4], false).map { fixedBytes(it, 28) }
-                require(owners.map { it.toHexString() }.toSet().size == owners.size)
+                val ownersSpan = p[base + 4]
+                val allowDuplicateOwners = historical && ownersSpan.major != 6
+                val owners = setItems(ownersSpan, false, allowDuplicates = allowDuplicateOwners).map { fixedBytes(it, 28) }
+                if (!allowDuplicateOwners) {
+                    require(owners.map { it.toHexString() }.toSet().size == owners.size)
+                }
                 p[base + 5].array().forEach(::relay)
                 val metadata = nullable(p[base + 6])?.also {
                     val m = it.array()
@@ -564,29 +568,37 @@ object DijkstraBlockDecoder {
 
     private fun setItems(
         span: CborSpan,
-        nonempty: Boolean
+        nonempty: Boolean,
+        allowDuplicates: Boolean = false,
     ): List<CborSpan> {
         val items = (if (span.major == 6) span.tagged(258) else span).array()
         require(!nonempty || items.isNotEmpty()) { "Empty set at offset ${span.start}" }
         val seen = HashSet<String>()
+        if (allowDuplicates) {
+            return items.filter { seen.add(it.hash256().toHexString()) }
+        }
         for (item in items) require(seen.add(item.hash256().toHexString())) { "Duplicate set item at ${item.start}" }
         return items
     }
 
     private fun inputs(
         span: CborSpan,
-        nonempty: Boolean
+        nonempty: Boolean,
+        allowDuplicates: Boolean = false,
     ): List<DecodedInput> {
         val seen = HashSet<String>()
-        return setItems(span, nonempty).map {
+        return setItems(span, nonempty, allowDuplicates).mapNotNull {
             val pair = it.array()
             require(pair.size == 2) { "Invalid input" }
             val hash = byteString(pair[0])
             require(hash.size == 32) { "Invalid input transaction id" }
             val index = unsigned(pair[1])
             require(index <= BigInteger.valueOf(65535)) { "Input index out of range" }
-            require(seen.add(hash.toHexString() + ":" + index)) { "Duplicate transaction input" }
-            DecodedInput(hash, index.toInt())
+            val added = seen.add(hash.toHexString() + ":" + index)
+            if (!added && !allowDuplicates) {
+                throw IllegalArgumentException("Duplicate transaction input")
+            }
+            if (added) DecodedInput(hash, index.toInt()) else null
         }
     }
 
@@ -731,7 +743,7 @@ object DijkstraBlockDecoder {
         val redeemers = mutableListOf<DecodedRedeemer>()
         for ((key, value) in fields) {
             if (key != 5) {
-                val entries = setItems(value, !historical)
+                val entries = setItems(value, !historical, allowDuplicates = historical && value.major != 6)
                 when (key) {
                     1, 3, 6, 7, 8 -> {
                         val language = when (key) {
@@ -840,7 +852,8 @@ object DijkstraBlockDecoder {
         span: CborSpan,
         nonempty: Boolean
     ): List<DecodedCredential> {
-        val entries = setItems(span, nonempty)
+        val allowDuplicates = !nonempty && span.major != 6
+        val entries = setItems(span, nonempty, allowDuplicates = allowDuplicates)
         val credentials = entries.firstOrNull()?.major == 4
         val result = mutableListOf<DecodedCredential>()
         val seen = HashSet<String>()
@@ -854,7 +867,10 @@ object DijkstraBlockDecoder {
                 require(hash.size == 28) { "Invalid guard key hash" }
                 "0:" + hash.toHexString()
             }
-            require(seen.add(identity)) { "Duplicate guard" }
+            if (!seen.add(identity)) {
+                if (allowDuplicates) continue
+                throw IllegalArgumentException("Duplicate guard")
+            }
             result.add(if (credentials) decodedCredential(entry) else DecodedCredential(0, byteString(entry)))
         }
         return result
@@ -896,8 +912,10 @@ object DijkstraBlockDecoder {
                     when {
                         tag == BigInteger.TWO || tag == BigInteger.valueOf(3) -> {
                             val b = item.children.single()
-                            require(b.major == 2)
-                            pending.addLast(b)
+                            require(b.major == 2) { "Invalid Plutus bignum payload" }
+                            // CBOR tag 2/3 bignums encode arbitrary-precision Plutus I integers,
+                            // which are not subject to the 64-byte B ByteString chunk limit.
+                            b.payload()
                         }
                         tag == BigInteger.valueOf(102) -> {
                             val p = item.children.single().array()

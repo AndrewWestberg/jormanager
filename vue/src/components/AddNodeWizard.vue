@@ -558,21 +558,21 @@
             Pledge, Cost &amp; Margin
           </h2>
           <div class="jm-form-grid">
-            <BFormGroup label="Pledge">
+            <BFormGroup label="Pledge (lovelace)">
               <BFormInput
                 v-model="formNode.poolPledge"
                 :state="poolPledgeState"
-                placeholder="e.g. 250000"
+                placeholder="e.g. 250000000000"
                 class="jm-mono"
                 trim
               />
             </BFormGroup>
 
-            <BFormGroup label="Cost">
+            <BFormGroup label="Cost (lovelace)">
               <BFormInput
                 v-model="formNode.poolCost"
                 :state="poolCostState"
-                placeholder="e.g. 340"
+                placeholder="e.g. 340000000"
                 class="jm-mono"
                 trim
               />
@@ -1316,7 +1316,11 @@ watch(intentSignature, signature => {
 const feeAccountOptions = computed(() => store.registrationFeesSelectOptions())
 const stakingAccountOptions = computed(() => store.stakingSelectOptions())
 const rewardsAccountOptions = computed(() => store.rewardsSelectOptions())
-const jsonFileOptions = computed(() => store.files.filter(file => /\.json$/i.test(String(file.text))))
+const jsonFileOptions = computed(() =>
+  [...store.files]
+    .filter(file => /\.json$/i.test(String(file.text)))
+    .sort((a, b) => String(a.text).localeCompare(String(b.text)))
+)
 const genesisFileOptions = jsonFileOptions
 
 watch(() => formNode.value.genesisByron, id => {
@@ -1551,7 +1555,6 @@ onMounted(() => {
   store.requestFileOptions()
 
   if (props.parentId) {
-    store.requestMetadata(props.parentId)
     formNode.value.parentId = props.parentId
     const parent = find(nodes.value, { id: props.parentId })
     if (parent) {
@@ -1570,7 +1573,7 @@ onMounted(() => {
       formNode.value.topology = parent.topologyFileId ?? null
       formNode.value.peerSnapshot = parent.peerSnapshotFileId ?? null
       formNode.value.poolPledge = parent.poolPledge || 0
-      formNode.value.poolCost = parent.poolCost || 340
+      formNode.value.poolCost = parent.poolCost || 340000000
       formNode.value.poolMargin = parent.poolMargin || 0.03
     }
   }

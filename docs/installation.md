@@ -201,6 +201,8 @@ Configure remote SSH into the servers using passwordless SSH keys. While it's be
 
 [https://medium.com/risan/upgrade-your-ssh-key-to-ed25519-c6e8d60d3c54](https://medium.com/risan/upgrade-your-ssh-key-to-ed25519-c6e8d60d3c54)
 
+> **SSH Host Key Pinning (TOFU):** JorManager pins each remote host's SSH server key SHA-256 fingerprint on first successful connection (Trust On First Use). Newly added or upgraded hosts show `Pending TOFU` until their first connection succeeds. If a remote host's SSH key later changes (for example after a server rebuild), JorManager blocks SSH commands and displays a security warning banner on the **Hosts** page where you can inspect both fingerprints and accept or reset the pinned key using your spending password.
+
 
 ## Install JorManager
 
