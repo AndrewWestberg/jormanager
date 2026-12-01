@@ -902,8 +902,10 @@ class PoolCreationService(
         payerAccountId: Long,
         preparedKeys: PreparedKeys,
         publishedMetadata: NodeController.PreparedPoolMetadata,
-    ): String =
-        ledger.withSubmissionLock {
+    ): String {
+        val network = eras.networkKey(observer)
+        return ledger.withSubmissionLock(network) {
+            require(eras.networkKey(observer) == network) { "Observer network changed" }
             val owner = requireNotNull(wallets.findByIdOrNull(ownerAccountId)) { "Owner account not found" }
             val reward = requireNotNull(wallets.findByIdOrNull(rewardAccountId)) { "Reward account not found" }
             val payer = requireNotNull(wallets.findByIdOrNull(payerAccountId)) { "Fee payer account not found" }
@@ -1132,4 +1134,5 @@ class PoolCreationService(
                 }
             }
         }
+    }
 }

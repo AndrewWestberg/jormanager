@@ -146,8 +146,8 @@ class DirectPoolTransactionActionsTest {
         every { parameters.query(any(), any(), any(), any(), any(), any()) } returns "{}"
         every { walletUtils.getUtxos(any(), any(), any(), any(), any(), any()) } returns
             listOf(Utxo("a".repeat(64), 0, BigInteger.TEN, emptyList()))
-        every { ledger.withSubmissionLock(any<() -> PoolRegistrationController.Result>()) } answers {
-            firstArg<() -> PoolRegistrationController.Result>()()
+        every { ledger.withSubmissionLock("network", any<() -> PoolRegistrationController.Result>()) } answers {
+            secondArg<() -> PoolRegistrationController.Result>()()
         }
         every { walletUtils.isValidSpendingPassword("secret") } returns true
         val metadata = Metadata("TEST", "Pool", "Description", "https://example.test", null)
@@ -290,8 +290,8 @@ class DirectPoolTransactionActionsTest {
         every { walletUtils.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0
         every { builder.selectAdminInputs(any(), any(), any(), any(), any(), any(), any()) } answers { firstArg() }
         every { builder.validateSignedEnvelopeSize(any(), any()) } returns Unit
-        every { ledger.withSubmissionLock(any<() -> PoolRegistrationController.Result>()) } answers {
-            firstArg<() -> PoolRegistrationController.Result>()()
+        every { ledger.withSubmissionLock("network", any<() -> PoolRegistrationController.Result>()) } answers {
+            secondArg<() -> PoolRegistrationController.Result>()()
         }
         every { ledger.recordSubmitted(any(), any(), any(), any(), any()) } returns Unit
         every { nodeController.publishPoolMetadata(pool, metadata, "secret") } returns published
@@ -519,8 +519,8 @@ class DirectPoolTransactionActionsTest {
         every { walletUtils.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0
         every { builder.selectAdminInputs(any(), any(), any(), any(), any(), any(), any()) } answers { firstArg() }
         every { builder.validateSignedEnvelopeSize(any(), any()) } returns Unit
-        every { ledger.withSubmissionLock(any<() -> Any>()) } answers {
-            firstArg<() -> Any>()()
+        every { ledger.withSubmissionLock("mainnet", any<() -> Any>()) } answers {
+            secondArg<() -> Any>()()
         }
         every { ledger.recordSubmitted(any(), any(), any(), any(), any()) } returns Unit
         every { nodeController.activeNodesWithRelays() } returns listOf(pool)
@@ -654,6 +654,110 @@ class DirectPoolTransactionActionsTest {
             assertThat(retireResult.era).isEqualTo("conway")
         } finally {
             unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
+    fun crossNetworkPoolRegistrationSubmissionsDoNotBlockEachOther() {
+        val nodes = mockk<NodeRepository>()
+        val eras = mockk<CardanoRepository>()
+        val realLedger = LedgerDao(eras, json, mockk(relaxed = true), kotlinx.coroutines.flow.MutableStateFlow(null))
+        val observerA = mockk<Node>(relaxed = true) { every { isDeleted } returns false }
+        val observerB = mockk<Node>(relaxed = true) { every { isDeleted } returns false }
+        val poolA =
+            mockk<Node>(relaxed = true) {
+                every { isDeleted } returns false
+                every { poolId } returns "a".repeat(56)
+            }
+        val poolB =
+            mockk<Node>(relaxed = true) {
+                every { isDeleted } returns false
+                every { poolId } returns "b".repeat(56)
+            }
+        val currentObserver = java.lang.ThreadLocal<Node>()
+        every { nodes.findDefault() } answers { currentObserver.get() }
+        every { nodes.findById(1L) } returns Optional.of(poolA)
+        every { nodes.findById(2L) } returns Optional.of(poolB)
+        every { eras.networkKey(observerA) } returns "network-a"
+        every { eras.networkKey(poolA) } returns "network-a"
+        every { eras.networkKey(observerB) } returns "network-b"
+        every { eras.networkKey(poolB) } returns "network-b"
+        every { walletUtils.isValidSpendingPassword("secret") } returns true
+
+        val enteredLockA = java.util.concurrent.CountDownLatch(1)
+        val releaseLockA = java.util.concurrent.CountDownLatch(1)
+        val hosts = mockk<HostRepository>()
+        every { hosts.findById(any()) } answers {
+            if (currentObserver.get() === observerA) {
+                enteredLockA.countDown()
+                check(releaseLockA.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            Optional.empty()
+        }
+
+        val controller =
+            PoolRegistrationController(
+                json,
+                nodes,
+                hosts,
+                mockk(),
+                mockk(),
+                eras,
+                mockk(),
+                walletUtils,
+                certificates,
+                mockk(),
+                realLedger,
+                nodeController,
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+            )
+
+        val executor = java.util.concurrent.Executors
+            .newFixedThreadPool(2)
+        try {
+            val futureA =
+                executor.submit {
+                    currentObserver.set(observerA)
+                    assertThrows<IllegalArgumentException> {
+                        controller.execute(
+                            PoolRegistrationController.SubmitRequest(
+                                UUID.randomUUID().toString(),
+                                1L,
+                                2L,
+                                action = "update",
+                                spendingPassword = "secret",
+                            )
+                        )
+                    }
+                }
+            assertThat(enteredLockA.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+
+            val startNs = System.nanoTime()
+            val futureB =
+                executor.submit {
+                    currentObserver.set(observerB)
+                    assertThrows<IllegalArgumentException> {
+                        controller.execute(
+                            PoolRegistrationController.SubmitRequest(
+                                UUID.randomUUID().toString(),
+                                2L,
+                                2L,
+                                action = "update",
+                                spendingPassword = "secret",
+                            )
+                        )
+                    }
+                }
+            futureB.get(1, java.util.concurrent.TimeUnit.SECONDS)
+            val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS
+                .toMillis(System.nanoTime() - startNs)
+            assertThat(elapsedMs).isLessThan(200L)
+
+            releaseLockA.countDown()
+            futureA.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            executor.shutdownNow()
         }
     }
 }
