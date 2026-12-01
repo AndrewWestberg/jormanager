@@ -1,9 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import Nodes from '@/views/Nodes.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { emitter } from '@/composables/useEventBus'
+import type { DisplayNode, NodeStatEvent } from '@/types'
+
+function makeStatEvent(overrides: Partial<NodeStatEvent> & Pick<NodeStatEvent, 'nodeName' | 'timestamp'>): NodeStatEvent {
+  return {
+    blockHeight: null,
+    peers: null,
+    incomingPeers: null,
+    remainingKESPeriods: null,
+    epoch: null,
+    slotInEpoch: null,
+    epochLength: 432000,
+    txsProcessed: null,
+    color: '#38bdf8',
+    ...overrides
+  }
+}
 
 const wrappers: { unmount: () => void }[] = []
 afterEach(() => { wrappers.splice(0).forEach(item => item.unmount()); vi.restoreAllMocks() })
@@ -171,5 +187,123 @@ describe('direct pool actions', () => {
     state.addPool(1)
     expect(state.poolParentId).toBe(1)
     expect(state.showAddNodeWizard).toBe(true)
+  })
+})
+
+describe('KES Pending Restart indicator', () => {
+  function mountNodesTable() {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [{ id: 2, hostname: 'prod-1.internal' }] as unknown as typeof store.hosts
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Nodes, {
+      global: {
+        stubs: {
+          'font-awesome-icon': true,
+          LeiosKeyPanel: true,
+          AddNodeWizard: true,
+          GovernanceVoteModal: true
+        },
+        directives: {
+          'b-tooltip': {}
+        }
+      }
+    })
+    wrappers.push(wrapper)
+    return {
+      wrapper,
+      store,
+      vm: wrapper.vm as unknown as {
+        isKesPendingRestart: (item: DisplayNode) => boolean
+        kesPillClass: (timestamp: number, item?: DisplayNode) => string
+      }
+    }
+  }
+
+  it('renders Pending Restart amber badge when kesPendingRestart is true on core or child pool', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const { wrapper, store, vm } = mountNodesTable()
+
+    store.nodes = [
+      {
+        id: 1,
+        name: 'alpha-core',
+        type: 'core',
+        hostId: 2,
+        color: '#38bdf8',
+        kesExpireTimeSec: nowSec + 93 * 86400,
+        kesPendingRestart: false
+      },
+      {
+        id: 2,
+        name: 'alpha-pool-b',
+        type: 'pool',
+        parentId: 1,
+        hostId: 2,
+        color: '#818cf8',
+        kesExpireTimeSec: nowSec + 93 * 86400,
+        kesPendingRestart: true
+      }
+    ] as unknown as typeof store.nodes
+
+    await flushPromises()
+
+    // Both the rotated child pool and its parent core node require restarting cardano-node
+    const displayItems = store.displayNodes
+    expect(vm.isKesPendingRestart(displayItems[0])).toBe(true)
+    expect(vm.isKesPendingRestart(displayItems[1])).toBe(true)
+    expect(vm.kesPillClass(nowSec + 93 * 86400, displayItems[0])).toBe('jm-pill-amber')
+
+    const pendingPills = wrapper.findAll('.jm-pill-amber').filter(el => el.text() === 'Pending Restart')
+    expect(pendingPills).toHaveLength(2)
+  })
+
+  it('detects Pending Restart from live KES lag against kesExpireTimeSec and clears once aligned', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const futureExpiry = nowSec + 93 * 86400
+    const { wrapper, store, vm } = mountNodesTable()
+
+    store.nodes = [
+      {
+        id: 1,
+        name: 'alpha-core',
+        type: 'core',
+        hostId: 2,
+        color: '#38bdf8',
+        kesExpireTimeSec: futureExpiry
+      }
+    ] as unknown as typeof store.nodes
+
+    // Live node still reports old KES key (2 periods = 3 days remaining while DB expiry is 93 days out)
+    store.saveNodeStats([
+      makeStatEvent({
+        timestamp: 1000,
+        nodeName: 'alpha-core',
+        color: '#38bdf8',
+        remainingKESPeriods: 2
+      })
+    ])
+    await flushPromises()
+
+    expect(vm.isKesPendingRestart(store.displayNodes[0])).toBe(true)
+    expect(vm.kesPillClass(futureExpiry, store.displayNodes[0])).toBe('jm-pill-amber')
+    expect(wrapper.text()).toContain('Pending Restart')
+
+    // After cardano-node restarts, live remainingKESPeriods aligns with the rotated 62-period key
+    store.saveNodeStats([
+      makeStatEvent({
+        timestamp: 2000,
+        nodeName: 'alpha-core',
+        color: '#38bdf8',
+        remainingKESPeriods: 62
+      })
+    ])
+    await flushPromises()
+
+    expect(vm.isKesPendingRestart(store.displayNodes[0])).toBe(false)
+    expect(vm.kesPillClass(futureExpiry, store.displayNodes[0])).toBe('jm-pill-emerald')
+    expect(wrapper.text()).not.toContain('Pending Restart')
   })
 })

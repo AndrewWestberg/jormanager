@@ -18,7 +18,11 @@
         aria-label="Epoch Time Remaining"
       >
         <div class="jm-epoch-eyebrow">
-          Epoch Time Remaining
+          <span>Epoch Time Remaining</span>
+          <span
+            v-if="isEpochStale"
+            class="jm-pill jm-pill-rose"
+          >Stale</span>
         </div>
         <div class="jm-epoch-ring-wrap">
           <svg
@@ -124,17 +128,26 @@
             {{ highestTip > 0 ? highestTip.toLocaleString() : '—' }}
           </div>
           <div class="jm-kpi-foot">
-            <span
-              class="jm-pill"
-              :class="tipDelta === null ? 'jm-pill-slate' : tipDelta <= 2 ? 'jm-pill-emerald' : 'jm-pill-amber'"
-            >
-              {{ tipDelta === null ? 'Awaiting telemetry' : tipDelta <= 2 ? 'Nodes in sync' : `Δ ${tipDelta} blocks` }}
-            </span>
+            <div class="d-flex align-items-center gap-1 flex-wrap">
+              <span
+                v-if="tipDelta !== null || staleNodeCount === 0"
+                class="jm-pill"
+                :class="tipDelta === null ? 'jm-pill-slate' : tipDelta <= 2 ? 'jm-pill-emerald' : 'jm-pill-amber'"
+              >
+                {{ tipDelta === null ? 'Awaiting telemetry' : tipDelta <= 2 ? 'Nodes in sync' : `Δ ${tipDelta} blocks` }}
+              </span>
+              <span
+                v-if="staleNodeCount > 0"
+                class="jm-pill jm-pill-rose"
+              >
+                {{ staleNodeCount }} Unreachable Node{{ staleNodeCount === 1 ? '' : 's' }}
+              </span>
+            </div>
             <span
               v-if="blockHeightSeries.length"
               class="jm-mono"
             >
-              {{ blockHeightSeries.length }} reporting
+              {{ staleNodeCount > 0 ? `${latestBlockHeights.length} of ${blockHeightSeries.length} reporting` : `${latestBlockHeights.length} reporting` }}
             </span>
           </div>
         </div>
@@ -161,12 +174,20 @@
             </template>
           </div>
           <div class="jm-kpi-foot">
-            <span
-              class="jm-pill"
-              :class="kesStatusPill.cls"
-            >
-              {{ kesStatusPill.label }}
-            </span>
+            <div class="d-flex align-items-center gap-1 flex-wrap">
+              <span
+                class="jm-pill"
+                :class="kesStatusPill.cls"
+              >
+                {{ kesStatusPill.label }}
+              </span>
+              <span
+                v-if="pendingRestartCount > 0"
+                class="jm-pill jm-pill-amber"
+              >
+                {{ pendingRestartCount }} Pending Restart
+              </span>
+            </div>
             <span
               v-if="remainingKESSeriesCategoryLabels.length"
               class="jm-mono"
@@ -211,7 +232,7 @@
       <NodeChart
         title="Block Height"
         :series="blockHeightSeries"
-        :colors="nodeColors"
+        :colors="nodeColorMap"
         curve="stepline"
       />
       <StackedBarChart
@@ -222,20 +243,20 @@
       <NodeChart
         title="Outgoing Peers"
         :series="peersSeries"
-        :colors="nodeColors"
+        :colors="nodeColorMap"
         :min="0"
       />
       <NodeChart
         title="Incoming Peers"
         :series="incomingPeersSeries"
-        :colors="nodeColors"
+        :colors="nodeColorMap"
         :min="0"
       />
       <div class="jm-chart-span-full">
         <NodeChart
           title="Transactions Processed"
           :series="txsProcessedSeries"
-          :colors="nodeColors"
+          :colors="nodeColorMap"
         />
       </div>
     </div>
@@ -256,12 +277,15 @@ const {
   incomingPeersSeries,
   blockHeightSeries,
   remainingKESSeries,
+  remainingKESSeriesCategories,
   remainingKESSeriesCategoryLabels,
-  nodeColors,
+  nodeColorMap,
+  nodeRemainingKESPeriods,
   txsProcessedSeries,
   epoch,
   slot,
-  epochLength
+  epochLength,
+  epochStale
 } = storeToRefs(store)
 
 const ringCircumference = 2 * Math.PI * 76
@@ -313,8 +337,50 @@ const relayNodeCount = computed(() =>
   nodes.value.filter(n => n.type === 'relay' && !n.isDeleted).length
 )
 
+const staleNodeNames = computed(() => {
+  const latestByNode = new Map<string, { ts: number; hasNull: boolean }>()
+  for (const seriesGroup of [blockHeightSeries.value, peersSeries.value, incomingPeersSeries.value]) {
+    for (const s of seriesGroup) {
+      const last = s.data[s.data.length - 1]
+      if (!last) continue
+      const [ts, val] = last
+      const prev = latestByNode.get(s.name)
+      if (!prev || ts > prev.ts) {
+        latestByNode.set(s.name, { ts, hasNull: val === null })
+      } else if (ts === prev.ts && val === null) {
+        prev.hasNull = true
+      }
+    }
+  }
+  const stale = new Set<string>()
+  for (const [name, info] of latestByNode.entries()) {
+    if (info.hasNull) stale.add(name)
+  }
+  return stale
+})
+
+const staleNodeCount = computed(() => staleNodeNames.value.size)
+
+const isEpochStale = computed(() => {
+  if (epochStale.value) return true
+  const defaultNode = nodes.value.find(n => !n.isDeleted && n.isDefault)
+  if (defaultNode) {
+    const defaultSeries = blockHeightSeries.value.find(s => s.name === defaultNode.name)
+    const last = defaultSeries?.data[defaultSeries.data.length - 1]
+    if (last && last[1] === null) return true
+  } else if (blockHeightSeries.value.length > 0) {
+    const allNull = blockHeightSeries.value.every(s => {
+      const last = s.data[s.data.length - 1]
+      return Boolean(last && last[1] === null)
+    })
+    if (allNull) return true
+  }
+  return false
+})
+
 const latestBlockHeights = computed(() =>
   blockHeightSeries.value
+    .filter(s => !staleNodeNames.value.has(s.name))
     .map(s => s.data[s.data.length - 1]?.[1])
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
 )
@@ -337,24 +403,66 @@ const minKesDays = computed(() => {
   const totals: number[] = []
   for (let i = 0; i < count; i++) {
     const sum = (lows[i] ?? 0) + (oks[i] ?? 0) + (goods[i] ?? 0)
-    if (sum > 0) totals.push(sum)
+    if (sum >= 0) totals.push(sum)
   }
   return totals.length ? Math.min(...totals) : null
 })
 
 const kesStatusPill = computed(() => {
   if (minKesDays.value === null) return { cls: 'jm-pill-slate', label: 'No KES data yet' }
+  if (minKesDays.value <= 0) return { cls: 'jm-pill-rose', label: 'Expired — Rotate Now' }
   if (minKesDays.value <= 5) return { cls: 'jm-pill-rose', label: 'Critical — Rotate Now' }
   if (minKesDays.value <= 20) return { cls: 'jm-pill-amber', label: 'Warning — Rotate Soon' }
   return { cls: 'jm-pill-emerald', label: 'All Keys Healthy' }
 })
 
+function liveKesDaysForNodeName(nodeName: string): number | undefined {
+  if (nodeRemainingKESPeriods.value[nodeName] !== undefined) {
+    return nodeRemainingKESPeriods.value[nodeName] * 1.5
+  }
+  const idx = remainingKESSeriesCategories.value.indexOf(nodeName)
+  if (idx >= 0) {
+    const low = remainingKESSeries.value[0]?.data[idx] ?? 0
+    const ok = remainingKESSeries.value[1]?.data[idx] ?? 0
+    const good = remainingKESSeries.value[2]?.data[idx] ?? 0
+    return low + ok + good
+  }
+  return undefined
+}
+
+const pendingRestartCount = computed(() => {
+  const nowSec = Math.floor(Date.now() / 1000)
+  return nodes.value.filter(n => {
+    if (n.isDeleted || n.type === 'relay') return false
+    if (n.kesPendingRestart === true) return true
+    if (typeof n.kesExpireTimeSec === 'number' && n.kesExpireTimeSec > 0) {
+      const parentName = n.type === 'pool' && n.parentId != null
+        ? nodes.value.find(p => p.id === n.parentId)?.name
+        : undefined
+      const liveDays = liveKesDaysForNodeName(n.name) ?? (parentName ? liveKesDaysForNodeName(parentName) : undefined)
+      if (liveDays !== undefined) {
+        const dbDays = (n.kesExpireTimeSec - nowSec) / 86400
+        if (dbDays - liveDays > 2.25) return true
+      }
+    }
+    return false
+  }).length
+})
+
 const totalOutgoingPeers = computed(() =>
-  peersSeries.value.reduce((acc, s) => acc + (s.data[s.data.length - 1]?.[1] ?? 0), 0)
+  peersSeries.value.reduce((acc, s) => {
+    if (staleNodeNames.value.has(s.name)) return acc
+    const val = s.data[s.data.length - 1]?.[1]
+    return acc + (typeof val === 'number' && Number.isFinite(val) ? val : 0)
+  }, 0)
 )
 
 const totalIncomingPeers = computed(() =>
-  incomingPeersSeries.value.reduce((acc, s) => acc + (s.data[s.data.length - 1]?.[1] ?? 0), 0)
+  incomingPeersSeries.value.reduce((acc, s) => {
+    if (staleNodeNames.value.has(s.name)) return acc
+    const val = s.data[s.data.length - 1]?.[1]
+    return acc + (typeof val === 'number' && Number.isFinite(val) ? val : 0)
+  }, 0)
 )
 
 const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.value)
@@ -381,6 +489,11 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
 }
 
 .jm-epoch-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
   font-size: 0.74rem;
   font-weight: 600;
   text-transform: uppercase;

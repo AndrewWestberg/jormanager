@@ -26,6 +26,7 @@ import java.io.ByteArrayInputStream
 import java.time.Duration
 import java.time.Instant
 import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -222,6 +223,107 @@ class NodeMonitorTest {
             val nodeStatsEvents = sentMessages.last().data as List<NodeStats>
             assertThat(nodeStatsEvents.last().nodeName).isEqualTo("relay-a")
             assertThat(nodeStatsEvents.last().blockHeight).isEqualTo(7_403_221L)
+            assertThat(nodeStatsEvents.last().remainingKESPeriods).isNull()
+        }
+
+    @Test
+    fun expiredCoreRetainsZeroKesPeriodsWhileRelayEmitsNull() =
+        runBlocking {
+            val coreNode = node(id = 1L, name = "alpha-core", type = "core", isDefault = true, tracingPort = 12790)
+            val relayNode = node(id = 2L, name = "gamma-relay", type = "relay", isDefault = false, tracingPort = 12791)
+            val sentMessages = CopyOnWriteArrayList<SocketResponse.Success<*>>()
+            val rawCapture =
+                TracingRawCaptureService(
+                    tracingBlockMessageSink = mockk(relaxed = true),
+                    tracingRuntimeProfiler = tracingRuntimeProfiler,
+                )
+            rawCapture.recordMetricSnapshotForTest(
+                1L,
+                metricSnapshot(nodeId = 1L, remainingKesPeriods = 0L),
+            )
+            rawCapture.onMessage(2L, TraceForwardFixtures.pinnedNodeStateReply().toDataPointsReply())
+
+            val monitor =
+                createMonitor(
+                    nodes = listOf(coreNode, relayNode),
+                    tracingRawCaptureService = rawCapture,
+                    onSend = { _, payload -> sentMessages += payload },
+                )
+
+            monitor.start()
+            waitUntil {
+                val allEvents =
+                    sentMessages
+                        .filter { it.type == "nodestats" }
+                        .flatMap {
+                            @Suppress("UNCHECKED_CAST")
+                            it.data as List<NodeStats>
+                        }
+                allEvents.any { it.nodeName == "alpha-core" } && allEvents.any { it.nodeName == "gamma-relay" }
+            }
+            monitor.stopAndWait()
+
+            val allEvents =
+                sentMessages
+                    .filter { it.type == "nodestats" }
+                    .flatMap {
+                        @Suppress("UNCHECKED_CAST")
+                        it.data as List<NodeStats>
+                    }
+            val coreStats = allEvents.last { it.nodeName == "alpha-core" }
+            val relayStats = allEvents.last { it.nodeName == "gamma-relay" }
+            assertThat(coreStats.remainingKESPeriods).isEqualTo(0)
+            assertThat(relayStats.remainingKESPeriods).isNull()
+        }
+
+    @Test
+    fun kesPendingRestartRemainsUntilPostRestartLiveKesAlignsWithExpiry() =
+        runBlocking {
+            val futureExpirySec = (System.currentTimeMillis() / 1000L) + 62L * 129_600L
+            val coreNode = node(id = 1L, name = "beta-core", type = "core", isDefault = true).copy(kesExpireTimeSec = futureExpirySec)
+            val pendingIds = ConcurrentHashMap.newKeySet<Long>().apply { add(1L) }
+            val sentMessages = CopyOnWriteArrayList<SocketResponse.Success<*>>()
+            val rawCapture = rawCaptureService(coreNode)
+            val monitor =
+                createMonitor(
+                    nodes = listOf(coreNode),
+                    tracingRawCaptureService = rawCapture,
+                    kesPendingRestartNodeIds = pendingIds,
+                    onSend = { _, payload -> sentMessages += payload },
+                )
+
+            rawCapture.recordMetricSnapshotForTest(
+                1L,
+                metricSnapshot(nodeId = 1L, remainingKesPeriods = 2L),
+            )
+            monitor.start()
+            waitUntil { sentMessages.any { it.type == "nodestats" } }
+            assertThat(pendingIds).contains(1L)
+            assertThat(sentMessages.none { it.type == "nodes" }).isTrue()
+
+            rawCapture.clearNode(1L)
+            val countBeforeNull = sentMessages.count { it.type == "nodestats" }
+            waitUntil {
+                sentMessages.count { it.type == "nodestats" } > countBeforeNull &&
+                    sentMessages
+                        .filter { it.type == "nodestats" }
+                        .flatMap {
+                            @Suppress("UNCHECKED_CAST")
+                            it.data as List<NodeStats>
+                        }.any { it.blockHeight == null }
+            }
+            assertThat(pendingIds).contains(1L)
+
+            rawCapture.recordMetricSnapshotForTest(
+                1L,
+                metricSnapshot(nodeId = 1L, remainingKesPeriods = 62L),
+            )
+            waitUntil { 1L !in pendingIds && sentMessages.any { it.type == "nodes" } }
+            monitor.stopAndWait()
+
+            @Suppress("UNCHECKED_CAST")
+            val broadcastNodes = sentMessages.last { it.type == "nodes" }.data as List<Node>
+            assertThat(broadcastNodes.single().kesPendingRestart).isFalse()
         }
 
     @Test
@@ -385,6 +487,7 @@ class NodeMonitorTest {
         tracingRawCaptureService: TracingRawCaptureService,
         latestNodeStats: AtomicReference<NodeStats> = AtomicReference(null),
         nodeRepositoryOverride: NodeRepository? = null,
+        kesPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
         onSend: (String, SocketResponse.Success<*>) -> Unit = { _, _ -> },
     ): NodeMonitor {
         val hostRepository = mockk<HostRepository>()
@@ -428,6 +531,7 @@ class NodeMonitorTest {
             sampleIntervalMillis = 50L,
             publishDelayMillis = 10L,
             rawSnapshotMaxAge = Duration.ofSeconds(15),
+            kesPendingRestartNodeIds = kesPendingRestartNodeIds,
         )
     }
 
