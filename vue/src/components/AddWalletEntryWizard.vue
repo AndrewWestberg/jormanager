@@ -199,6 +199,7 @@
           </BButton>
           <BButton
             variant="primary"
+            :disabled="!connected"
             @click="handleNext"
           >
             Create Wallet Entry
@@ -211,6 +212,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { storeToRefs } from 'pinia'
 import bs58 from 'bs58check'
 import {
   BButton,
@@ -227,6 +229,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useJorManagerStore()
+const { connected } = storeToRefs(store)
 const emitter = useEventBus()
 
 const currentStep = ref(0)
@@ -310,6 +313,9 @@ function handleFileUpload(event: Event, field: string) {
 }
 
 async function handleNext() {
+  if (!store.connected) {
+    return
+  }
   if (currentStep.value === 0) {
     if (!nameState.value || !typeState.value || !paymentAddrState.value ||
         !paymentSKeyState.value || !paymentVKeyState.value ||
@@ -358,6 +364,14 @@ function handleBack() {
 
 function onSpendingPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
   if (data.action !== 'create-wallet') return
+  if (!store.connected) {
+    formWallet.value.spendingPassword = null
+    store.toastError = {
+      title: 'Connection Offline',
+      message: 'Cannot create a wallet entry while disconnected from the server. Wait for reconnection and try again.'
+    }
+    return
+  }
   formWallet.value.spendingPassword = data.password
   store.createWalletEntry(formWallet.value)
   formWallet.value.spendingPassword = null

@@ -29,6 +29,7 @@
       next-text="Next"
       cancel-text="Cancel"
       :busy="creationBusy"
+      :finish-disabled="!connected"
       @complete="onComplete"
       @cancel="handleCancel"
     >
@@ -1006,6 +1007,14 @@
         </div>
 
         <div
+          v-if="!connected"
+          class="alert alert-warning"
+          role="status"
+        >
+          Live connection paused — node creation submission is disabled until the server reconnects.
+        </div>
+
+        <div
           v-if="creationError"
           class="alert alert-danger"
           role="alert"
@@ -1245,7 +1254,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useJorManagerStore()
-const { hostSelectOptions, nodes } = storeToRefs(store)
+const { connected, hostSelectOptions, nodes } = storeToRefs(store)
 const emitter = useEventBus()
 
 const fileContents = ref<Record<string, File | null>>({})

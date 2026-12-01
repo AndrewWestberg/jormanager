@@ -295,6 +295,51 @@ describe('Dashboard.vue rendering', () => {
     expect(kesCard.text()).toContain('Expired — Rotate Now')
     expect(kesCard.text()).toContain('1 Pending Restart')
   })
+
+  it('badges telemetry card footers as Paused when disconnected and clears them on reconnect without adding page header pills', async () => {
+    const { wrapper, store } = mountDashboard([
+      { id: 1, name: 'bp-1', color: '#38bdf8', type: 'pool' },
+      { id: 2, name: 'relay-1', color: '#10b981', type: 'relay' }
+    ])
+    store.saveNodeStats([
+      {
+        nodeName: 'bp-1',
+        timestamp: 1000,
+        blockHeight: 11482910,
+        peers: 18,
+        incomingPeers: 24,
+        remainingKESPeriods: 32,
+        epoch: 512,
+        slotInEpoch: 108000,
+        epochLength: 432000,
+        txsProcessed: 12,
+        color: '#38bdf8',
+        isDefault: true
+      }
+    ])
+
+    store.connected = false
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.jm-page-header').findAll('.jm-pill')).toHaveLength(0)
+    expect(wrapper.find('.jm-page-header').find('.jm-action-group').exists()).toBe(false)
+    expect(wrapper.findAll('.jm-kpi-card')[0].findAll('.jm-dot')).toHaveLength(0)
+
+    const pausedBadges = wrapper.findAll('.jm-paused-badge')
+    expect(pausedBadges).toHaveLength(5)
+    pausedBadges.forEach(badge => {
+      expect(badge.text()).toBe('Paused')
+    })
+
+    // Chain tip and KES healthy pills should be muted while disconnected
+    const tipFoot = wrapper.findAll('.jm-kpi-card')[1].find('.jm-kpi-foot')
+    expect(tipFoot.findAll('.jm-pill-emerald')).toHaveLength(0)
+
+    store.connected = true
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAll('.jm-paused-badge')).toHaveLength(0)
+    expect(tipFoot.findAll('.jm-pill-emerald')).toHaveLength(1)
+  })
 })
 
 const ApexChartStub = defineComponent({

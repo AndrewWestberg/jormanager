@@ -3,53 +3,19 @@
     id="app"
     class="jm-app-shell"
   >
-    <template v-if="connected">
-      <Header />
-      <main class="jm-main">
-        <router-view v-slot="{ Component }">
-          <Transition
-            name="jm-fade"
-            mode="out-in"
-          >
-            <component :is="Component" />
-          </Transition>
-        </router-view>
-      </main>
-      <SpendingPasswordConfirmModal />
-    </template>
-
-    <div
-      v-else
-      class="jm-connecting-screen"
-      role="status"
-      aria-live="polite"
-    >
-      <div class="jm-card jm-connecting-card">
-        <div
-          class="jm-orbital-spinner"
-          aria-hidden="true"
+    <Header />
+    <ConnectionStatusBanner v-if="!connected" />
+    <main class="jm-main">
+      <router-view v-slot="{ Component }">
+        <Transition
+          name="jm-fade"
+          mode="out-in"
         >
-          <div class="jm-orbital-ring outer" />
-          <div class="jm-orbital-ring inner" />
-          <img
-            :src="jormanagerLogo"
-            alt=""
-            class="jm-orbital-logo"
-            width="38"
-            height="38"
-          >
-        </div>
-        <h1 class="jm-connecting-title">
-          JorManager
-        </h1>
-        <p class="jm-connecting-subtitle">
-          Connecting to server telemetry…
-        </p>
-        <div class="jm-pill jm-pill-cyan jm-mono">
-          STOMP / WebSocket
-        </div>
-      </div>
-    </div>
+          <component :is="Component" />
+        </Transition>
+      </router-view>
+    </main>
+    <SpendingPasswordConfirmModal />
 
     <!-- Adaptive Dark Glass Toast Stack -->
     <div class="toast-container position-fixed top-0 end-0 p-3 jm-toast-stack">
@@ -78,13 +44,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { BToast } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
 import Header from '@/components/Header.vue'
+import ConnectionStatusBanner from '@/components/ConnectionStatusBanner.vue'
 import SpendingPasswordConfirmModal from '@/components/SpendingPasswordConfirmModal.vue'
-import jormanagerLogo from '@/assets/jormanager-logo.png'
 
 interface ToastItem {
   id: number
@@ -149,85 +115,15 @@ watch(toastSuccess, (val) => addToast(val, 'success'))
 onMounted(() => {
   store.connectToServer()
 })
+
+onUnmounted(() => {
+  store.disconnectFromServer()
+})
 </script>
 
 <style>
 .jm-app-shell {
   min-height: 100vh;
-}
-
-.jm-connecting-screen {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 1.5rem;
-}
-
-.jm-connecting-card {
-  width: 100%;
-  max-width: 380px;
-  padding: 2.5rem 2rem;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.jm-connecting-title {
-  margin: 0.35rem 0 0;
-  font-size: 1.35rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.jm-connecting-subtitle {
-  margin: 0 0 0.25rem;
-  font-size: 0.88rem;
-  color: var(--jm-text-secondary);
-}
-
-.jm-orbital-spinner {
-  position: relative;
-  width: 72px;
-  height: 72px;
-  display: grid;
-  place-items: center;
-}
-
-.jm-orbital-ring {
-  position: absolute;
-  border-radius: 50%;
-  border: 2px solid transparent;
-}
-
-.jm-orbital-ring.outer {
-  inset: 0;
-  border-top-color: var(--jm-cyan);
-  border-right-color: rgba(56, 189, 248, 0.3);
-  animation: jm-spin 1.35s linear infinite;
-}
-
-.jm-orbital-ring.inner {
-  inset: 11px;
-  border-bottom-color: var(--jm-indigo);
-  border-left-color: rgba(129, 140, 248, 0.35);
-  animation: jm-spin 1.9s linear infinite reverse;
-}
-
-.jm-orbital-logo {
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-  position: relative;
-  z-index: 1;
-  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.45));
-}
-
-@keyframes jm-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* Dark Glass Toasts */
