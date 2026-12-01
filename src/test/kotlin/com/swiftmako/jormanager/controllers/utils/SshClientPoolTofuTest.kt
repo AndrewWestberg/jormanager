@@ -18,7 +18,10 @@ import java.security.KeyPairGenerator
 import java.security.PublicKey
 import java.util.Optional
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.common.SSHRuntimeException
 import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.transport.TransportException
 import net.schmizz.sshj.transport.verification.FingerprintVerifier
@@ -69,9 +72,11 @@ class SshClientPoolTofuTest {
         sessionOutput: String = "/home/cardano\n"
     ): Triple<SSHClient, Session, SCPFileTransfer> {
         val verifiers = CopyOnWriteArrayList<HostKeyVerifier>()
+        val connected = AtomicBoolean(false)
+        val authenticated = AtomicBoolean(false)
         val cmd = mockk<Session.Command>(relaxed = true) {
-            every { inputStream } returns ByteArrayInputStream(sessionOutput.toByteArray(Charsets.UTF_8))
-            every { errorStream } returns ByteArrayInputStream(ByteArray(0))
+            every { inputStream } answers { ByteArrayInputStream(sessionOutput.toByteArray(Charsets.UTF_8)) }
+            every { errorStream } answers { ByteArrayInputStream(ByteArray(0)) }
             every { exitStatus } returns 0
         }
         val session = mockk<Session>(relaxed = true) {
@@ -80,6 +85,8 @@ class SshClientPoolTofuTest {
         val scp = mockk<SCPFileTransfer>(relaxed = true)
         val client = mockk<SSHClient>(relaxed = true)
 
+        every { client.isConnected } answers { connected.get() }
+        every { client.isAuthenticated } answers { authenticated.get() }
         every { client.startSession() } returns session
         every { client.newSCPFileTransfer() } returns scp
         every { client.addHostKeyVerifier(any<HostKeyVerifier>()) } answers {
@@ -93,6 +100,18 @@ class SshClientPoolTofuTest {
             if (!accepted) {
                 throw TransportException("Host key verification failed for $hostname:$port")
             }
+            connected.set(true)
+        }
+        every { client.authPublickey(any<String>(), any<String>()) } answers {
+            authenticated.set(true)
+        }
+        every { client.close() } answers {
+            connected.set(false)
+            authenticated.set(false)
+        }
+        every { client.disconnect() } answers {
+            connected.set(false)
+            authenticated.set(false)
         }
         return Triple(client, session, scp)
     }
@@ -331,5 +350,145 @@ class SshClientPoolTofuTest {
         service.clearMismatchIfNeeded(remoteHost)
         assertThat(dbHost.sshMismatchFingerprint).isNull()
         assertThat(dbHost.sshFingerprint).isEqualTo(fpA)
+    }
+
+    @Test
+    fun `HostConnection opens 1 SSH session per remote command and 0 pwd sessions on recycle`() {
+        val expectedFp = SshFingerprints.sha256(keyA)
+        val store = InMemoryHostFingerprintStore().also { it.setPinned(remoteHost, expectedFp) }
+        SSHClientPool.configureStore(store)
+        val pinnedHost = remoteHost.copy(sshFingerprint = expectedFp)
+        val createdClients = mutableListOf<SSHClient>()
+        val executedCommands = CopyOnWriteArrayList<String>()
+
+        io.mockk.mockkObject(SSHClientPool.Companion)
+        try {
+            val pool =
+                SSHClientPool(
+                    host = pinnedHost,
+                    fingerprintStore = store,
+                    clientFactory = {
+                        val (client, session, _) = mockSshClientPresenting({ keyA }, """{"slot":100}""")
+                        val cmd = mockk<Session.Command>(relaxed = true) {
+                            every { inputStream } answers { ByteArrayInputStream("""{"slot":100}""".toByteArray(Charsets.UTF_8)) }
+                            every { errorStream } answers { ByteArrayInputStream(ByteArray(0)) }
+                            every { exitStatus } returns 0
+                        }
+                        every { session.exec(any()) } answers {
+                            executedCommands += firstArg<String>()
+                            cmd
+                        }
+                        createdClients += client
+                        client
+                    }
+                )
+            every { SSHClientPool.getInstance(any()) } returns pool
+
+            val connection = HostConnection(pinnedHost)
+            val firstOut = connection.commandArgs(listOf("/usr/local/bin/cardano-cli", "dijkstra", "query", "tip", "--mainnet", "--output-json"))
+            val secondOut = connection.commandArgs(listOf("/usr/local/bin/cardano-cli", "dijkstra", "query", "tip", "--mainnet", "--output-json"))
+
+            assertThat(firstOut).isEqualTo("""{"slot":100}""")
+            assertThat(secondOut).isEqualTo("""{"slot":100}""")
+            assertThat(createdClients).hasSize(1)
+            verify(exactly = 2) { createdClients.single().startSession() }
+            assertThat(executedCommands).hasSize(2)
+            assertThat(executedCommands.none { it.trim() == "pwd" }).isTrue()
+            pool.dispose()
+        } finally {
+            io.mockk.unmockkObject(SSHClientPool.Companion)
+        }
+    }
+
+    @Test
+    fun `disconnected or unauthenticated SSHClient is disposed on recycle and borrow`() {
+        val store = InMemoryHostFingerprintStore()
+        val createdClients = mutableListOf<SSHClient>()
+        val pool =
+            SSHClientPool(
+                host = remoteHost,
+                fingerprintStore = store,
+                clientFactory = {
+                    val (client, _, _) = mockSshClientPresenting({ keyA })
+                    createdClients += client
+                    client
+                }
+            )
+
+        val first = pool.borrow()
+        every { first.isConnected } returns false
+        assertThrows(SSHRuntimeException::class.java) {
+            pool.recycle(first)
+        }
+        verify(atLeast = 1) { first.close() }
+
+        val second = pool.borrow()
+        assertThat(second).isNotSameInstanceAs(first)
+        pool.recycle(second)
+
+        // Simulate idle disconnect while sitting in pool
+        every { second.isAuthenticated } returns false
+        val third = pool.borrow()
+        assertThat(third).isNotSameInstanceAs(second)
+        verify(atLeast = 1) { second.close() }
+        pool.recycle(third)
+        pool.dispose()
+    }
+
+    @Test
+    fun `HostKeyVerificationService caches pinned fingerprint across borrows and invalidates on pool eviction`() {
+        val fpA = SshFingerprints.sha256(keyA)
+        val fpB = SshFingerprints.sha256(keyB)
+        var dbHost = remoteHost.copy(sshFingerprint = fpA, sshMismatchFingerprint = null)
+        val dbLookups = AtomicInteger(0)
+        val hostRepository = mockk<HostRepository> {
+            every { findById(42L) } answers {
+                dbLookups.incrementAndGet()
+                Optional.of(dbHost)
+            }
+            every { findAll(any<Sort>()) } answers { listOf(dbHost) }
+        }
+        val templateProvider = mockk<ObjectProvider<SimpMessagingTemplate>> {
+            every { ifAvailable } returns null
+        }
+        val txManager =
+            object : PlatformTransactionManager {
+                override fun getTransaction(definition: TransactionDefinition?): TransactionStatus = SimpleTransactionStatus()
+
+                override fun commit(status: TransactionStatus) {}
+
+                override fun rollback(status: TransactionStatus) {}
+            }
+        val service = HostKeyVerificationService(hostRepository, txManager, templateProvider)
+        var serverKey = keyA
+        val pool =
+            SSHClientPool(
+                host = remoteHost,
+                fingerprintStore = service,
+                clientFactory = { mockSshClientPresenting({ serverKey }).first }
+            )
+
+        val c1 = pool.borrow()
+        pool.recycle(c1)
+        val lookupsAfterFirst = dbLookups.get()
+        // Initial connection resolves pinned fingerprint once and checks clearMismatchIfNeeded once
+        assertThat(lookupsAfterFirst).isEqualTo(2)
+
+        repeat(5) {
+            val borrowed = pool.borrow()
+            pool.recycle(borrowed)
+        }
+        assertThat(dbLookups.get()).isEqualTo(lookupsAfterFirst)
+
+        // Evicting host invalidates cached fingerprint so rotated DB fingerprint is observed immediately
+        dbHost = dbHost.copy(sshFingerprint = fpB)
+        serverKey = keyB
+        SSHClientPool.evictForHost(42L)
+
+        val c2 = pool.borrow()
+        assertThat(c2).isNotSameInstanceAs(c1)
+        assertThat(dbLookups.get()).isEqualTo(lookupsAfterFirst + 2)
+        pool.recycle(c2)
+        pool.dispose()
     }
 }

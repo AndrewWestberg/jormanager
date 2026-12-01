@@ -112,7 +112,7 @@ class WalletController
                                 ?: throw IOException("Host not found for default node!")
                         val socketPath = "--socket-path ${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
                         val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
-                        val result = runBlocking { walletUtils.getWalletItems(magicString, era) }
+                        val result = runBlocking { walletUtils.getWalletItems(magicString, era, defaultNode, defaultHost) }
                         SocketResponse.Success(
                             type = "wallet",
                             data = result
@@ -166,7 +166,17 @@ class WalletController
                 } else {
                     listOf(entries.first())
                 }
-                val candidateUtxos = candidates.associate { it.id to walletUtils.getUtxos(defaultHost, defaultHostConnection, magicString, socketPath, era, it.paymentAddr) }
+                val candidateUtxosByAddress =
+                    walletUtils.getUtxosByAddress(
+                        defaultHost,
+                        defaultHostConnection,
+                        magicString,
+                        socketPath,
+                        era,
+                        candidates.map { it.paymentAddr },
+                        defaultNode,
+                    )
+                val candidateUtxos = candidates.associate { it.id to candidateUtxosByAddress[it.paymentAddr].orEmpty() }
                 val payer = if (request.isClaim) {
                     candidates.firstOrNull {
                         candidateUtxos[it.id].orEmpty().sumByBigInteger { utxo -> utxo.lovelace } >= BigInteger("1000000")
@@ -176,16 +186,38 @@ class WalletController
                 }
                 val utxos = candidateUtxos[payer.id].orEmpty()
                 require(utxos.isNotEmpty()) { "Fee payer has no available inputs" }
-                val rewards = if (request.isClaim) {
-                    entries.map { entry ->
-                        walletUtils
-                            .getWalletItem(defaultHost, defaultHostConnection, magicString, socketPath, era, entry)
-                            .stakingAddrLovelace ?: BigInteger.ZERO
+                val distinctClaimStakeAddresses =
+                    if (request.isClaim) {
+                        entries.mapTo(LinkedHashSet()) { requireNotNull(it.stakingAddr) }
+                    } else {
+                        emptySet()
                     }
-                } else {
-                    emptyList()
-                }
-                val totalRewards = rewards.fold(BigInteger.ZERO, BigInteger::add)
+                val stakeInfoByAddress =
+                    if (distinctClaimStakeAddresses.isNotEmpty()) {
+                        runBlocking {
+                            walletUtils.getStakeAddressInfoByAddress(
+                                defaultHost,
+                                defaultHostConnection,
+                                magicString,
+                                socketPath,
+                                era,
+                                distinctClaimStakeAddresses,
+                            )
+                        }
+                    } else {
+                        emptyMap()
+                    }
+                val claimWithdrawals =
+                    distinctClaimStakeAddresses.map { stakeAddress ->
+                        val reward =
+                            stakeInfoByAddress[stakeAddress]
+                                .orEmpty()
+                                .takeIf { it.isNotEmpty() }
+                                ?.sumByBigInteger { it.rewardAccountBalance }
+                                ?: BigInteger.ZERO
+                        WithdrawalItem(stakeAddress, reward)
+                    }
+                val totalRewards = claimWithdrawals.sumByBigInteger { it.lovelace }
                 val addresses = request.toAccounts.map { destination ->
                     if (destination.isAddress) {
                         destination.address
@@ -240,10 +272,9 @@ class WalletController
                         cleanup += metadataPath
                         extra += listOf("--metadata-json-file", metadataPath)
                     }
-                    val withdrawals = rewards.mapIndexed { index, reward ->
-                        val address = requireNotNull(entries[index].stakingAddr)
-                        extra += listOf("--withdrawal", "$address+$reward")
-                        WithdrawalItem(address, reward)
+                    val withdrawals = claimWithdrawals.map { withdrawal ->
+                        extra += listOf("--withdrawal", "${withdrawal.stakingAddress}+${withdrawal.lovelace}")
+                        withdrawal
                     }
                     val tip = requireNotNull(
                         queryTipAdapter.fromJson(
@@ -762,23 +793,44 @@ class WalletController
             val parameters = protocolSnapshots.query(host, node, connection, era, magic, socket)
             val sources = if (stakeRequest != null) listOf(entry(stakeRequest.id)) else requireNotNull(request).getEffectiveFromIds().map(::entry)
             require(sources.isNotEmpty() && sources.map { it.id }.distinct().size == sources.size)
-            val payer = when {
-                stakeRequest != null -> entry(stakeRequest.stakingFeesAccount)
+            val feeCandidates = when {
+                stakeRequest != null -> listOf(entry(stakeRequest.stakingFeesAccount))
                 request!!.isClaim ->
                     request.toAccounts
                         .filter { !it.isAddress && it.account > 0 }
-                        .map { entry(it.account) }
-                        .firstOrNull {
-                            it.paymentSkey != null && walletUtils
-                                .getUtxos(host, connection, magic, socket, era, it.paymentAddr)
-                                .sumByBigInteger { utxo -> utxo.lovelace } >= BigInteger("1000000") + request.txFee
-                        }
-                        ?: throw IOException("No Account found capable of covering the claim fee!")
-                else -> sources.first()
+                        .map { it.account }
+                        .distinct()
+                        .map(::entry)
+                        .filter { it.paymentSkey != null }
+                else -> listOf(sources.first())
             }
-            val candidates = walletUtils.getUtxos(host, connection, magic, socket, era, payer.paymentAddr)
+            if (request?.isClaim == true && feeCandidates.isEmpty()) {
+                throw IOException("No Account found capable of covering the claim fee!")
+            }
+            val distinctCandidateAddresses = feeCandidates.map { it.paymentAddr }.distinct()
+            val candidateUtxosByAddress =
+                if (distinctCandidateAddresses.size == 1) {
+                    val singleAddr = distinctCandidateAddresses.single()
+                    mapOf(singleAddr to walletUtils.getUtxos(host, connection, magic, socket, era, singleAddr))
+                } else {
+                    walletUtils.getUtxosByAddress(host, connection, magic, socket, era, distinctCandidateAddresses, node)
+                }
+            val payer = when {
+                stakeRequest != null -> feeCandidates.single()
+                request!!.isClaim ->
+                    feeCandidates.firstOrNull {
+                        candidateUtxosByAddress[it.paymentAddr].orEmpty().sumByBigInteger { utxo -> utxo.lovelace } >= BigInteger("1000000") + request.txFee
+                    } ?: throw IOException("No Account found capable of covering the claim fee!")
+                else -> feeCandidates.single()
+            }
+            val candidates = candidateUtxosByAddress[payer.paymentAddr].orEmpty()
             require(candidates.isNotEmpty()) { "Fee payer has no available inputs" }
-            val stakes = if (stakeRequest != null || request!!.isClaim) sources else emptyList()
+            val stakes =
+                if (stakeRequest != null || request!!.isClaim) {
+                    sources.distinctBy { requireNotNull(it.stakingAddr) }
+                } else {
+                    emptyList()
+                }
             val prefix = "/tmp/jormanager-wallet-${UUID.randomUUID()}"
             val body = "$prefix.body"
             val signed = "$prefix.signed"
@@ -820,9 +872,19 @@ class WalletController
                     args += listOf("--certificate-file", cert)
                 } else {
                     if (request!!.isClaim) {
+                        val stakeAddresses = stakes.map { requireNotNull(it.stakingAddr) }
+                        val stakeInfoByAddress =
+                            if (stakeAddresses.size == 1) {
+                                val singleStakeAddr = stakeAddresses.single()
+                                mapOf(singleStakeAddr to walletUtils.getStakeAddressInfo(host, connection, magic, socket, era, singleStakeAddr))
+                            } else {
+                                runBlocking {
+                                    walletUtils.getStakeAddressInfoByAddress(host, connection, magic, socket, era, stakeAddresses)
+                                }
+                            }
                         stakes.forEach { stake ->
                             val address = requireNotNull(stake.stakingAddr)
-                            val reward = walletUtils.getStakeAddressInfo(host, connection, magic, socket, era, address).single().rewardAccountBalance
+                            val reward = stakeInfoByAddress.getValue(address).single().rewardAccountBalance
                             require(reward.signum() >= 0)
                             withdrawals += WithdrawalItem(address, reward)
                             args += listOf("--withdrawal", "$address+$reward")
