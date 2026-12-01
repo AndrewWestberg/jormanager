@@ -219,6 +219,110 @@ class BlockFetchPipelineTest {
         }
 
     @Test
+    fun defaultNetworkBatchedEnqueueWakesBlockFetchWithMultiBlockRangesAndMinimalSql() =
+        runBlocking {
+            withTimeout(15000) {
+                listOf(
+                    "/usr/local/lib/libsodium.so",
+                    "/usr/lib/x86_64-linux-gnu/libsodium.so",
+                    "/usr/lib/x86_64-linux-gnu/libsodium.so.23",
+                ).firstOrNull { path -> java.io.File(path).exists() }
+                    ?.let(com.muquit.libsodiumjna.SodiumLibrary::setLibraryPath)
+                val finished = CountDownLatch(70)
+                val adopted = Collections.synchronizedList(mutableListOf<ChainPoint>())
+                val jdbc = com.swiftmako.jormanager.nodeclient.protocols
+                    .RecordingChainJdbc()
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val coord =
+                    coordinator({ p ->
+                        adopted.add(p)
+                        finished.countDown()
+                    })
+                val session = NetworkChainSession("default-pipeline", coord, true, 1, 21600)
+                val leios = LeiosFetchProtocol({ it == session.generation })
+                val fetch = BlockFetchProtocol(session, leios, scope)
+                val sync =
+                    com.swiftmako.jormanager.nodeclient.protocols.chainsync.ChainSyncProtocol(
+                        mock(com.swiftmako.jormanager.entities.Host::class.java),
+                        ByteArray(32) { 0x55 },
+                        emptyList(),
+                        jdbc.repository,
+                        false,
+                        mock(com.swiftmako.jormanager.services.PooltoolService::class.java),
+                        "",
+                        "",
+                        session,
+                    )
+                try {
+                    val tipHash = F.blockHash(blocks.last())
+                    muxByteBufferPool.recycle(sync.sendData())
+                    sync.receiveData(ByteBuffer.wrap(F.intersectFound(F.array(), F.tip(70, tipHash, 70))))
+                    repeat(64) { muxByteBufferPool.recycle(sync.sendData()) }
+                    jdbc.resetCounts()
+
+                    // Start BlockFetch awaiting nextBatch(64) BEFORE ChainSync drains 64 default-network headers
+                    val firstRange =
+                        async(Dispatchers.IO) {
+                            val buffer = fetch.sendData()
+                            try {
+                                ByteArray(buffer.remaining()).also { buffer.get(it) }
+                            } finally {
+                                muxByteBufferPool.recycle(buffer)
+                            }
+                        }
+                    // Give firstRange coroutine a moment to suspend on session.nextBatch(64)
+                    kotlinx.coroutines.delay(30)
+
+                    blocks.subList(0, 64).forEach { block ->
+                        sync.receiveData(ByteBuffer.wrap(F.rollForward(6, block, 70, tipHash, 70)))
+                    }
+                    // Draining 64 headers persists them in one SQL batch and calls enqueueAll once -> full 64-block range!
+                    repeat(6) { muxByteBufferPool.recycle(sync.sendData()) }
+
+                    assertRange(firstRange.await(), point(0), point(63))
+                    fetch.receiveData(ByteBuffer.wrap(F.startBatch()))
+                    blocks.subList(0, 64).forEach { fetch.receiveData(ByteBuffer.wrap(F.blockReply(6, it))) }
+                    fetch.receiveData(ByteBuffer.wrap(F.batchDone()))
+
+                    blocks.subList(64, 70).forEach { block ->
+                        sync.receiveData(ByteBuffer.wrap(F.rollForward(6, block, 70, tipHash, 70)))
+                    }
+                    muxByteBufferPool.recycle(sync.sendData())
+
+                    val secondBuffer = fetch.sendData()
+                    val secondRange =
+                        try {
+                            ByteArray(secondBuffer.remaining()).also { secondBuffer.get(it) }
+                        } finally {
+                            muxByteBufferPool.recycle(secondBuffer)
+                        }
+                    assertRange(secondRange, point(64), point(69))
+                    fetch.receiveData(ByteBuffer.wrap(F.startBatch()))
+                    blocks.subList(64, 70).forEach { fetch.receiveData(ByteBuffer.wrap(F.blockReply(6, it))) }
+                    fetch.receiveData(ByteBuffer.wrap(F.batchDone()))
+
+                    entered(finished)
+                    assertThat(adopted.toList()).containsExactlyElementsIn((0 until 70).map(::point)).inOrder()
+                    // 70 headers across 2 batches = 4 SQL statements total (1 SELECT eta_v + 1 initial DELETE + 2 multi-row INSERTs)
+                    assertThat(jdbc.statements).hasSize(4)
+                    assertThat(jdbc.commits.get()).isEqualTo(3)
+                    assertThat(jdbc.rows()).hasSize(70)
+
+                    sync.shutdown()
+                    fetch.shutdown()
+                    leios.shutdown()
+                    allPermits(session)
+                } finally {
+                    sync.shutdown()
+                    fetch.shutdown()
+                    leios.shutdown()
+                    session.close()
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
     fun multiBlockBatchPreservesLeiosClosureResolutionAndSequentialAdopt() =
         runBlocking {
             withTimeout(10000) {

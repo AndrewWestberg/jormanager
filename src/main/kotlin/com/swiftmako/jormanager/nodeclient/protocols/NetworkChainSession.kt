@@ -38,12 +38,20 @@ class NetworkChainSession(
 
     suspend fun reserve() = permits.acquire()
 
+    fun tryReserve(): Boolean = permits.tryAcquire()
+
     fun release() = permits.release()
 
-    fun enqueue(point: ChainPoint) {
+    fun enqueue(point: ChainPoint) = enqueueAll(listOf(point))
+
+    fun enqueueAll(points: List<ChainPoint>) {
+        if (points.isEmpty()) return
         synchronized(queueLock) {
-            check(!closed && requests.size < MAX_PERMITS) { "Chain fetch queue closed or full" }
-            requests.addLast(Request(point, generation))
+            check(!closed && requests.size + points.size <= MAX_PERMITS) { "Chain fetch queue closed or full" }
+            val currentGeneration = generation
+            for (point in points) {
+                requests.addLast(Request(point, currentGeneration))
+            }
             wakeup.value++
         }
     }
