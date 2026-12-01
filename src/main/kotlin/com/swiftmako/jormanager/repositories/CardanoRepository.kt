@@ -4,6 +4,7 @@ import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
+import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.Config
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.QueryTip
@@ -44,57 +45,123 @@ class CardanoRepository(
         var evidence = EraEvidence(key)
     }
 
+    private data class CachedShelleyGenesis(
+        val fileId: Long,
+        val content: String,
+        val parsed: GenesisShelley,
+        val sha256Hex: String,
+    )
+
+    private data class CachedNetworkKey(
+        val genesisShelleyFileId: Long,
+        val configFileId: Long,
+        val discriminator: String?,
+        val shelleyContent: String,
+        val configContent: String,
+        val networkKey: String,
+    )
+
     private val entries = ConcurrentHashMap<String, Entry>()
+    private val shelleyGenesisCache = ConcurrentHashMap<Long, CachedShelleyGenesis>()
+    private val networkKeyCache = ConcurrentHashMap<String, CachedNetworkKey>()
 
     private fun entryKey(
         key: String,
         node: Node
     ) = "$key:${node.id}"
 
-    private fun genesis(node: Node): Pair<GenesisShelley, String> {
-        val file = requireNotNull(fileRepository.findByIdOrNull(node.genesisShelleyFileId)) { "Shelley genesis unavailable" }
-        return requireNotNull(shelleyGenesisAdapter.fromJson(file.content)) { "Invalid Shelley genesis" } to file.content
+    private fun nodeCacheKey(node: Node): String =
+        node.id?.let { "node:$it" }
+            ?: "transient:${node.genesisShelleyFileId}:${node.configFileId}:${node.networkKeyDiscriminator.orEmpty()}"
+
+    private fun cachedGenesis(node: Node): CachedShelleyGenesis {
+        val fileId = node.genesisShelleyFileId
+        val file = fileRepository.findByIdOrNull(fileId)
+        if (file == null) {
+            shelleyGenesisCache.remove(fileId)
+            networkKeyCache.remove(nodeCacheKey(node))
+            throw IllegalArgumentException("Shelley genesis unavailable")
+        }
+        val existing = shelleyGenesisCache[fileId]
+        if (existing != null && existing.fileId == fileId && existing.content == file.content) {
+            return existing
+        }
+        val parsed = requireNotNull(shelleyGenesisAdapter.fromJson(file.content)) { "Invalid Shelley genesis" }
+        val digest = MessageDigest
+            .getInstance("SHA-256")
+            .digest(file.content.toByteArray(Charsets.UTF_8))
+            .toHexString()
+        val updated = CachedShelleyGenesis(fileId, file.content, parsed, digest)
+        shelleyGenesisCache[fileId] = updated
+        return updated
     }
 
     /** Includes system start and genesis identity, not just the reusable network magic. */
-    fun networkKey(node: Node): String {
-        val (genesis, content) = genesis(node)
-        val config = requireNotNull(fileRepository.findByIdOrNull(node.configFileId)) { "Node configuration unavailable" }
+    fun networkKey(node: Node): String = resolveNetworkKey(node, cachedGenesis(node))
+
+    private fun resolveNetworkKey(
+        node: Node,
+        shelley: CachedShelleyGenesis,
+    ): String {
+        val configFileId = node.configFileId
+        val cacheKey = nodeCacheKey(node)
+        val config = fileRepository.findByIdOrNull(configFileId)
+        if (config == null) {
+            networkKeyCache.remove(cacheKey)
+            throw IllegalArgumentException("Node configuration unavailable")
+        }
+        val cached = networkKeyCache[cacheKey]
+        if (cached != null &&
+            cached.genesisShelleyFileId == shelley.fileId &&
+            cached.configFileId == configFileId &&
+            cached.discriminator == node.networkKeyDiscriminator &&
+            cached.shelleyContent == shelley.content &&
+            cached.configContent == config.content
+        ) {
+            return cached.networkKey
+        }
+        val genesis = shelley.parsed
         val parsed = requireNotNull(configAdapter.fromJson(config.content)) { "Invalid node configuration" }
         val byronHash = requireNotNull(parsed.byronGenesisHash) { "Byron genesis identity unavailable" }
+        val requiresNetworkMagic = requireNotNull(parsed.requiresNetworkMagic) { "Incomplete network identity" }
         require(
             parsed.shelleyGenesisHash.isNotBlank() && byronHash.isNotBlank() &&
-                parsed.requiresNetworkMagic in setOf("RequiresMagic", "RequiresNoMagic") &&
+                requiresNetworkMagic in setOf("RequiresMagic", "RequiresNoMagic") &&
                 genesis.systemStart.isNotBlank() && genesis.networkMagic != null
         ) { "Incomplete network identity" }
         val hashes = listOf(byronHash, parsed.shelleyGenesisHash, parsed.alonzoGenesisHash, parsed.conwayGenesisHash, parsed.dijkstraGenesisHash)
-        require(hashes.filterNotNull().all { it.matches(Regex("[0-9a-fA-F]{64}")) }) { "Invalid genesis identity" }
-        val digest = MessageDigest
-            .getInstance("SHA-256")
-            .digest(content.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        require(hashes.filterNotNull().all { it.matches(HEX_64_REGEX) }) { "Invalid genesis identity" }
         // Preserve existing persisted network keys; new networks use the reserved empty slot.
-        return listOf(
+        val resolved = listOf(
             genesis.networkMagic.toString(),
             genesis.systemStart,
-            digest,
-            parsed.requiresNetworkMagic!!,
+            shelley.sha256Hex,
+            requiresNetworkMagic,
             node.networkKeyDiscriminator ?: "-",
             *hashes.map { it?.lowercase() ?: "-" }.toTypedArray()
         ).joinToString(":")
+        networkKeyCache[cacheKey] = CachedNetworkKey(
+            genesisShelleyFileId = shelley.fileId,
+            configFileId = configFileId,
+            discriminator = node.networkKeyDiscriminator,
+            shelleyContent = shelley.content,
+            configContent = config.content,
+            networkKey = resolved,
+        )
+        return resolved
     }
 
     fun networkArguments(node: Node): List<String> = magic(node).split(" ")
 
-    private fun magic(node: Node): String {
-        val genesis = genesis(node).first
-        return if (genesis.networkId.equals("testnet", ignoreCase = true)) {
+    private fun magic(node: Node): String = magicFromGenesis(cachedGenesis(node).parsed)
+
+    private fun magicFromGenesis(genesis: GenesisShelley): String =
+        if (genesis.networkId.equals("testnet", ignoreCase = true)) {
             "--testnet-magic ${requireNotNull(genesis.networkMagic)}"
         } else {
             require(genesis.networkId.equals("mainnet", ignoreCase = true)) { "Unknown network id" }
             "--mainnet"
         }
-    }
 
     private fun socket(
         host: Host,
@@ -120,8 +187,11 @@ class CardanoRepository(
         magicString: String,
         socketPath: String
     ): String {
-        require(host.id == node.hostId && magicString == magic(node) && socketPath == socket(host, node)) { "Wrong network or node socket" }
-        val key = networkKey(node)
+        val shelley = cachedGenesis(node)
+        require(host.id == node.hostId && magicString == magicFromGenesis(shelley.parsed) && socketPath == socket(host, node)) {
+            "Wrong network or node socket"
+        }
+        val key = resolveNetworkKey(node, shelley)
         val entry = entries.computeIfAbsent(entryKey(key, node)) { Entry(key) }
         return synchronized(entry) {
             try {
@@ -163,5 +233,9 @@ class CardanoRepository(
         if (current.freshness != "current" || QueryTip(current.era.orEmpty()).eraNumber != eraNumber) {
             reestablishTarget(host, node)
         }
+    }
+
+    companion object {
+        private val HEX_64_REGEX = Regex("[0-9a-fA-F]{64}")
     }
 }

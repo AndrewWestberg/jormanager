@@ -8,8 +8,6 @@ import io.ktor.utils.io.pool.ObjectPool
 import java.security.PublicKey
 import java.util.Collections
 import java.util.IdentityHashMap
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.SSHRuntimeException
@@ -41,7 +39,7 @@ class SSHClientPool(
     override fun borrow(): SSHClient {
         repeat(capacity + 1) {
             val client = delegatePool.borrow()
-            if (isClientTrusted(client)) {
+            if (client.isConnected && client.isAuthenticated && isClientTrusted(client)) {
                 return client
             }
             disposeClient(client)
@@ -170,16 +168,11 @@ class SSHClientPool(
 
     private fun validatePooledClient(instance: SSHClient) {
         try {
+            if (!instance.isConnected || !instance.isAuthenticated) {
+                throw SSHRuntimeException("SSH connection is no longer connected/authenticated for ${host.hostname}:${host.sshPort}")
+            }
             if (!isClientTrusted(instance)) {
                 throw SSHRuntimeException("Cached SSH connection fingerprint is no longer trusted for ${host.hostname}:${host.sshPort}")
-            }
-            instance.startSession().use { session ->
-                session.exec("pwd").use { cmd ->
-                    cmd.join(5, TimeUnit.SECONDS)
-                    if (cmd.exitStatus != 0) {
-                        throw SSHRuntimeException("validateInstance failure: $host")
-                    }
-                }
             }
         } catch (e: Throwable) {
             disposeClient(instance)
@@ -217,7 +210,8 @@ class SSHClientPool(
 
     companion object {
         private val storeRef = AtomicReference<HostFingerprintStore>(InMemoryHostFingerprintStore())
-        private val poolMap = ConcurrentHashMap<PoolKey, SSHClientPool>()
+        private val poolMap: MutableMap<PoolKey, SSHClientPool> =
+            Collections.synchronizedMap(LinkedHashMap())
 
         fun configureStore(store: HostFingerprintStore) {
             storeRef.set(store)
@@ -228,26 +222,29 @@ class SSHClientPool(
         @Synchronized
         fun getInstance(host: Host): SSHClientPool {
             val key = PoolKey.from(host)
-            return poolMap[key] ?: run {
-                val newPool = SSHClientPool(host)
-                poolMap[key] = newPool
-                newPool
+            return synchronized(poolMap) {
+                poolMap[key] ?: SSHClientPool(host).also { poolMap[key] = it }
             }
         }
 
         @Synchronized
         fun evict(host: Host) {
             val key = PoolKey.from(host)
-            poolMap.remove(key)?.dispose()
+            currentStore().invalidateCache(host.id)
+            val removed = synchronized(poolMap) { poolMap.remove(key) }
+            removed?.dispose()
         }
 
         @Synchronized
         fun evictForHost(hostId: Long?) {
             if (hostId == null) return
-            val keysToRemove = poolMap.keys().toList().filter { it.hostId == hostId }
-            keysToRemove.forEach { key ->
-                poolMap.remove(key)?.dispose()
-            }
+            currentStore().invalidateCache(hostId)
+            val poolsToDispose =
+                synchronized(poolMap) {
+                    val keysToRemove = poolMap.keys.filter { it.hostId == hostId }
+                    keysToRemove.mapNotNull { key -> poolMap.remove(key) }
+                }
+            poolsToDispose.forEach { it.dispose() }
         }
 
         @Synchronized
@@ -255,10 +252,14 @@ class SSHClientPool(
 
         @Synchronized
         fun shutdown() {
-            poolMap.forEach { (_, sshClientPool) ->
-                sshClientPool.dispose()
-            }
-            poolMap.clear()
+            currentStore().invalidateCache(null)
+            val poolsToDispose =
+                synchronized(poolMap) {
+                    val values = poolMap.values.toList()
+                    poolMap.clear()
+                    values
+                }
+            poolsToDispose.forEach { it.dispose() }
         }
     }
 }
