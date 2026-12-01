@@ -16,13 +16,14 @@ export default defineConfig({
   server: {
     port: 8080,
     proxy: {
-      '/api': {
-        target: 'http://localhost:8088',
-        changeOrigin: true
-      },
-      '/ws': {
-        target: 'http://localhost:8088',
+      '/jormanager-websocket': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
         ws: true
+      },
+      '/jormanager_backup.zip': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true
       }
     }
   },

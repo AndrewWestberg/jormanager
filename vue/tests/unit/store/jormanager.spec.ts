@@ -1,6 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { useJorManagerStore } from '@/stores/jormanager'
+import SockJS from 'sockjs-client'
+import Stomp from 'webstomp-client'
+import { computeReconnectDelayMs, useJorManagerStore } from '@/stores/jormanager'
 import type { Block, Host, Node } from '@/types'
 
 vi.mock('sockjs-client', () => ({ default: vi.fn() }))
@@ -967,5 +969,191 @@ describe('Conway compatibility & defensive websocket handling', () => {
       hostId: 7
     })
     expect(store.toastSuccess?.title).toBe('Host Deleted')
+  })
+})
+
+describe('persistent connection state, backoff retry, URLs, and toast suppression', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('returns relative /jormanager-websocket and /jormanager_backup.zip URLs in all modes', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    expect(store.websocketUrl).toBe('/jormanager-websocket')
+    expect(store.backupDownloadUrl).toBe('/jormanager_backup.zip')
+  })
+
+  it('computes bounded exponential backoff with jitter clamped between 1s and 30s', () => {
+    expect(computeReconnectDelayMs(1, 0.5)).toBe(1000)
+    expect(computeReconnectDelayMs(2, 0.5)).toBe(2000)
+    expect(computeReconnectDelayMs(3, 0.5)).toBe(4000)
+    expect(computeReconnectDelayMs(1, 0)).toBe(1000)
+    expect(computeReconnectDelayMs(2, 0)).toBe(1600)
+    expect(computeReconnectDelayMs(2, 1)).toBe(2400)
+    expect(computeReconnectDelayMs(10, 0.5)).toBe(30000)
+    expect(computeReconnectDelayMs(10, 1)).toBe(30000)
+    expect(computeReconnectDelayMs(10, 0)).toBe(24000)
+  })
+
+  it('tracks connecting/offline/reconnecting/connected states, cleans up stale socket listeners, retries with backoff, supports reconnectNow(), and refreshes all workspace datasets', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-01T18:00:00Z'))
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+
+    interface MockSocket {
+      readyState: number
+      onopen: ((...args: unknown[]) => void) | null
+      onmessage: ((...args: unknown[]) => void) | null
+      onclose: ((...args: unknown[]) => void) | null
+      onerror: ((...args: unknown[]) => void) | null
+      close: ReturnType<typeof vi.fn>
+    }
+
+    const sockets: MockSocket[] = []
+    const connectCallbacks: Array<() => void> = []
+    const errorCallbacks: Array<(err: unknown) => void> = []
+    const sentEndpoints: string[] = []
+
+    vi.mocked(SockJS).mockImplementation((function () {
+      const sock: MockSocket = {
+        readyState: 0,
+        onopen: vi.fn(),
+        onmessage: vi.fn(),
+        onclose: vi.fn(),
+        onerror: vi.fn(),
+        close: vi.fn()
+      }
+      sockets.push(sock)
+      return sock as unknown as InstanceType<typeof SockJS>
+    }) as unknown as typeof SockJS)
+
+    vi.spyOn(Stomp, 'over').mockImplementation((ws: unknown) => {
+      const sock = ws as MockSocket
+      const client = {
+        ws: sock,
+        connected: false,
+        subscriptions: {} as Record<string, unknown>,
+        _cleanUp: vi.fn(),
+        connect: vi.fn((_headers: unknown, onConnect: () => void, onError: (err: unknown) => void) => {
+          connectCallbacks.push(() => {
+            client.connected = true
+            sock.readyState = 1
+            onConnect()
+          })
+          errorCallbacks.push(onError)
+        }),
+        subscribe: vi.fn(() => ({ id: 'sub-1', unsubscribe: vi.fn() })),
+        send: vi.fn((dest: string) => {
+          sentEndpoints.push(dest)
+        }),
+        disconnect: vi.fn()
+      }
+      return client as unknown as ReturnType<typeof Stomp.over>
+    })
+
+    // 1. Initial connect attempt -> connecting
+    store.connectToServer()
+    expect(store.connectionState).toBe('connecting')
+    expect(store.connected).toBe(false)
+    expect(sockets).toHaveLength(1)
+
+    // 2. Handshake succeeds -> connected + refreshes version, hosts, nodes, blocks, file_options, wallet
+    connectCallbacks[0]()
+    expect(store.connected).toBe(true)
+    expect(store.connectionState).toBe('connected')
+    expect(store.retryAttempt).toBe(0)
+    expect(store.nextRetryAt).toBeNull()
+    expect(store.lastLiveSyncAt).toBe(Date.now())
+    expect(sentEndpoints).toEqual([
+      '/jormanager/version',
+      '/jormanager/hosts',
+      '/jormanager/host/defaults',
+      '/jormanager/nodes',
+      '/jormanager/blocks',
+      '/jormanager/file_options',
+      '/jormanager/wallet'
+    ])
+
+    // 3. Socket drops -> offline, cleans up listeners, schedules retry attempt 1
+    vi.advanceTimersByTime(5000)
+    errorCallbacks[0](new Error('tunnel closed'))
+    // Duplicate close/error on same socket must not schedule a second retry
+    errorCallbacks[0](new Error('duplicate close'))
+
+    expect(store.connected).toBe(false)
+    expect(store.connectionState).toBe('offline')
+    expect(store.retryAttempt).toBe(1)
+    expect(store.nextRetryAt).not.toBeNull()
+    expect(sockets[0].onopen).toBeNull()
+    expect(sockets[0].onmessage).toBeNull()
+    expect(sockets[0].onclose).toBeNull()
+    expect(sockets[0].onerror).toBeNull()
+
+    // 4. Advance to scheduled retry -> reconnecting on fresh socket
+    const firstDelay = store.nextRetryAt! - Date.now()
+    expect(firstDelay).toBeGreaterThanOrEqual(1000)
+    expect(firstDelay).toBeLessThanOrEqual(1200)
+    vi.advanceTimersByTime(firstDelay)
+    expect(sockets).toHaveLength(2)
+    expect(store.connectionState).toBe('reconnecting')
+
+    // 5. Second socket also fails -> offline with attempt 2 and larger backoff
+    errorCallbacks[1](new Error('still down'))
+    expect(store.connectionState).toBe('offline')
+    expect(store.retryAttempt).toBe(2)
+    const secondDelay = store.nextRetryAt! - Date.now()
+    expect(secondDelay).toBeGreaterThanOrEqual(1600)
+    expect(secondDelay).toBeLessThanOrEqual(2400)
+
+    // 6. Immediate manual reconnectNow() cancels backoff timer and connects right away
+    sentEndpoints.length = 0
+    store.reconnectNow()
+    expect(sockets).toHaveLength(3)
+    expect(store.connectionState).toBe('reconnecting')
+    expect(store.nextRetryAt).toBeNull()
+
+    connectCallbacks[2]()
+    expect(store.connected).toBe(true)
+    expect(store.connectionState).toBe('connected')
+    expect(store.retryAttempt).toBe(0)
+    expect(sentEndpoints).toEqual([
+      '/jormanager/version',
+      '/jormanager/hosts',
+      '/jormanager/host/defaults',
+      '/jormanager/nodes',
+      '/jormanager/blocks',
+      '/jormanager/file_options',
+      '/jormanager/wallet'
+    ])
+
+    store.disconnectFromServer()
+  })
+
+  it('suppresses disconnected read-query toasts and uses plain operator copy for disconnected mutations', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = false
+    store.stompClient = null
+    store.walletItems = [{ id: 1, name: 'Keep', paymentAddress: 'addr', paymentAddrLovelace: '100', stakingAddrLovelace: '0', nativeAssetMap: {} }]
+
+    store.requestAppVersion()
+    store.requestHosts()
+    store.requestHostDefaults()
+    store.requestNodes()
+    store.requestBlocks()
+    store.requestFileOptions()
+    store.fetchWalletItems()
+    store.requestMetadata(1)
+    store.requestChainStatus('mainnet')
+    expect(store.toastError).toBeNull()
+
+    store.deleteWalletItem({ id: 1, spendingPassword: 'pw' })
+    expect(store.walletItems).toHaveLength(1)
+    expect(store.toastError).not.toBeNull()
+    expect(store.toastError?.title).not.toMatch(/stomp|sockjs/i)
+    expect(store.toastError?.message).not.toMatch(/stomp|sockjs/i)
   })
 })

@@ -7,6 +7,11 @@ declare module '*.vue' {
 }
 
 declare module 'webstomp-client' {
+  export interface Subscription {
+    id?: string
+    unsubscribe(): void
+  }
+
   export interface Client {
     connected: boolean
     connect(
@@ -14,7 +19,7 @@ declare module 'webstomp-client' {
       connectCallback: () => void,
       errorCallback?: (error: unknown) => void
     ): void
-    subscribe(destination: string, callback: (message: Message) => void): void
+    subscribe(destination: string, callback: (message: Message) => void): Subscription | void
     send(destination: string, body?: string): void
     disconnect(callback?: () => void): void
   }
