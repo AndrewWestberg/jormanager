@@ -464,18 +464,7 @@ class ChainIngestionCoordinator(
                 .selectAll()
                 .where { SyncStatesTable.network eq networkKey }
                 .singleOrNull()
-            val complete = state?.get(SyncStatesTable.completeInclusion)?.let { id ->
-                ChainInclusionsTable
-                    .select(
-                        ChainInclusionsTable.id,
-                        ChainInclusionsTable.hash,
-                        ChainInclusionsTable.slot,
-                        ChainInclusionsTable.height,
-                        ChainInclusionsTable.adopted,
-                        ChainInclusionsTable.complete,
-                    ).where { ChainInclusionsTable.id eq id }
-                    .single()
-            }
+            val complete = state?.get(SyncStatesTable.completeInclusion)?.let(::inclusion)
             WalletIndexState(
                 readState = readState(networkKey, state, complete),
                 lastCompleteHeight = complete?.get(ChainInclusionsTable.height)?.longValueExact(),
@@ -557,6 +546,7 @@ class ChainIngestionCoordinator(
                 ChainInclusionsTable.id,
                 ChainInclusionsTable.hash,
                 ChainInclusionsTable.slot,
+                ChainInclusionsTable.height,
                 ChainInclusionsTable.adopted,
                 ChainInclusionsTable.complete,
             ).where { ChainInclusionsTable.id eq id }

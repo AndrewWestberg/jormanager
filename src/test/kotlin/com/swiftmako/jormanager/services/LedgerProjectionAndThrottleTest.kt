@@ -8,7 +8,9 @@ import com.swiftmako.jormanager.model.ChainReadState
 import com.swiftmako.jormanager.model.DecodedLedgerBlock
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LedgerBlockDecoder
 import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+import com.swiftmako.jormanager.model.toNativeAssetMap
 import com.swiftmako.jormanager.repositories.LedgerDao
+import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.repositories.TransactionMemberRepository
 import com.swiftmako.jormanager.spring.config.Configuration
 import io.mockk.mockk
@@ -78,12 +80,32 @@ class LedgerProjectionAndThrottleTest {
         val effective: Boolean,
     )
 
+    private data class UtxoRow(
+        val id: Long,
+        val network: String,
+        val txId: String,
+        val txIx: Int,
+        val address: String,
+        val lovelace: String,
+        val spendingInclusionId: Long? = null,
+    )
+
+    private data class UtxoAssetRow(
+        val id: Long,
+        val ledgerUtxoId: Long,
+        val policy: String,
+        val name: String,
+        val amount: String,
+    )
+
     private class FakeLedgerStore {
         val statements = Collections.synchronizedList(mutableListOf<String>())
         val syncStates = linkedMapOf<String, SyncRow>()
         val inclusions = linkedMapOf<Long, InclusionRow>()
         val genesisHashes = linkedMapOf<String, ByteArray>()
         val historyRows = mutableListOf<HistoryRow>()
+        val utxoRows = mutableListOf<UtxoRow>()
+        val utxoAssetRows = mutableListOf<UtxoAssetRow>()
         var nextInclusionId = 100L
 
         fun clearSql() {
@@ -326,6 +348,48 @@ class LedgerProjectionAndThrottleTest {
                             }
                         }
                     }
+                }
+                normalized.contains("FROM ledger_utxos", ignoreCase = true) -> {
+                    val network = params[1] as String
+                    val requestedAddresses = params.entries
+                        .filter { it.key >= 2 }
+                        .map { it.value as String }
+                        .toSet()
+                    utxoRows
+                        .filter {
+                            it.network == network &&
+                                it.spendingInclusionId == null &&
+                                it.address in requestedAddresses
+                        }.map { row ->
+                            columns.map { col ->
+                                when (col) {
+                                    "ledger_utxos.id" -> row.id
+                                    "ledger.address" -> row.address
+                                    "ledger_utxos.tx_id" -> row.txId
+                                    "ledger_utxos.tx_ix" -> row.txIx
+                                    "ledger_utxos.lovelace" -> row.lovelace
+                                    else -> error("Unexpected ledger_utxos column '$col' in SQL: $sql")
+                                }
+                            }
+                        }
+                }
+                normalized.contains("FROM ledger_utxo_assets", ignoreCase = true) -> {
+                    val requestedIds = params.values.map { (it as Number).toLong() }.toSet()
+                    utxoAssetRows
+                        .filter { it.ledgerUtxoId in requestedIds }
+                        .sortedBy { it.id }
+                        .map { row ->
+                            columns.map { col ->
+                                when (col) {
+                                    "ledger_utxo_assets.id" -> row.id
+                                    "ledger_utxo_assets.ledger_utxo_id" -> row.ledgerUtxoId
+                                    "ledger_assets.name" -> row.name
+                                    "ledger_assets.policy" -> row.policy
+                                    "ledger_utxo_assets.amount" -> row.amount
+                                    else -> error("Unexpected ledger_utxo_assets column '$col' in SQL: $sql")
+                                }
+                            }
+                        }
                 }
                 normalized.contains("FROM output_occurrences", ignoreCase = true) ||
                     normalized.contains("FROM reversible_changes", ignoreCase = true) ||
@@ -803,5 +867,85 @@ class LedgerProjectionAndThrottleTest {
             val equivocationSelect = store.statements.single { it.contains("FROM chain_inclusions", ignoreCase = true) }
             assertTrue(equivocationSelect.contains("raw_header", ignoreCase = true), equivocationSelect)
             assertTrue(equivocationSelect.contains("raw_body", ignoreCase = true), equivocationSelect)
+        }
+
+    @Test
+    fun `queryUtxos executes at most 2 SQL statements for 500 unspent UTxOs across 25 wallets`() =
+        withFakeDatabase { store, _, _, _ ->
+            val network = "utxo-batch-net"
+            val walletAddresses =
+                (0 until 25).map { idx ->
+                    LedgerRepository.addressText(byteArrayOf(0x61) + ByteArray(28) { (idx + 1).toByte() })
+                }
+            val policyA = "aa".repeat(28)
+            val policyB = "bb".repeat(28)
+            var assetId = 1000L
+
+            for (i in 0 until 500) {
+                val utxoId = (i + 1).toLong()
+                val walletIdx = i % 25
+                val addressText = walletAddresses[walletIdx]
+                val txId = ByteArray(32) { ((i + it) and 0xff).toByte() }.toHexString()
+                store.utxoRows += UtxoRow(
+                    id = utxoId,
+                    network = network,
+                    txId = txId,
+                    txIx = i % 4,
+                    address = addressText,
+                    lovelace = (2_000_000L + i).toString(),
+                    spendingInclusionId = null,
+                )
+                // Reverse insertion order in table vs id order to verify ORDER BY id ASC determinism and sorted toNativeAssetMap
+                store.utxoAssetRows += UtxoAssetRow(
+                    id = ++assetId,
+                    ledgerUtxoId = utxoId,
+                    policy = policyB,
+                    name = "7a657461",
+                    amount = "3",
+                )
+                store.utxoAssetRows += UtxoAssetRow(
+                    id = ++assetId,
+                    ledgerUtxoId = utxoId,
+                    policy = policyA,
+                    name = "616c706861",
+                    amount = "2",
+                )
+            }
+            // Add a spent UTxO that must be excluded
+            store.utxoRows += UtxoRow(
+                id = 9999L,
+                network = network,
+                txId = "7f".repeat(32),
+                txIx = 0,
+                address = walletAddresses[0],
+                lovelace = "99000000",
+                spendingInclusionId = 2L,
+            )
+
+            store.clearSql()
+            assertEquals(emptyMap<String, Any>(), LedgerRepository.queryUtxos(network, emptySet()))
+            assertEquals(0, store.statements.size)
+
+            store.clearSql()
+            assertEquals(emptyMap<String, Any>(), LedgerRepository.queryUtxos("empty-net", walletAddresses.toSet()))
+            assertEquals(1, store.statements.size)
+
+            store.clearSql()
+            val byAddress = LedgerRepository.queryUtxos(network, walletAddresses.toSet())
+            assertEquals(2, store.statements.size, "Expected 2 SQL statements instead of 501: ${store.statements}")
+            assertTrue(store.statements[0].contains("FROM \"ledger_utxos\"", ignoreCase = true) || store.statements[0].contains("FROM ledger_utxos", ignoreCase = true))
+            assertTrue(store.statements[1].contains("FROM \"ledger_utxo_assets\"", ignoreCase = true) || store.statements[1].contains("FROM ledger_utxo_assets", ignoreCase = true))
+            assertTrue(store.statements[1].contains("IN (", ignoreCase = true))
+            assertTrue(store.statements[1].contains("ORDER BY", ignoreCase = true))
+
+            assertEquals(25, byAddress.size)
+            assertEquals(500, byAddress.values.sumOf { it.size })
+            walletAddresses.forEach { addr ->
+                val utxos = byAddress.getValue(addr)
+                assertEquals(20, utxos.size)
+                assertEquals(2, utxos.first().nativeAssets.size)
+                val assetKeys = utxos.toNativeAssetMap().keys.toList()
+                assertEquals(assetKeys.sorted(), assetKeys)
+            }
         }
 }

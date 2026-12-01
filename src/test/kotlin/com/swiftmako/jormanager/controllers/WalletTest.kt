@@ -1,7 +1,10 @@
 package com.swiftmako.jormanager.controllers
 
 import com.google.common.truth.Truth.assertThat
+import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.moshi.adapters.QueryUtxoJsonAdapter
+import com.swiftmako.jormanager.repositories.LedgerRepository
+import com.swiftmako.jormanager.utils.Bech32
 import java.security.SecureRandom
 import kotlin.math.abs
 import kotlin.math.round
@@ -148,5 +151,56 @@ class WalletTest {
         println("$utxos")
         assertThat(utxos.size).isEqualTo(2)
         assertThat(utxos[0].nativeAssets.size).isEqualTo(1)
+    }
+
+    @Test
+    fun `test multi-address normalization matches LedgerRepository addressText`() {
+        val mainnetBytes = byteArrayOf(0x61) + ByteArray(28) { (it + 1).toByte() }
+        val testnetBytes = byteArrayOf(0x00) + ByteArray(56) { (it + 3).toByte() }
+        val byronBytes = byteArrayOf(0x82.toByte(), 0xd8.toByte(), 0x18, 0x58, 0x21) + ByteArray(33) { (it + 5).toByte() }
+
+        val mainnetBech32 = LedgerRepository.addressText(mainnetBytes)
+        val testnetBech32 = LedgerRepository.addressText(testnetBytes)
+        val byronBase58 = LedgerRepository.addressText(byronBytes)
+        val uppercaseMainnet = mainnetBech32.uppercase()
+        assertThat(Bech32.encode("addr", mainnetBytes)).isEqualTo(mainnetBech32)
+
+        val json =
+            """
+            {
+                "${"11".repeat(32)}#0": {
+                    "address": "${mainnetBytes.toHexString()}",
+                    "value": { "lovelace": 1500000 }
+                },
+                "${"22".repeat(32)}#1": {
+                    "address": "$uppercaseMainnet",
+                    "value": { "lovelace": 2500000 }
+                },
+                "${"33".repeat(32)}#0": {
+                    "address": "${testnetBytes.toHexString().uppercase()}",
+                    "value": { "lovelace": 3500000 }
+                },
+                "${"44".repeat(32)}#2": {
+                    "address": "${byronBytes.toHexString()}",
+                    "value": { "lovelace": 4500000 }
+                },
+                "${"55".repeat(32)}#0": {
+                    "address": "$byronBase58",
+                    "value": { "lovelace": 5500000 }
+                }
+            }
+            """.trimIndent()
+
+        val adapter = QueryUtxoJsonAdapter()
+        val addressed = adapter.fromJsonWithAddresses(json)!!
+        assertThat(addressed.map { it.address })
+            .containsExactly(
+                mainnetBech32,
+                mainnetBech32,
+                testnetBech32,
+                byronBase58,
+                byronBase58,
+            ).inOrder()
+        assertThat(adapter.fromJson(json)).isEqualTo(addressed.map { it.utxo })
     }
 }

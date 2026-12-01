@@ -84,7 +84,7 @@ class WalletMonitor
                         val socketPath = "--socket-path ${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
                         val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
                         if (magicString.isNotBlank() && era.isNotBlank()) {
-                            val result = walletUtils.getWalletItems(magicString, era)
+                            val result = walletUtils.getWalletItems(magicString, era, defaultNode, defaultHost)
                             webSocketTemplate.convertAndSend(
                                 "/topic/messages",
                                 SocketResponse.Success(type = "wallet", data = result)
