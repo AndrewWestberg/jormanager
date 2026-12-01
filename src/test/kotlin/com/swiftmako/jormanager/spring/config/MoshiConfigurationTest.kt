@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
+import java.util.Locale
 import java.util.TimeZone
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -83,13 +84,16 @@ class MoshiConfigurationTest {
         assertThat(adoptedBlock.data.block.rawHash()).isEqualTo("deadbeef")
         assertThat(adoptedBlockAdapter.toJson(adoptedBlock)).contains("\"at\":\"20260519T005458.004Z\"")
 
+        val originalLocale = Locale.getDefault()
         val originalTimeZone = TimeZone.getDefault()
         try {
+            Locale.setDefault(Locale.UK)
             TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
             assertThat(adoptedBlock.localTimeString()).isEqualTo("2026-05-18T05:54:58.004 PM PDT")
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
             assertThat(adoptedBlock.localTimeString()).isEqualTo("2026-05-19T12:54:58.004 AM UTC")
         } finally {
+            Locale.setDefault(originalLocale)
             TimeZone.setDefault(originalTimeZone)
         }
     }

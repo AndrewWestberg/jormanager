@@ -32,6 +32,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
@@ -656,7 +657,7 @@ class ChainSyncProtocol(
     }
 
     private fun initBlockReceiveHandler() {
-        launch { blockSaveFlow.collect { sendBlockToPooltool(it) } }
+        launch(start = CoroutineStart.UNDISPATCHED) { blockSaveFlow.collect { sendBlockToPooltool(it) } }
     }
 
     private var lastNodeVersionTime = 0L

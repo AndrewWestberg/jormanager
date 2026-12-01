@@ -133,6 +133,7 @@ tasks.withType<DependencyUpdatesTask> {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    jvmArgs("-XX:-OmitStackTraceInFastThrow")
 }
 
 tasks.withType<KotlinCompile> {

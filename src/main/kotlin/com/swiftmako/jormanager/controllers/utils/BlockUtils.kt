@@ -13,6 +13,7 @@ import java.math.RoundingMode
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -36,7 +37,7 @@ class BlockUtils
     ) {
         final val log: Logger = LoggerFactory.getLogger("BlockUtils")
 
-        private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'hh:mm:ss.SSS a z")
+        private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'hh:mm:ss.SSS a z", Locale.US)
 
         init {
             SodiumLibrary.setLibraryPath(libsodiumPath)

@@ -13,6 +13,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.time.Instant
+import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
@@ -199,22 +200,27 @@ class BlockUtilsTest {
 
         fun slotAt(isoInstant: String): Long = shelleyStartSlot + (Instant.parse(isoInstant).epochSecond - shelleyStartEpochSec)
 
+        val originalLocale = Locale.getDefault()
         val originalTimeZone = TimeZone.getDefault()
         try {
+            Locale.setDefault(Locale.UK)
+            val ukTarget = BlockUtils(nodeStats, "/usr/local/lib/libsodium.so")
+
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
-            assertThat(target.slotToTimestamp(byron, shelley, shelleyStartSlot))
+            assertThat(ukTarget.slotToTimestamp(byron, shelley, shelleyStartSlot))
                 .isEqualTo("2020-07-29T09:44:51.000 PM UTC")
 
             TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
-            assertThat(target.slotToTimestamp(byron, shelley, slotAt("2026-03-08T09:59:59Z")))
+            assertThat(ukTarget.slotToTimestamp(byron, shelley, slotAt("2026-03-08T09:59:59Z")))
                 .isEqualTo("2026-03-08T01:59:59.000 AM PST")
-            assertThat(target.slotToTimestamp(byron, shelley, slotAt("2026-03-08T10:00:01Z")))
+            assertThat(ukTarget.slotToTimestamp(byron, shelley, slotAt("2026-03-08T10:00:01Z")))
                 .isEqualTo("2026-03-08T03:00:01.000 AM PDT")
-            assertThat(target.slotToTimestamp(byron, shelley, slotAt("2026-11-01T08:59:59Z")))
+            assertThat(ukTarget.slotToTimestamp(byron, shelley, slotAt("2026-11-01T08:59:59Z")))
                 .isEqualTo("2026-11-01T01:59:59.000 AM PDT")
-            assertThat(target.slotToTimestamp(byron, shelley, slotAt("2026-11-01T09:00:01Z")))
+            assertThat(ukTarget.slotToTimestamp(byron, shelley, slotAt("2026-11-01T09:00:01Z")))
                 .isEqualTo("2026-11-01T01:00:01.000 AM PST")
         } finally {
+            Locale.setDefault(originalLocale)
             TimeZone.setDefault(originalTimeZone)
         }
     }
