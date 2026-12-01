@@ -92,7 +92,6 @@ class ChainSyncProtocolPooltoolTest {
             try {
                 val conwayBlock = F.block(6, 2, previous = ByteArray(32) { 0x11 })
                 val conwayHash = F.blockHash(conwayBlock)
-                kotlinx.coroutines.delay(50)
                 muxByteBufferPool.recycle(sync.sendData())
                 sync.receiveData(ByteBuffer.wrap(F.intersectFound(F.array(), F.tip(2, conwayHash, 2))))
                 muxByteBufferPool.recycle(sync.sendData())
