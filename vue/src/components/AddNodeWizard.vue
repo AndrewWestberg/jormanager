@@ -1171,7 +1171,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { find } from 'lodash-es'
 import {
   BButton,
   BFormGroup,
@@ -1618,7 +1617,7 @@ onMounted(() => {
 
   if (props.parentId) {
     formNode.value.parentId = props.parentId
-    const parent = find(nodes.value, { id: props.parentId })
+    const parent = nodes.value.find((node) => node.id === props.parentId)
     if (parent) {
       formNode.value.color = parent.color
       formNode.value.type = 'pool'

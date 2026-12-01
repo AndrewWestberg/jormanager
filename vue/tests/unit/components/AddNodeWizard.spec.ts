@@ -186,4 +186,60 @@ describe('node file selection', () => {
     expect(wrapper.find('[data-testid="wizard-sudo-status-badge"]').text()).toBe('Sudo Password Required')
     wrapper.unmount()
   })
+
+  it('populates child pool fields from the parent node when parentId prop is provided', () => {
+    const store = useJorManagerStore()
+    store.nodes = [
+      {
+        id: 7,
+        name: 'parent',
+        type: 'core',
+        color: '#10b981',
+        hostId: 3,
+        processorThreads: 4,
+        listen: '127.0.0.1',
+        port: 6000,
+        genesisByronFileId: 1,
+        genesisShelleyFileId: 2,
+        genesisAlonzoFileId: 3,
+        genesisConwayFileId: 4,
+        genesisDijkstraFileId: 5,
+        configFileId: 6,
+        topologyFileId: 7,
+        peerSnapshotFileId: 8,
+        poolPledge: 500000000,
+        poolCost: 340000000,
+        poolMargin: 0.02
+      }
+    ]
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+
+    const wrapper = shallowMount(AddNodeWizard, {
+      props: { parentId: 7 },
+      global: { stubs: ['font-awesome-icon'] }
+    })
+    const state = wrapper.vm as unknown as WizardState
+    expect(state.formNode).toMatchObject({
+      parentId: 7,
+      color: '#10b981',
+      type: 'pool',
+      host: 3,
+      processorThreads: 4,
+      listen: '127.0.0.1',
+      port: 6000,
+      genesisByron: 1,
+      genesisShelley: 2,
+      genesisAlonzo: 3,
+      genesisConway: 4,
+      genesisDijkstra: 5,
+      config: 6,
+      topology: 7,
+      peerSnapshot: 8,
+      poolPledge: 500000000,
+      poolCost: 340000000,
+      poolMargin: 0.02
+    })
+    wrapper.unmount()
+  })
 })

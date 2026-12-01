@@ -129,16 +129,104 @@ describe('store/jormanager - getters', () => {
       expect(result.map(e => e.value)).toEqual([500, 499])
     })
 
-    it('orders epochs in descending order', () => {
+    it('orders epochs in descending order by text and preserves multi-digit string sort order', () => {
       const store = useJorManagerStore()
       const blocks: Block[] = [
-        { epoch: 100, slot: 1 },
-        { epoch: 300, slot: 2 },
-        { epoch: 200, slot: 3 }
+        { epoch: 9, slot: 1 },
+        { epoch: 100, slot: 2 },
+        { epoch: 300, slot: 3 },
+        { epoch: 20, slot: 4 },
+        { epoch: 100, slot: 5 }
       ]
       store.blocks = blocks
       const result = store.epochSelectOptions
-      expect(result.map(e => e.value)).toEqual([300, 200, 100])
+      // Sorted by String(epoch) descending: '9' > '300' > '20' > '100'
+      expect(result).toEqual([
+        { value: 9, text: '9' },
+        { value: 300, text: '300' },
+        { value: 20, text: '20' },
+        { value: 100, text: '100' }
+      ])
+    })
+  })
+
+  describe('setBlocks and addBlock', () => {
+    it('setBlocks sorts blocks by slot descending without mutating the input array', () => {
+      const store = useJorManagerStore()
+      const input: Block[] = [
+        { epoch: 500, slot: 100, status: 'completed' },
+        { epoch: 500, slot: 300, status: 'pending' },
+        { epoch: 500, slot: 200, status: 'forged' }
+      ]
+      const snapshot = [...input]
+      store.setBlocks(input)
+
+      expect(input).toEqual(snapshot)
+      expect(store.blocks).not.toBe(input)
+      expect(store.blocks.map(b => b.slot)).toEqual([300, 200, 100])
+    })
+
+    it('addBlock replaces an existing block with the same slot and maintains descending slot order without mutating prior state', () => {
+      const store = useJorManagerStore()
+      store.setBlocks([
+        { epoch: 500, slot: 100, status: 'completed', hash: 'hash-100' },
+        { epoch: 500, slot: 200, status: 'pending', hash: '' },
+        { epoch: 500, slot: 300, status: 'pending', hash: '' }
+      ])
+      const previousBlocks = store.blocks
+      const previousOrder = previousBlocks.map(b => ({ slot: b.slot, status: b.status }))
+
+      // Replace slot 200 (pending -> forged) and insert a new slot 250
+      store.addBlock({ epoch: 500, slot: 200, status: 'forged', hash: 'hash-200' })
+      expect(previousBlocks.map(b => ({ slot: b.slot, status: b.status }))).toEqual(previousOrder)
+      expect(store.blocks.map(b => ({ slot: b.slot, status: b.status, hash: b.hash }))).toEqual([
+        { slot: 300, status: 'pending', hash: '' },
+        { slot: 200, status: 'forged', hash: 'hash-200' },
+        { slot: 100, status: 'completed', hash: 'hash-100' }
+      ])
+
+      store.addBlock({ epoch: 500, slot: 250, status: 'pending', hash: '' })
+      expect(store.blocks.map(b => b.slot)).toEqual([300, 250, 200, 100])
+    })
+  })
+
+  describe('non-mutating sortByKey behavior across store getters and actions', () => {
+    it('returns sorted copies without mutating reactive store arrays in place and preserves ASCII < / > order', () => {
+      const store = useJorManagerStore()
+      store.files = [
+        { value: 1, text: 'z.staking.skey' },
+        { value: 2, text: 'B.staking.skey' },
+        { value: 3, text: 'a.staking.skey' },
+        { value: 4, text: 'shelley-genesis.json' },
+        { value: 5, text: 'alonzo-genesis.json' }
+      ]
+      const originalFileOrder = store.files.map(f => f.text)
+
+      // ASCII code-point order: 'B' (66) < 'a' (97) < 'z' (122), unlike localeCompare
+      expect(store.stakingSKeys.map(f => f.text)).toEqual([
+        'B.staking.skey',
+        'a.staking.skey',
+        'z.staking.skey'
+      ])
+      expect(store.genesisFiles.map(f => f.text)).toEqual([
+        'alonzo-genesis.json',
+        'shelley-genesis.json'
+      ])
+      expect(store.files.map(f => f.text)).toEqual(originalFileOrder)
+    })
+
+    it('orders null and undefined keys after defined values in ascending sorts while preserving stability', () => {
+      const store = useJorManagerStore()
+      store.hosts = [
+        makeHost({ id: 1, hostname: undefined as unknown as string }),
+        makeHost({ id: 2, hostname: null as unknown as string }),
+        makeHost({ id: 3, hostname: 'relay-b' }),
+        makeHost({ id: 4, hostname: 'relay-a' }),
+        makeHost({ id: 5, hostname: null as unknown as string }),
+        makeHost({ id: 6, hostname: undefined as unknown as string })
+      ]
+      expect(store.hostSelectOptions.map(opt => opt.value)).toEqual([4, 3, 2, 5, 1, 6])
+      expect(store.hosts.map(h => h.id)).toEqual([1, 2, 3, 4, 5, 6])
     })
   })
 
