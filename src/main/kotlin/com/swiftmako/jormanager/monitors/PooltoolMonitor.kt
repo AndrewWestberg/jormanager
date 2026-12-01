@@ -28,14 +28,8 @@ import java.net.ServerSocket
 import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -74,27 +68,21 @@ class PooltoolMonitor
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("PooltoolMonitor") }
-
-        private val job = SupervisorJob()
-        override val coroutineContext: CoroutineContext =
-            job + Dispatchers.IO +
-                CoroutineExceptionHandler { _, throwable ->
-                    if (throwable !is CancellationException) {
-                        log.error("Uncaught coroutine exception!", throwable)
-                    }
-                }
+        private val lifecycle =
+            CoroutineMonitorLifecycle(
+                monitorName = "PooltoolMonitor",
+                autoStartup = { pooltoolApiKey.isNotBlank() },
+            )
 
         private val mutex = Mutex()
         private val monitorJobMap: MutableMap<Long, Job> = mutableMapOf()
-        private var isShuttingDown = false
 
-        override fun isAutoStartup() = "repair" != System.getProperty("jormanager.mode") && pooltoolApiKey.isNotBlank()
+        override val coroutineContext: CoroutineContext
+            get() = lifecycle.coroutineContext
 
-        override fun isRunning(): Boolean {
-            val isRunning = job.isActive && !job.isCompleted && job.children.count() > 0
-            log.info("PooltoolMonitor isRunning: $isRunning")
-            return isRunning
-        }
+        override fun isAutoStartup() = lifecycle.isAutoStartup()
+
+        override fun isRunning() = lifecycle.isRunning()
 
         override fun start() {
             log.info("Starting PooltoolMonitor...")
@@ -266,19 +254,9 @@ class PooltoolMonitor
             }
         }
 
-        @OptIn(DelicateCoroutinesApi::class)
-        override fun stop(callback: java.lang.Runnable) {
-            isShuttingDown = true
-            GlobalScope.launch {
-                job.cancelChildren()
-                job.cancelAndJoin()
-                log.info("PooltoolMonitor stopped.")
-                callback.run()
-            }
-        }
+        override fun stop(callback: Runnable) = lifecycle.stop(callback)
 
-        override fun stop() {
-        }
+        override fun stop() = lifecycle.stop()
 
         /**
          * Find a local available port to bind to for port forwarding.

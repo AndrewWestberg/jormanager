@@ -11,14 +11,7 @@ import com.swiftmako.jormanager.repositories.NodeRepository
 import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.Runnable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel.Factory.CONFLATED
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.buffer
@@ -52,25 +45,18 @@ class WalletMonitor
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("WalletMonitor") }
+        private val lifecycle =
+            CoroutineMonitorLifecycle(
+                monitorName = "WalletMonitor",
+                shutdownMode = MonitorShutdownMode.CancelAndJoinRoot,
+            )
 
-        private val job = SupervisorJob()
-        override val coroutineContext: CoroutineContext =
-            job + Dispatchers.IO +
-                CoroutineExceptionHandler { _, throwable ->
-                    if (throwable !is CancellationException) {
-                        log.error("Uncaught coroutine exception!", throwable)
-                    }
-                }
+        override val coroutineContext: CoroutineContext
+            get() = lifecycle.coroutineContext
 
-        private var isShuttingDown = false
+        override fun isAutoStartup() = lifecycle.isAutoStartup()
 
-        override fun isAutoStartup() = "repair" != System.getProperty("jormanager.mode")
-
-        override fun isRunning(): Boolean {
-            val isRunning = job.isActive && !job.isCompleted && job.children.count() > 0
-            log.info("WalletMonitor isRunning: $isRunning")
-            return isRunning
-        }
+        override fun isRunning() = lifecycle.isRunning()
 
         override fun start() {
             log.info("Starting WalletMonitor...")
@@ -106,7 +92,7 @@ class WalletMonitor
                         }
                     } catch (e: Throwable) {
                         if (e is CancellationException) throw e
-                        if (!isShuttingDown) {
+                        if (!lifecycle.isShuttingDown) {
                             log.error("Error monitoring wallet!", e)
                             try {
                                 webSocketTemplate.convertAndSend(
@@ -123,16 +109,7 @@ class WalletMonitor
             }
         }
 
-        @OptIn(DelicateCoroutinesApi::class)
-        override fun stop(callback: Runnable) {
-            isShuttingDown = true
-            GlobalScope.launch {
-                job.cancelAndJoin()
-                log.info("WalletMonitor stopped.")
-                callback.run()
-            }
-        }
+        override fun stop(callback: Runnable) = lifecycle.stop(callback)
 
-        override fun stop() {
-        }
+        override fun stop() = lifecycle.stop()
     }
