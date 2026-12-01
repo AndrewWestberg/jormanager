@@ -3,17 +3,38 @@ package com.swiftmako.jormanager.moshi.adapters
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.JsonWriter
+import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.model.NativeAsset
 import com.swiftmako.jormanager.model.Utxo
+import com.swiftmako.jormanager.repositories.LedgerRepository
+import com.swiftmako.jormanager.utils.Bech32
 import java.math.BigDecimal
 import java.math.BigInteger
+import okio.Buffer
 
 class QueryUtxoJsonAdapter : JsonAdapter<List<Utxo>>() {
-    private val options = JsonReader.Options.of("value")
+    data class AddressedUtxo(
+        val address: String?,
+        val utxo: Utxo,
+    )
+
+    private val options = JsonReader.Options.of("value", "address")
     private val policyNameOptions = JsonReader.Options.of("lovelace")
 
-    override fun fromJson(reader: JsonReader): List<Utxo>? {
-        val utxos = mutableListOf<Utxo>()
+    override fun fromJson(reader: JsonReader): List<Utxo>? = fromJsonWithAddresses(reader)?.map { it.utxo }
+
+    fun fromJsonWithAddresses(json: String): List<AddressedUtxo>? =
+        Buffer().writeUtf8(json).use { buffer ->
+            JsonReader.of(buffer).use { reader ->
+                fromJsonWithAddresses(reader)
+            }
+        }
+
+    fun fromJsonWithAddresses(reader: JsonReader): List<AddressedUtxo>? {
+        if (reader.peek() == JsonReader.Token.NULL) {
+            return reader.nextNull()
+        }
+        val entries = mutableListOf<AddressedUtxo>()
 
         reader.beginObject()
         while (reader.hasNext()) {
@@ -21,18 +42,20 @@ class QueryUtxoJsonAdapter : JsonAdapter<List<Utxo>>() {
             val hash = hashAndTxIx.substringBefore('#')
             val ix = hashAndTxIx.substringAfter('#').toLong()
             val nativeAssets = mutableListOf<NativeAsset>()
+            var lovelace: BigInteger? = null
+            var normalizedAddress: String? = null
             reader.beginObject()
             while (reader.hasNext()) {
                 when (reader.selectName(options)) {
                     0 -> {
                         // value
-                        var lovelace = BigInteger.ZERO
+                        var parsedLovelace = BigInteger.ZERO
                         reader.beginObject()
                         while (reader.hasNext()) {
                             when (reader.selectName(policyNameOptions)) {
                                 0 -> {
                                     // lovelace
-                                    lovelace = BigDecimal(reader.nextString()).toBigInteger()
+                                    parsedLovelace = BigDecimal(reader.nextString()).toBigInteger()
                                 }
                                 -1 -> {
                                     // token asset
@@ -50,7 +73,16 @@ class QueryUtxoJsonAdapter : JsonAdapter<List<Utxo>>() {
                             }
                         }
                         reader.endObject()
-                        utxos.add(Utxo(hash, ix, lovelace, nativeAssets))
+                        lovelace = parsedLovelace
+                    }
+                    1 -> {
+                        // address
+                        normalizedAddress =
+                            if (reader.peek() == JsonReader.Token.NULL) {
+                                reader.nextNull<String>()
+                            } else {
+                                normalizeAddress(reader.nextString())
+                            }
                     }
                     -1 -> {
                         reader.skipName()
@@ -59,16 +91,44 @@ class QueryUtxoJsonAdapter : JsonAdapter<List<Utxo>>() {
                 }
             }
             reader.endObject()
+            if (lovelace != null) {
+                entries.add(AddressedUtxo(normalizedAddress, Utxo(hash, ix, lovelace, nativeAssets)))
+            }
         }
         reader.endObject()
 
-        return utxos
+        return entries
     }
 
     override fun toJson(
         writer: JsonWriter,
         value: List<Utxo>?
     ): Unit = throw NotImplementedError("Not allowed to convert QueryUtxo to json!")
+
+    companion object {
+        private val HEX_ADDRESS_REGEX = Regex("^[0-9a-fA-F]+$")
+
+        fun normalizeAddress(raw: String): String {
+            val trimmed = raw.trim()
+            require(trimmed.isNotEmpty()) { "Empty UTxO address" }
+            if (trimmed.length % 2 == 0 && HEX_ADDRESS_REGEX.matches(trimmed)) {
+                return LedgerRepository.addressText(trimmed.hexToByteArray())
+            }
+            if (trimmed.startsWith("addr1", ignoreCase = true) || trimmed.startsWith("addr_test1", ignoreCase = true)) {
+                return try {
+                    val decoded = Bech32.decode(trimmed)
+                    if (decoded.bytes.isNotEmpty()) {
+                        LedgerRepository.addressText(decoded.bytes)
+                    } else {
+                        trimmed.lowercase()
+                    }
+                } catch (_: IllegalArgumentException) {
+                    trimmed.lowercase()
+                }
+            }
+            return trimmed
+        }
+    }
 }
 // Shelley era
 // {
