@@ -107,6 +107,100 @@ class SyncLoggingTest {
     }
 
     @Test
+    fun batchedChainSyncDrainThrottlesCatchUpHeadersAndReportsEverySavedTipHeader() =
+        kotlinx.coroutines.runBlocking {
+            listOf(
+                "/usr/local/lib/libsodium.so",
+                "/usr/lib/x86_64-linux-gnu/libsodium.so",
+                "/usr/lib/x86_64-linux-gnu/libsodium.so.23",
+            ).firstOrNull { java.io.File(it).exists() }
+                ?.let(com.muquit.libsodiumjna.SodiumLibrary::setLibraryPath)
+
+            val blocks = com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                .conway(12, 0)
+                .blocks
+            val tipHash = com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                .blockHash(blocks.last())
+            val jdbc = RecordingChainJdbc()
+            val batchedSession = NetworkChainSession("batch-logging", coordinator, true, 1, 21600)
+            val batchedSync =
+                ChainSyncProtocol(
+                    mock(Host::class.java),
+                    ByteArray(32),
+                    emptyList(),
+                    jdbc.repository,
+                    false,
+                    mock(PooltoolService::class.java),
+                    "",
+                    "",
+                    batchedSession,
+                )
+            try {
+                com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
+                    .recycle(batchedSync.sendData())
+                batchedSync.receiveData(
+                    java.nio.ByteBuffer.wrap(
+                        com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures.intersectFound(
+                            com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                                .array(),
+                            com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                                .tip(12, tipHash, 12),
+                        ),
+                    ),
+                )
+                repeat(12) {
+                    com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
+                        .recycle(batchedSync.sendData())
+                }
+                events.list.clear()
+
+                // Stream 10 catch-up headers (below tip 12) + 2 tip headers (11 at tip 11, 12 at tip 12) in one drained batch
+                for (i in 0 until 10) {
+                    batchedSync.receiveData(
+                        java.nio.ByteBuffer.wrap(
+                            com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                                .rollForward(6, blocks[i], 12, tipHash, 12),
+                        ),
+                    )
+                }
+                val hash11 = com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                    .blockHash(blocks[10])
+                batchedSync.receiveData(
+                    java.nio.ByteBuffer.wrap(
+                        com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                            .rollForward(6, blocks[10], 11, hash11, 11),
+                    ),
+                )
+                batchedSync.receiveData(
+                    java.nio.ByteBuffer.wrap(
+                        com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
+                            .rollForward(6, blocks[11], 12, tipHash, 12),
+                    ),
+                )
+
+                com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
+                    .recycle(batchedSync.sendData())
+
+                val savedLogs =
+                    events.list
+                        .filter { it.loggerName == "ChainSyncProtocol" && it.formattedMessage.startsWith("ChainSync: Saved block:") }
+                        .map { it.formattedMessage }
+                // 1 periodic catch-up log (block 1 of 12) + 2 tip logs (block 11 of 11, block 12 of 12); blocks 2..10 are throttled!
+                assertThat(savedLogs).hasSize(3)
+                assertThat(savedLogs[0]).startsWith("ChainSync: Saved block: 1 of 12,")
+                assertThat(savedLogs[1]).startsWith("ChainSync: Saved block: 11 of 11, 100.00% synced")
+                assertThat(savedLogs[2]).startsWith("ChainSync: Saved block: 12 of 12, 100.00% synced")
+
+                val drained = batchedSession.nextBatch(64)
+                assertThat(drained).hasSize(12)
+                repeat(drained.size) { batchedSession.release() }
+            } finally {
+                batchedSync.shutdown()
+                batchedSession.close()
+            }
+        }
+
+    @Test
     fun fetchCadenceIsIndependentForEachConnection() {
         session.tipBlockNumber = 100
         fetch.logSavedBlock(10, 0)

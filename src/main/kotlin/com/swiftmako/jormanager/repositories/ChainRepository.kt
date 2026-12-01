@@ -12,7 +12,9 @@ import org.springframework.stereotype.Repository
 
 @Repository
 @Transactional
-interface ChainRepository : JpaRepository<ChainBlock, Long> {
+interface ChainRepository :
+    JpaRepository<ChainBlock, Long>,
+    ChainRepositoryCustom {
     @Query("SELECT c FROM ChainBlock c WHERE c.slotNumber = :slot")
     fun findBySlot(
         @Param("slot") slot: Long

@@ -76,7 +76,6 @@ class ChainSyncProtocolPooltoolTest {
                     sshPort = 22,
                     sshPemPath = "",
                     nodeHomePath = "/tmp",
-                    jcliPath = "",
                 )
             val sync =
                 ChainSyncProtocol(
