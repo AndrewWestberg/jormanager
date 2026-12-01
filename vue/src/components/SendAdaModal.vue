@@ -482,6 +482,7 @@ import {
   BCollapse
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
 import { generateUUID } from '@/utils/filters'
 import type { SelectionMode, WalletItem } from '@/types'
@@ -500,6 +501,7 @@ const defaultMaxTxBytes = 16_384
 
 const store = useJorManagerStore()
 const { walletItems } = storeToRefs(store)
+const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
 const isVisible = ref(false)
@@ -511,33 +513,106 @@ function formSignature() {
   return JSON.stringify([form.fromId, form.fromIds, form.isClaim, form.selectionMode, form.toAccounts, form.metadata])
 }
 
-function reviewSend() {
+function buildSendActionLabel(): string {
+  if (formSendAda.value.isMultiClaim) return 'Claim Staking Rewards (Multi)'
+  if (formSendAda.value.isClaim) return 'Claim Staking Rewards'
+  if (isDefragment.value) return 'Defragment Wallet UTxOs'
+  return 'Send Transaction'
+}
+
+function buildSendTargetLabel(): string {
+  const sourceLabel = formSendAda.value.isMultiClaim
+    ? `${fromWalletItems.value.length} stake accounts`
+    : (fromWalletItems.value[0]?.name || 'Wallet')
+  if (isDefragment.value) {
+    return `${sourceLabel} → ${fromWalletItems.value[0]?.name || 'Self'} (consolidate)`
+  }
+  const destinations = paymentEntries.value.map((entry) => {
+    if (entry.destination === 'account') {
+      return walletItems.value.find(item => item.id === entry.account)?.name || `Account #${entry.account}`
+    }
+    const addr = entry.address.trim()
+    return addr.length > 20 ? `${addr.slice(0, 12)}…${addr.slice(-6)}` : addr
+  })
+  const shown = destinations.slice(0, 2).join(', ')
+  const extra = destinations.length > 2 ? ` +${destinations.length - 2} more` : ''
+  return `${sourceLabel} → ${shown || 'Recipient'}${extra}`
+}
+
+function buildSendSummaryValue(): string {
+  const feeText = `Fee ${formatAda(store.txFee)}`
+  if (isDefragment.value) {
+    return `Sweep ${formatAda(sendingAmount.value)} (${store.planInputCount} → ${store.planOutputCount} UTxOs) • ${feeText}`
+  }
+  let totalAdaOut = 0n
+  let tokenOutputs = 0
+  paymentEntries.value.forEach((entry, index) => {
+    const entryAmount = calculateSpent(index + 1).amount[entry.currency] || 0n
+    if (entry.currency === 'ada') {
+      totalAdaOut += entryAmount
+    } else {
+      tokenOutputs += 1
+    }
+  })
+  if (totalAdaOut > 0n && tokenOutputs > 0) {
+    return `${formatAda(totalAdaOut)} + ${tokenOutputs} token output${tokenOutputs === 1 ? '' : 's'} • ${feeText}`
+  }
+  if (tokenOutputs > 0) {
+    return `${tokenOutputs} token output${tokenOutputs === 1 ? '' : 's'} • ${feeText}`
+  }
+  return `${formatAda(totalAdaOut)} • ${feeText}`
+}
+
+async function reviewSend() {
   if (reviewing.value || !store.connected || !sourcesReady.value || !feeReady.value) return
   if (!metadataState.value || (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))) {
     reviewError.value = 'Complete all payment entries and correct any invalid metadata.'
     return
   }
-  emitter.emit('show-spending-password-modal', { action: 'submit-wallet-send', data: store.responseFeesUUID })
-}
-
-function onPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  if (data.action !== 'submit-wallet-send' || reviewing.value || !isVisible.value ||
-      !store.connected || !sourcesReady.value || !feeReady.value || data.originalData !== store.responseFeesUUID || !metadataState.value ||
-      (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))) return
-  const toAccounts = paymentEntries.value.map((entry, index) => ({
-    currency: entry.currency,
-    account: entry.destination === 'account' ? entry.account : -1,
-    address: entry.destination === 'address' ? entry.address : '',
-    type: entry.type,
-    amount: String(calculateSpent(index + 1).amount[entry.currency] || 0n),
-    percent: entry.type === 'percent' ? Number(entry.percent) : null,
-    tokenFee: store.tokenFees[index] || '0'
-  }))
-  store.submitTransaction({
-    spendingPassword: data.password, fromId: formSendAda.value.fromId,
-    fromIds: [...formSendAda.value.fromIds], isClaim: formSendAda.value.isClaim,
-    selectionMode: formSendAda.value.selectionMode,
-    txFee: store.txFee, tokenKeepFee: store.tokenKeepFee, toAccounts, metadata: formSendAda.value.metadata
+  reviewError.value = ''
+  const expectedFeesUUID = store.responseFeesUUID
+  await modalStore.requestConfirmation({
+    action: 'submit-wallet-send',
+    actionLabel: buildSendActionLabel(),
+    targetLabel: buildSendTargetLabel(),
+    summaryLabel: 'Amount & Fee',
+    summaryValue: buildSendSummaryValue(),
+    summaryTone: 'cyan',
+    onAuthorize: async (password) => {
+      if (
+        reviewing.value ||
+        !isVisible.value ||
+        !store.connected ||
+        !sourcesReady.value ||
+        !feeReady.value ||
+        store.responseFeesUUID !== expectedFeesUUID ||
+        !metadataState.value ||
+        (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))
+      ) {
+        reviewError.value = 'Transaction fee quote or wallet balances changed; review and submit again.'
+        throw new Error(reviewError.value)
+      }
+      const toAccounts = paymentEntries.value.map((entry, index) => ({
+        currency: entry.currency,
+        account: entry.destination === 'account' ? entry.account : -1,
+        address: entry.destination === 'address' ? entry.address : '',
+        type: entry.type,
+        amount: String(calculateSpent(index + 1).amount[entry.currency] || 0n),
+        percent: entry.type === 'percent' ? Number(entry.percent) : null,
+        tokenFee: store.tokenFees[index] || '0'
+      }))
+      await store.submitTransaction({
+        spendingPassword: password,
+        fromId: formSendAda.value.fromId,
+        fromIds: [...formSendAda.value.fromIds],
+        isClaim: formSendAda.value.isClaim,
+        selectionMode: formSendAda.value.selectionMode,
+        txFee: store.txFee,
+        tokenKeepFee: store.tokenKeepFee,
+        toAccounts,
+        metadata: formSendAda.value.metadata
+      })
+    }
   })
 }
 
@@ -672,6 +747,7 @@ const openIndex = ref<number>(0)
 const metadataOpen = ref(false)
 
 function clearFormSendAda() {
+  modalStore.cancelIfAction('submit-wallet-send')
   reviewError.value = ''
   formSendAda.value = {
     fromId: null,
@@ -997,12 +1073,11 @@ function onShowSendAdaModal(data: { walletItem?: WalletItem; walletItems?: Walle
 onMounted(() => {
   clearFormSendAda()
   emitter.on('show-send-ada-modal', onShowSendAdaModal)
-  emitter.on('confirm-spending-password-with-action', onPasswordConfirmed)
 })
 
 onUnmounted(() => {
+  modalStore.cancelIfAction('submit-wallet-send')
   emitter.off('show-send-ada-modal', onShowSendAdaModal)
-  emitter.off('confirm-spending-password-with-action', onPasswordConfirmed)
 })
 </script>
 

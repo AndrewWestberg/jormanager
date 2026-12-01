@@ -248,7 +248,7 @@
       v-model="showLeaderLogs"
       title="Leader Logs Request"
       :no-close-on-backdrop="true"
-      @ok="handleLeaderLogs"
+      @ok.prevent="handleLeaderLogs"
     >
       <BFormGroup label="Request Type">
         <BFormRadioGroup v-model="formLeaderLogs.requestType">
@@ -288,21 +288,19 @@ import {
   type TableFieldRaw
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useEventBus } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { startCase } from '@/utils/filters'
 import type { Block } from '@/types'
 
 const store = useJorManagerStore()
 const { blocks, epoch } = storeToRefs(store)
-const emitter = useEventBus()
+const modalStore = useSpendingPasswordModalStore()
 
 const selectedEpoch = ref<number | null>(null)
 const selectedPool = ref<string | null>(null)
 const statusFilter = ref<'all' | 'pending' | 'completed' | 'forged' | 'orphaned' | 'missed'>('all')
 const showLeaderLogs = ref(false)
-const pendingAction = ref<string | null>(null)
 const formLeaderLogs = ref({
-  spendingPassword: null as string | null,
   requestType: 'currentEpoch'
 })
 
@@ -376,16 +374,35 @@ function showLeaderLogsModal() {
   showLeaderLogs.value = true
 }
 
-function handleLeaderLogs() {
-  pendingAction.value = 'leader-logs'
-  emitter.emit('show-spending-password-modal', { action: 'leader-logs' })
-}
+async function handleLeaderLogs() {
+  const poolNames = coreNodeOptions.value
+    .map(opt => String((opt as { text?: string }).text ?? '').trim())
+    .filter(Boolean)
+  const targetLabel = poolNames.length > 0 ? poolNames.join(', ') : 'All Core Pools'
+  const requestType = formLeaderLogs.value.requestType
+  const isFuture = requestType === 'futureEpoch'
+  const epochDesc = isFuture
+    ? `Future epoch${epoch.value != null ? ` (${epoch.value + 1})` : ''}`
+    : `Current epoch${epoch.value != null ? ` (${epoch.value})` : ''}`
+  const poolCountDesc = poolNames.length > 0
+    ? `${poolNames.length} pool${poolNames.length === 1 ? '' : 's'}`
+    : 'active pools'
 
-function onSpendingPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  if (data.action !== 'leader-logs') return
-  formLeaderLogs.value.spendingPassword = data.password
-  store.requestLeaderLogs(formLeaderLogs.value)
-  formLeaderLogs.value.spendingPassword = null
+  await modalStore.requestConfirmation({
+    action: 'leader-logs',
+    actionLabel: 'Calculate Leader Logs',
+    targetLabel,
+    summaryLabel: 'Epoch Scope',
+    summaryValue: `${epochDesc} VRF slot schedule (${poolCountDesc})`,
+    summaryTone: 'cyan',
+    onAuthorize: async (password) => {
+      await store.requestLeaderLogs({
+        requestType,
+        spendingPassword: password
+      })
+      showLeaderLogs.value = false
+    }
+  })
 }
 
 function blockIcon(value: string): [string, string] {
@@ -423,11 +440,10 @@ function blockTooltip(value: string) {
 onMounted(() => {
   store.requestBlocks()
   store.requestNodes()
-  emitter.on('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
 })
 
 onUnmounted(() => {
-  emitter.off('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
+  modalStore.cancelIfAction('leader-logs')
 })
 </script>
 

@@ -4,7 +4,7 @@ import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AddNodeWizard from '@/components/AddNodeWizard.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { emitter } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 
 const files = [
   'musashi-byron-genesis.json', 'musashi-shelley-genesis.json', 'musashi-alonzo-genesis.json',
@@ -13,10 +13,15 @@ const files = [
 ].map((text, index) => ({ value: index + 1, text }))
 type WizardState = {
   formNode: Record<string, unknown>
+  fileContents: Record<string, File | null>
   validateStep1: () => boolean
+  validateStep2: () => boolean
   onComplete: () => Promise<void>
 }
 
+function makeFakeFile(name: string, content: string): File {
+  return new File([content], name, { type: 'application/json' })
+}
 
 describe('node file selection', () => {
   beforeEach(() => setActivePinia(createPinia()))
@@ -55,51 +60,87 @@ describe('node file selection', () => {
     wrapper.unmount()
   })
 
+  it('validates Pool Keys in validateStep2 when key generation is off', () => {
+    const store = useJorManagerStore()
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+    const wrapper = shallowMount(AddNodeWizard, { global: { stubs: ['font-awesome-icon'] } })
+    const state = wrapper.vm as unknown as WizardState
+    state.formNode.type = 'core'
+
+    expect(state.validateStep2()).toBe(false)
+    expect(store.toastError?.message).toContain('Pool COLD keys')
+    expect(store.toastError?.message).toContain('Pool VRF keys')
+    expect(store.toastError?.message).toContain('Pool KES keys')
+
+    // Supply COLD files and enable VRF/KES generation
+    state.fileContents.coldSKey = makeFakeFile('cold.skey', 'cold-skey-data')
+    state.fileContents.coldVKey = makeFakeFile('cold.vkey', 'cold-vkey-data')
+    expect(state.validateStep2()).toBe(false)
+    state.fileContents.coldCounter = makeFakeFile('cold.counter', 'cold-counter-data')
+    state.formNode.generateVRFKeys = true
+    state.formNode.generateKESKeys = true
+    expect(state.validateStep2()).toBe(true)
+
+    wrapper.unmount()
+  })
+
   it('submits once after password and retains the request id after a lost reply', async () => {
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = true
     vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
     vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('connection lost'))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     const wrapper = shallowMount(AddNodeWizard, { global: { stubs: ['font-awesome-icon'] } })
     const state = wrapper.vm as unknown as WizardState
     Object.assign(state.formNode, { host: 1, name: 'relay', type: 'relay', listen: '0.0.0.0', port: 3001, processorThreads: 2, genesisByron: 1, genesisShelley: 2, genesisAlonzo: 3, genesisConway: 4, config: 6, topology: 7 })
-    await state.onComplete()
-    expect(prompt).toHaveBeenCalledTimes(1)
-    emitter.emit('confirm-spending-password-with-action', { action: 'create-node', password: 'secret', originalData: prompt.mock.lastCall![0].data })
-    emitter.emit('confirm-spending-password-with-action', { action: 'create-node', password: 'secret', originalData: prompt.mock.lastCall![0].data })
+    void state.onComplete()
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Create Relay Node')
+    expect(modalStore.summaryValue).toContain('0.0.0.0:3001')
+
+    const firstAttempt = modalStore.submitPassword('secret')
+    void modalStore.submitPassword('secret')
+    await firstAttempt
     await flushPromises()
     expect(socket).toHaveBeenCalledTimes(1)
     const first = socket.mock.calls[0][2]
     expect(first.spendingPassword).toBe('secret')
     expect(wrapper.emitted('hide-add-node-wizard')).toBeUndefined()
-    await state.onComplete()
-    emitter.emit('confirm-spending-password-with-action', { action: 'create-node', password: 'secret', originalData: prompt.mock.lastCall![0].data })
+
+    await modalStore.submitPassword('secret')
     await flushPromises()
     expect(socket.mock.calls[1][2].requestId).toBe(first.requestId)
-    emitter.off('show-spending-password-modal', prompt)
     wrapper.unmount()
   })
 
-  it('submits core creation without draft resume fields and closes wizard on success', async () => {
+  it('preserves staged private keys and sudoPassword across failed password attempts and wipes them on success', async () => {
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = true
     vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
     vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
-    const socket = vi.spyOn(store, 'socketRequest').mockImplementation(async (_dest, _type, payload) => ({
-      requestId: payload.requestId as string,
-      nodeId: 42,
-      message: 'Pool created!'
-    }))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
+    const socket = vi
+      .spyOn(store, 'socketRequest')
+      .mockRejectedValueOnce(new Error('Authorization required'))
+      .mockImplementationOnce(async (_dest, _type, payload) => ({
+        requestId: payload.requestId as string,
+        nodeId: 42,
+        message: 'Pool created!'
+      }))
+
     const wrapper = shallowMount(AddNodeWizard, { global: { stubs: ['font-awesome-icon'] } })
     const state = wrapper.vm as unknown as WizardState
+    state.fileContents.coldSKey = makeFakeFile('cold.skey', 'secret-cold-skey')
+    state.fileContents.coldVKey = makeFakeFile('cold.vkey', 'public-cold-vkey')
+    state.fileContents.coldCounter = makeFakeFile('cold.counter', 'cold-counter')
     Object.assign(state.formNode, {
       host: 1, name: 'pool', type: 'core', listen: '0.0.0.0', port: 3001, processorThreads: 2,
       genesisByron: 1, genesisShelley: 2, genesisAlonzo: 3, genesisConway: 4, config: 6, topology: 7,
+      generateColdKeys: false, generateVRFKeys: true, generateKESKeys: true,
+      sudoPassword: 'host-sudo-password',
       registrationFeesAccount: 1, ownerStakingAccount: 2, rewardsStakingAccount: 3,
       poolPledge: 0, poolCost: 340, poolMargin: 0.05,
       metadata: {
@@ -118,16 +159,32 @@ describe('node file selection', () => {
       }
     })
     await nextTick()
-    await state.onComplete()
-    expect(prompt).toHaveBeenCalledTimes(1)
-    emitter.emit('confirm-spending-password-with-action', { action: 'create-node', password: 'secret', originalData: prompt.mock.lastCall![0].data })
+    void state.onComplete()
     await flushPromises()
-    expect(socket).toHaveBeenCalledTimes(1)
-    const payload = socket.mock.calls[0][2]
+    expect(modalStore.isVisible).toBe(true)
+
+    // First attempt with wrong spending password fails, preserving sudoPassword and staged key files
+    const failed = await modalStore.submitPassword('wrong-spending-pass')
+    await flushPromises()
+    expect(failed).toBe(false)
+    expect(state.formNode.sudoPassword).toBe('host-sudo-password')
+    expect(state.fileContents.coldSKey).not.toBeNull()
+    expect(wrapper.emitted('hide-add-node-wizard')).toBeUndefined()
+
+    // Second attempt succeeds with intact coldSKey and sudoPassword, then wipes secrets and closes wizard
+    const succeeded = await modalStore.submitPassword('correct-spending-pass')
+    await flushPromises()
+    expect(succeeded).toBe(true)
+    expect(socket).toHaveBeenCalledTimes(2)
+    const payload = socket.mock.calls[1][2]
+    expect(payload.coldSKey).toBe('secret-cold-skey')
+    expect(payload.sudoPassword).toBe('host-sudo-password')
+    expect(payload.spendingPassword).toBe('correct-spending-pass')
     expect(payload).not.toHaveProperty('resumeNodeId')
     expect(payload).not.toHaveProperty('keyId')
+    expect(state.formNode.sudoPassword).toBeNull()
+    expect(state.fileContents.coldSKey).toBeNull()
     expect(wrapper.emitted('hide-add-node-wizard')).toHaveLength(1)
-    emitter.off('show-spending-password-modal', prompt)
     wrapper.unmount()
   })
 
@@ -245,11 +302,10 @@ describe('node file selection', () => {
 
   it('disables finish submission while offline and restores submission on reconnect without losing inputs', async () => {
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = true
     vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
     vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     const wrapper = shallowMount(AddNodeWizard, { global: { stubs: ['font-awesome-icon'] } })
     const state = wrapper.vm as unknown as WizardState
     Object.assign(state.formNode, {
@@ -273,16 +329,19 @@ describe('node file selection', () => {
     expect(stepWizard.props('finishDisabled')).toBe(true)
 
     await state.onComplete()
-    expect(prompt).not.toHaveBeenCalled()
+    expect(modalStore.isVisible).toBe(false)
     expect(state.formNode.name).toBe('relay')
 
     store.connected = true
     await nextTick()
     expect(stepWizard.props('finishDisabled')).toBe(false)
-    await state.onComplete()
-    expect(prompt).toHaveBeenCalledTimes(1)
+    const pendingConfirm = state.onComplete()
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.action).toBe('create-node')
+    modalStore.cancel()
+    await pendingConfirm
 
-    emitter.off('show-spending-password-modal', prompt)
     wrapper.unmount()
   })
 })

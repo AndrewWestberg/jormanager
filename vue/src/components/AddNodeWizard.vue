@@ -1193,7 +1193,7 @@ import {
 } from 'bootstrap-vue-next'
 import StepWizard, { type WizardStep } from '@/components/StepWizard.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useEventBus } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { isCustomTracingListen, syncTracingListenForHost } from '@/utils/tracing'
 import { matchingNetworkFiles } from '@/utils/nodeFiles'
 import { generateUUID } from '@/utils/filters'
@@ -1255,7 +1255,7 @@ const emit = defineEmits<{
 
 const store = useJorManagerStore()
 const { connected, hostSelectOptions, nodes } = storeToRefs(store)
-const emitter = useEventBus()
+const modalStore = useSpendingPasswordModalStore()
 
 const fileContents = ref<Record<string, File | null>>({})
 const itnPrivateFileInput = ref<HTMLInputElement | null>(null)
@@ -1522,6 +1522,35 @@ function validateStep1(): boolean {
 }
 
 function validateStep2(): boolean {
+  if (formNode.value.type === 'relay') return true
+
+  const missingGroups: string[] = []
+  if (
+    !formNode.value.generateColdKeys &&
+    (!fileContents.value.coldSKey || !fileContents.value.coldVKey || !fileContents.value.coldCounter)
+  ) {
+    missingGroups.push('Pool COLD keys (skey, vkey, counter)')
+  }
+  if (
+    !formNode.value.generateVRFKeys &&
+    (!fileContents.value.vrfSKey || !fileContents.value.vrfVKey)
+  ) {
+    missingGroups.push('Pool VRF keys (skey, vkey)')
+  }
+  if (
+    !formNode.value.generateKESKeys &&
+    (!fileContents.value.kesSKey || !fileContents.value.kesVKey)
+  ) {
+    missingGroups.push('Pool KES keys (skey, vkey)')
+  }
+
+  if (missingGroups.length > 0) {
+    store.toastError = {
+      title: 'Error',
+      message: `Upload all required key files or enable key generation (${missingGroups.join(', ')}).`
+    }
+    return false
+  }
   return true
 }
 
@@ -1559,65 +1588,124 @@ function handleCancel() {
   emit('hide-add-node-wizard')
 }
 
+function clearStagedNodeSecrets(action?: { request: CreateNodeRequest; sudo: string } | null) {
+  if (action) {
+    action.sudo = ''
+    for (const field of ['coldSKey', 'vrfSKey', 'kesSKey']) {
+      delete action.request[field]
+    }
+    const metadata = action.request.metadata as Metadata | undefined
+    if (metadata?.extended?.itn) {
+      metadata.extended.itn.privateKey = null
+    }
+  }
+  prepared = null
+  formNode.value.sudoPassword = null
+  for (const field of ['coldSKey', 'vrfSKey', 'kesSKey', 'itnPrivateKey']) {
+    fileContents.value[field] = null
+    if (privateFileInputs[field]) {
+      privateFileInputs[field].value = ''
+    }
+  }
+}
+
+function buildNodeActionLabel(): string {
+  switch (formNode.value.type) {
+    case 'relay': return 'Create Relay Node'
+    case 'pool': return 'Create Child Pool'
+    default: return 'Create Core Node'
+  }
+}
+
+function buildNodeSummary(): string {
+  if (formNode.value.type === 'relay') {
+    return `Endpoint ${formNode.value.listen}:${formNode.value.port} • ${formNode.value.processorThreads} threads`
+  }
+  const uploadedKeyCount = keyFileFields.filter(field => Boolean(fileContents.value[field])).length
+  const generatedGroups = [
+    formNode.value.generateColdKeys ? 'COLD' : null,
+    formNode.value.generateVRFKeys ? 'VRF' : null,
+    formNode.value.generateKESKeys ? 'KES' : null
+  ].filter(Boolean)
+  const keyDesc = generatedGroups.length === 3
+    ? 'Auto-generate COLD/VRF/KES keys'
+    : `${uploadedKeyCount} key file${uploadedKeyCount === 1 ? '' : 's'} staged${generatedGroups.length ? ` (+gen ${generatedGroups.join('/')})` : ''}`
+  const pledgeAda = formNode.value.poolPledge != null
+    ? `₳${(Number(formNode.value.poolPledge) / 1_000_000).toLocaleString()}`
+    : '₳0'
+  return `${keyDesc} • Pledge ${pledgeAda} • ${formNode.value.relays.length} relay${formNode.value.relays.length === 1 ? '' : 's'}`
+}
+
+async function authorizeNodeCreation(password: string) {
+  if (creationBusy.value || !prepared) {
+    throw new Error('Node creation request is not ready.')
+  }
+  const action = prepared
+  if (!store.connected || action.signature !== currentSignature.value) {
+    creationError.value = 'The connection or setup changed; submit the form again.'
+    throw new Error(creationError.value)
+  }
+  if (
+    !validateStep1() ||
+    (formNode.value.type !== 'relay' && (!validateStep2() || !validateStep3() || !validateStep4() || !validateStep5()))
+  ) {
+    throw new Error(store.toastError?.message || 'Complete all required node fields before submitting.')
+  }
+  creationBusy.value = true
+  creationError.value = ''
+  try {
+    const result = await store.socketRequest<{ requestId: string; nodeId: number; message: string }>(
+      '/jormanager/createnode',
+      'createnode',
+      { ...action.request, spendingPassword: password, sudoPassword: action.sudo }
+    )
+    if (result.requestId !== action.request.requestId) {
+      throw new Error('Creation response does not match the request')
+    }
+    clearStagedNodeSecrets(action)
+    emit('hide-add-node-wizard')
+  } catch (error) {
+    creationError.value = error instanceof Error ? error.message : String(error)
+    throw error
+  } finally {
+    creationBusy.value = false
+  }
+}
+
 async function onComplete() {
   if (creationBusy.value || !store.connected || !validateStep1()) return
-  if (formNode.value.type !== 'relay' && (!validateStep3() || !validateStep4() || !validateStep5())) return
+  if (
+    formNode.value.type !== 'relay' &&
+    (!validateStep2() || !validateStep3() || !validateStep4() || !validateStep5())
+  ) return
   creationBusy.value = true
   creationError.value = ''
   const signature = currentSignature.value
+  let readyToPrompt = false
   try {
     const request = await buildCreateRequest()
     if (signature !== currentSignature.value || !store.connected) return
     requestSignature = intentSignature.value
     request.requestId = requestId
     prepared = { request, signature, sudo: formNode.value.sudoPassword || '' }
-    emitter.emit('show-spending-password-modal', { action: 'create-node' })
+    readyToPrompt = true
   } catch (error) {
     creationError.value = error instanceof Error ? error.message : String(error)
   } finally {
     creationBusy.value = false
   }
-}
-
-async function onSpendingPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  if (data.action !== 'create-node' || creationBusy.value || !prepared) return
-  const action = prepared
-  prepared = null
-  if (!store.connected || action.signature !== currentSignature.value) {
-    creationError.value = 'The connection or setup changed; submit the form again.'
-    return
-  }
-  if (!validateStep1() || (formNode.value.type !== 'relay' && (!validateStep3() || !validateStep4() || !validateStep5()))) return
-  creationBusy.value = true
-  creationError.value = ''
-  try {
-    const pending = store.socketRequest<{ requestId: string; nodeId: number; message: string }>(
-      '/jormanager/createnode', 'createnode',
-      { ...action.request, spendingPassword: data.password, sudoPassword: action.sudo }
-    )
-    action.sudo = ''
-    for (const field of ['coldSKey', 'vrfSKey', 'kesSKey']) delete action.request[field]
-    const metadata = action.request.metadata as Metadata | undefined
-    if (metadata?.extended?.itn) metadata.extended.itn.privateKey = null
-    formNode.value.sudoPassword = null
-    for (const field of ['coldSKey', 'vrfSKey', 'kesSKey', 'itnPrivateKey']) {
-      fileContents.value[field] = null
-      if (privateFileInputs[field]) privateFileInputs[field].value = ''
-    }
-    const result = await pending
-    if (result.requestId !== action.request.requestId) throw new Error('Creation response does not match the request')
-    emit('hide-add-node-wizard')
-  } catch (error) {
-    creationError.value = error instanceof Error ? error.message : String(error)
-  } finally {
-    creationBusy.value = false
-  }
-}
-
-function passwordHidden(data: { action: string }) {
-  if (data.action !== 'create-node') return
-  prepared = null
-  formNode.value.sudoPassword = null
+  if (!readyToPrompt) return
+  const hostLabel = selectedHost.value?.hostname || 'selected host'
+  await modalStore.requestConfirmation({
+    action: 'create-node',
+    actionLabel: buildNodeActionLabel(),
+    targetLabel: `${formNode.value.name} (${hostLabel})`,
+    summaryLabel: formNode.value.type === 'relay' ? 'Configuration' : 'Keys & Pool',
+    summaryValue: buildNodeSummary(),
+    summaryTone: 'emerald',
+    preserveNote: 'Your staged keys and sudo credentials remain intact.',
+    onAuthorize: authorizeNodeCreation
+  })
 }
 
 onMounted(() => {
@@ -1647,17 +1735,12 @@ onMounted(() => {
       formNode.value.poolMargin = parent.poolMargin || 0.03
     }
   }
-
-  emitter.on('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
-  emitter.on('spending-password-modal-hidden', passwordHidden)
 })
 
 onUnmounted(() => {
-  prepared = null
-  formNode.value.sudoPassword = null
+  modalStore.cancelIfAction('create-node')
+  clearStagedNodeSecrets(prepared)
   fileContents.value = {}
-  emitter.off('spending-password-modal-hidden', passwordHidden)
-  emitter.off('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
 })
 </script>
 
