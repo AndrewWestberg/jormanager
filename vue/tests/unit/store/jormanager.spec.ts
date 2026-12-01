@@ -466,6 +466,168 @@ describe('store/jormanager - getters', () => {
       expect(store.txsProcessedSeries[0]).not.toBe(previousTxSeriesEntry)
       expect(store.blockHeightSeries[0].data).toEqual([[1000, 10], [2000, 11]])
     })
+
+    it('appends null gaps for existing series on disconnect and updates epochStale', () => {
+      const store = useJorManagerStore()
+
+      store.saveNodeStats([
+        {
+          nodeName: 'alpha-core',
+          timestamp: 1000,
+          blockHeight: 100,
+          peers: 8,
+          incomingPeers: 4,
+          remainingKESPeriods: 20,
+          epoch: 490,
+          slotInEpoch: 500,
+          epochLength: 432000,
+          txsProcessed: 12,
+          color: '#06b6d4',
+          isDefault: true
+        }
+      ])
+      expect(store.epochStale).toBe(false)
+
+      store.saveNodeStats([
+        {
+          nodeName: 'alpha-core',
+          timestamp: 2000,
+          blockHeight: null,
+          peers: null,
+          incomingPeers: null,
+          remainingKESPeriods: null,
+          epoch: null,
+          slotInEpoch: null,
+          epochLength: 432000,
+          txsProcessed: null,
+          color: '#06b6d4',
+          isDefault: true
+        }
+      ])
+
+      expect(store.epochStale).toBe(true)
+      expect(store.blockHeightSeries[0].data).toEqual([[1000, 100], [2000, null]])
+      expect(store.peersSeries[0].data).toEqual([[1000, 8], [2000, null]])
+      expect(store.incomingPeersSeries[0].data).toEqual([[1000, 4], [2000, null]])
+      expect(store.txsProcessedSeries[0].data).toEqual([[1000, 12], [2000, null]])
+    })
+
+    it('retains zero-period KES for core nodes, skips relay KES, and aligns sorted KES categories', () => {
+      const store = useJorManagerStore()
+      store.nodes = [
+        { id: 1, name: 'alpha-core', type: 'core', color: '#06b6d4' },
+        { id: 2, name: 'beta-core', type: 'core', color: '#a855f7' },
+        { id: 3, name: 'gamma-relay', type: 'relay', color: '#10b981' }
+      ]
+
+      store.saveNodeStats([
+        {
+          nodeName: 'beta-core',
+          timestamp: 1000,
+          blockHeight: 100,
+          peers: 8,
+          incomingPeers: 5,
+          remainingKESPeriods: 62,
+          epoch: 490,
+          slotInEpoch: 500,
+          epochLength: 432000,
+          txsProcessed: 10,
+          color: '#a855f7',
+          isDefault: false
+        },
+        {
+          nodeName: 'gamma-relay',
+          timestamp: 1000,
+          blockHeight: 100,
+          peers: 4,
+          incomingPeers: 2,
+          remainingKESPeriods: null,
+          epoch: 490,
+          slotInEpoch: 500,
+          epochLength: 432000,
+          txsProcessed: 0,
+          color: '#10b981',
+          isDefault: false
+        },
+        {
+          nodeName: 'alpha-core',
+          timestamp: 1000,
+          blockHeight: 100,
+          peers: 6,
+          incomingPeers: 3,
+          remainingKESPeriods: 0,
+          epoch: 490,
+          slotInEpoch: 500,
+          epochLength: 432000,
+          txsProcessed: 0,
+          color: '#06b6d4',
+          isDefault: true
+        }
+      ])
+
+      expect(store.remainingKESSeriesCategories).toEqual(['alpha-core', 'beta-core'])
+      expect(store.remainingKESSeriesCategoryLabels).toEqual(['alpha-core (0d)', 'beta-core (93d)'])
+      expect(store.remainingKESSeries[0].data).toEqual([0, 5])
+      expect(store.remainingKESSeries[1].data).toEqual([0, 15])
+      expect(store.remainingKESSeries[2].data).toEqual([0, 73])
+      expect(store.txsProcessedSeries.map(s => s.name)).toEqual(['alpha-core', 'beta-core', 'gamma-relay'])
+      expect(store.nodeColorMap).toEqual({
+        'alpha-core': '#06b6d4',
+        'beta-core': '#a855f7',
+        'gamma-relay': '#10b981'
+      })
+    })
+
+    it('clears kesPendingRestart only when live remainingKESPeriods aligns with kesExpireTimeSec', () => {
+      const store = useJorManagerStore()
+      const nowSec = 1700000000
+      store.nodes = [
+        {
+          id: 2,
+          name: 'beta-core',
+          type: 'core',
+          color: '#a855f7',
+          kesExpireTimeSec: nowSec + 62 * 129600,
+          kesPendingRestart: true
+        }
+      ]
+
+      store.saveNodeStats([
+        {
+          nodeName: 'beta-core',
+          timestamp: nowSec * 1000,
+          blockHeight: 100,
+          peers: 8,
+          incomingPeers: 5,
+          remainingKESPeriods: 2,
+          epoch: 490,
+          slotInEpoch: 500,
+          epochLength: 432000,
+          txsProcessed: 10,
+          color: '#a855f7',
+          isDefault: true
+        }
+      ])
+      expect(store.nodes[0].kesPendingRestart).toBe(true)
+
+      store.saveNodeStats([
+        {
+          nodeName: 'beta-core',
+          timestamp: (nowSec + 10) * 1000,
+          blockHeight: 101,
+          peers: 8,
+          incomingPeers: 5,
+          remainingKESPeriods: 62,
+          epoch: 490,
+          slotInEpoch: 510,
+          epochLength: 432000,
+          txsProcessed: 11,
+          color: '#a855f7',
+          isDefault: true
+        }
+      ])
+      expect(store.nodes[0].kesPendingRestart).toBe(false)
+    })
   })
 
   describe('wallet fee planner metadata', () => {

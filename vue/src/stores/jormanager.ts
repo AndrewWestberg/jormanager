@@ -148,6 +148,8 @@ interface JorManagerState {
 
   // Chart data
   nodeColors: string[]
+  nodeColorMap: Record<string, string>
+  nodeRemainingKESPeriods: Record<string, number>
   peersSeries: SeriesDataPoint[]
   blockHeightSeries: SeriesDataPoint[]
   incomingPeersSeries: SeriesDataPoint[]
@@ -160,6 +162,8 @@ interface JorManagerState {
   epoch: number
   slot: number
   epochLength: number
+  epochStale: boolean
+  epochNodeName: string | null
 
   // Editor state
   editorMetadata: unknown
@@ -217,6 +221,8 @@ export const useJorManagerStore = defineStore('jormanager', {
 
     // Chart data
     nodeColors: [],
+    nodeColorMap: {},
+    nodeRemainingKESPeriods: {},
     peersSeries: [],
     blockHeightSeries: [],
     incomingPeersSeries: [],
@@ -233,6 +239,8 @@ export const useJorManagerStore = defineStore('jormanager', {
     epoch: 0,
     slot: 0,
     epochLength: 432000,
+    epochStale: false,
+    epochNodeName: null,
 
     // Editor state
     editorMetadata: null
@@ -335,7 +343,7 @@ export const useJorManagerStore = defineStore('jormanager', {
     displayNodes: (state): DisplayNode[] => {
       return state.nodes.map((node) => {
         const host = state.hosts.find((h) => node.hostId === h.id)
-        return {
+        const displayNode: DisplayNode = {
           id: node.id,
           color: node.color,
           name: node.name,
@@ -345,6 +353,10 @@ export const useJorManagerStore = defineStore('jormanager', {
           isDefault: node.isDefault,
           kesExpireTimeSec: node.kesExpireTimeSec
         }
+        if (node.kesPendingRestart !== undefined) {
+          displayNode.kesPendingRestart = node.kesPendingRestart
+        }
+        return displayNode
       })
     }
   },
@@ -620,6 +632,16 @@ export const useJorManagerStore = defineStore('jormanager', {
               }
             }
             this.nodes = nextNodes
+            const nextColorMap = { ...this.nodeColorMap }
+            for (const node of nextNodes) {
+              if (node.name && node.color) {
+                nextColorMap[node.name] = node.color
+              }
+            }
+            this.nodeColorMap = nextColorMap
+            if (this.blockHeightSeries.length > 0) {
+              this.nodeColors = this.blockHeightSeries.map((s, idx) => nextColorMap[s.name] || this.nodeColors[idx] || '')
+            }
             this.nodeIndexStatus = {}
             this.nodeIndexRequests = {}
           }
@@ -809,57 +831,73 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     saveNodeStats(nodeStatEvents: NodeStatEvent[]) {
+      const appendSeriesSample = (
+        seriesList: SeriesDataPoint[],
+        nodeName: string,
+        timestamp: number,
+        value: number | null
+      ): SeriesDataPoint[] => {
+        const index = seriesList.findIndex((s) => s.name === nodeName)
+        if (index > -1) {
+          const point: [number, number | null] = [timestamp, value]
+          const nextData: [number, number | null][] = [...seriesList[index].data, point].slice(-60)
+          const updated = [...seriesList]
+          updated[index] = {
+            ...updated[index],
+            data: nextData
+          }
+          return updated
+        }
+        if (value != null) {
+          return sortByKey(
+            [
+              ...seriesList,
+              {
+                name: nodeName,
+                data: [[timestamp, value] as [number, number | null]]
+              }
+            ],
+            'name'
+          )
+        }
+        return seriesList
+      }
+
       for (const nodeStats of nodeStatEvents) {
         const isDefaultNode = nodeStats.isDefault === true || nodeStats.default === true
-        const shouldUseForEpoch = isDefaultNode || this.epoch === 0
+        const matchedNode = this.nodes.find((node) => node.name === nodeStats.nodeName)
+        const isRelayNode = matchedNode?.type === 'relay'
+
+        if (nodeStats.nodeName && nodeStats.color) {
+          this.nodeColorMap = {
+            ...this.nodeColorMap,
+            [nodeStats.nodeName]: nodeStats.color
+          }
+        }
 
         // Block height series
-        if (nodeStats.blockHeight != null) {
-          const index = this.blockHeightSeries.findIndex((s) => s.name === nodeStats.nodeName)
-          if (index > -1) {
-            const nextData = [...this.blockHeightSeries[index].data, [nodeStats.timestamp, nodeStats.blockHeight] as [number, number]].slice(-60)
-            this.blockHeightSeries[index] = {
-              ...this.blockHeightSeries[index],
-              data: nextData
-            }
-            this.nodeColors[index] = nodeStats.color
-            this.blockHeightSeries = [...this.blockHeightSeries]
-            this.nodeColors = [...this.nodeColors]
-          } else {
-            const heightData: SeriesDataPoint = {
-              name: nodeStats.nodeName,
-              data: [[nodeStats.timestamp, nodeStats.blockHeight]]
-            }
-            this.blockHeightSeries.push(heightData)
-            this.blockHeightSeries = sortByKey(this.blockHeightSeries, 'name')
-            const newIndex = this.blockHeightSeries.findIndex(s => s.name === nodeStats.nodeName)
-            this.nodeColors[newIndex] = nodeStats.color
-            this.nodeColors = [...this.nodeColors]
-          }
+        const nextBlockHeightSeries = appendSeriesSample(
+          this.blockHeightSeries,
+          nodeStats.nodeName,
+          nodeStats.timestamp,
+          nodeStats.blockHeight
+        )
+        if (nextBlockHeightSeries !== this.blockHeightSeries) {
+          this.blockHeightSeries = nextBlockHeightSeries
+          this.nodeColors = this.blockHeightSeries.map(s => this.nodeColorMap[s.name] || nodeStats.color)
         }
 
         // Peers series
-        if (nodeStats.peers != null) {
-          const index1 = this.peersSeries.findIndex((s) => s.name === nodeStats.nodeName)
-          if (index1 > -1) {
-            const nextData = [...this.peersSeries[index1].data, [nodeStats.timestamp, nodeStats.peers] as [number, number]].slice(-60)
-            this.peersSeries[index1] = {
-              ...this.peersSeries[index1],
-              data: nextData
-            }
-            this.peersSeries = [...this.peersSeries]
-          } else {
-            this.peersSeries.push({
-              name: nodeStats.nodeName,
-              data: [[nodeStats.timestamp, nodeStats.peers]]
-            })
-            this.peersSeries = sortByKey(this.peersSeries, 'name')
-          }
-        }
+        this.peersSeries = appendSeriesSample(
+          this.peersSeries,
+          nodeStats.nodeName,
+          nodeStats.timestamp,
+          nodeStats.peers
+        )
 
         // KES remaining
-        const daysRemaining = nodeStats.remainingKESPeriods != null ? nodeStats.remainingKESPeriods * 1.5 : 0
-        if (daysRemaining > 0) {
+        if (!isRelayNode && nodeStats.remainingKESPeriods != null && nodeStats.remainingKESPeriods >= 0) {
+          const daysRemaining = nodeStats.remainingKESPeriods * 1.5
           let low = 0, ok = 0, good = 0
           if (daysRemaining <= 5) {
             low = daysRemaining
@@ -872,70 +910,116 @@ export const useJorManagerStore = defineStore('jormanager', {
             good = daysRemaining - ok - low
           }
 
+          this.nodeRemainingKESPeriods = {
+            ...this.nodeRemainingKESPeriods,
+            [nodeStats.nodeName]: nodeStats.remainingKESPeriods
+          }
+
+          const label = `${nodeStats.nodeName} (${daysRemaining}d)`
           let index2 = this.remainingKESSeriesCategories.indexOf(nodeStats.nodeName)
           if (index2 < 0) {
-            this.remainingKESSeriesCategories.push(nodeStats.nodeName)
-            this.remainingKESSeriesCategories.sort()
-            this.remainingKESSeriesCategoryLabels.push(`${nodeStats.nodeName} (${daysRemaining}d)`)
-            this.remainingKESSeriesCategoryLabels.sort()
-            index2 = this.remainingKESSeriesCategories.indexOf(nodeStats.nodeName)
+            const nextCategories = [...this.remainingKESSeriesCategories, nodeStats.nodeName].sort()
+            index2 = nextCategories.indexOf(nodeStats.nodeName)
+            const nextLabels = [...this.remainingKESSeriesCategoryLabels]
+            nextLabels.splice(index2, 0, label)
+            const nextLow = [...this.remainingKESSeries[0].data]
+            const nextOk = [...this.remainingKESSeries[1].data]
+            const nextGood = [...this.remainingKESSeries[2].data]
+            nextLow.splice(index2, 0, low)
+            nextOk.splice(index2, 0, ok)
+            nextGood.splice(index2, 0, good)
+            this.remainingKESSeriesCategories = nextCategories
+            this.remainingKESSeriesCategoryLabels = nextLabels
+            this.remainingKESSeries = [
+              { ...this.remainingKESSeries[0], data: nextLow },
+              { ...this.remainingKESSeries[1], data: nextOk },
+              { ...this.remainingKESSeries[2], data: nextGood }
+            ]
+          } else {
+            const nextLabels = [...this.remainingKESSeriesCategoryLabels]
+            nextLabels[index2] = label
+            const nextLow = [...this.remainingKESSeries[0].data]
+            const nextOk = [...this.remainingKESSeries[1].data]
+            const nextGood = [...this.remainingKESSeries[2].data]
+            nextLow[index2] = low
+            nextOk[index2] = ok
+            nextGood[index2] = good
+            this.remainingKESSeriesCategoryLabels = nextLabels
+            this.remainingKESSeries = [
+              { ...this.remainingKESSeries[0], data: nextLow },
+              { ...this.remainingKESSeries[1], data: nextOk },
+              { ...this.remainingKESSeries[2], data: nextGood }
+            ]
           }
-          this.remainingKESSeriesCategoryLabels[index2] = `${nodeStats.nodeName} (${daysRemaining}d)`
-          this.remainingKESSeries[0].data[index2] = low
-          this.remainingKESSeries[1].data[index2] = ok
-          this.remainingKESSeries[2].data[index2] = good
+
+          if (matchedNode) {
+            const childPools = this.nodes.filter(n => !n.isDeleted && n.parentId === matchedNode.id)
+            const hasPending = matchedNode.kesPendingRestart === true || childPools.some(p => p.kesPendingRestart === true)
+            if (hasPending) {
+              const expiries = [matchedNode, ...childPools]
+                .map(n => n.kesExpireTimeSec)
+                .filter((v): v is number => typeof v === 'number' && v > 0)
+              if (expiries.length > 0) {
+                const effectiveExpireSec = Math.min(...expiries)
+                const nowSec = nodeStats.timestamp / 1000
+                const expectedPeriods = Math.max(0, effectiveExpireSec - nowSec) / 129600
+                if (expectedPeriods - nodeStats.remainingKESPeriods <= 1.5) {
+                  const clearedIds = new Set<number>([matchedNode.id, ...childPools.map(p => p.id)])
+                  this.nodes = this.nodes.map(n =>
+                    clearedIds.has(n.id) && n.kesPendingRestart ? { ...n, kesPendingRestart: false } : n
+                  )
+                }
+              }
+            }
+          }
         }
 
         // Epoch/slot tracking
-        if (shouldUseForEpoch && nodeStats.epoch != null && nodeStats.epoch !== this.epoch) {
-          this.epoch = nodeStats.epoch
-          this.slot = 0
-        }
-        if (shouldUseForEpoch && nodeStats.slotInEpoch != null && nodeStats.slotInEpoch !== this.slot) {
-          this.slot = nodeStats.slotInEpoch
-        }
-        if (shouldUseForEpoch && nodeStats.epochLength !== this.epochLength) {
-          this.epochLength = nodeStats.epochLength
+        const shouldUseForEpoch =
+          isDefaultNode ||
+          this.epoch === 0 ||
+          (this.epochNodeName === nodeStats.nodeName && !this.nodes.some(n => !n.isDeleted && n.isDefault))
+        if (shouldUseForEpoch) {
+          if (nodeStats.epoch != null || nodeStats.slotInEpoch != null) {
+            this.epochNodeName = nodeStats.nodeName
+            this.epochStale = false
+            if (nodeStats.epoch != null && nodeStats.epoch !== this.epoch) {
+              this.epoch = nodeStats.epoch
+              this.slot = 0
+            }
+            if (nodeStats.slotInEpoch != null && nodeStats.slotInEpoch !== this.slot) {
+              this.slot = nodeStats.slotInEpoch
+            }
+            if (nodeStats.epochLength !== this.epochLength) {
+              this.epochLength = nodeStats.epochLength
+            }
+          } else if (this.epoch > 0) {
+            this.epochStale = true
+          }
         }
 
         // Incoming peers series
-        if (nodeStats.incomingPeers != null) {
-          const index3 = this.incomingPeersSeries.findIndex((s) => s.name === nodeStats.nodeName)
-          if (index3 > -1) {
-            const nextData = [...this.incomingPeersSeries[index3].data, [nodeStats.timestamp, nodeStats.incomingPeers] as [number, number]].slice(-60)
-            this.incomingPeersSeries[index3] = {
-              ...this.incomingPeersSeries[index3],
-              data: nextData
-            }
-            this.incomingPeersSeries = [...this.incomingPeersSeries]
-          } else {
-            this.incomingPeersSeries.push({
-              name: nodeStats.nodeName,
-              data: [[nodeStats.timestamp, nodeStats.incomingPeers]]
-            })
-            this.incomingPeersSeries = sortByKey(this.incomingPeersSeries, 'name')
-          }
-        }
+        this.incomingPeersSeries = appendSeriesSample(
+          this.incomingPeersSeries,
+          nodeStats.nodeName,
+          nodeStats.timestamp,
+          nodeStats.incomingPeers
+        )
 
         // Txs processed series
-        const index4 = this.txsProcessedSeries.findIndex((s) => s.name === nodeStats.nodeName)
-        if (index4 > -1) {
-          if (nodeStats.txsProcessed != null && nodeStats.txsProcessed > 0) {
-            const nextData = [...this.txsProcessedSeries[index4].data, [nodeStats.timestamp, nodeStats.txsProcessed] as [number, number]].slice(-60)
-            this.txsProcessedSeries[index4] = {
-              ...this.txsProcessedSeries[index4],
-              data: nextData
-            }
-            this.txsProcessedSeries = [...this.txsProcessedSeries]
-          }
-        } else {
-          if (nodeStats.txsProcessed != null && nodeStats.txsProcessed > 0) {
-            this.txsProcessedSeries.push({
-              name: nodeStats.nodeName,
-              data: [[nodeStats.timestamp, nodeStats.txsProcessed]]
-            })
-            this.txsProcessedSeries = sortByKey(this.txsProcessedSeries, 'name')
-          }
+        const normalizedTxs =
+          nodeStats.txsProcessed != null && nodeStats.txsProcessed >= 0
+            ? nodeStats.txsProcessed
+            : nodeStats.txsProcessed == null
+              ? null
+              : undefined
+        if (normalizedTxs !== undefined) {
+          this.txsProcessedSeries = appendSeriesSample(
+            this.txsProcessedSeries,
+            nodeStats.nodeName,
+            nodeStats.timestamp,
+            normalizedTxs
+          )
         }
       }
     },

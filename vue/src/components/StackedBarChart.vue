@@ -4,7 +4,15 @@
       <h2 class="jm-chart-title">
         {{ title }}
       </h2>
-      <span class="jm-pill jm-pill-slate jm-mono">93d KES Window</span>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span
+          v-if="expiredCategoryIndices.size > 0"
+          class="jm-pill jm-pill-rose jm-mono"
+        >
+          {{ expiredCategoryIndices.size }} Expired
+        </span>
+        <span class="jm-pill jm-pill-slate jm-mono">93d KES Window</span>
+      </div>
     </div>
     <div class="jm-chart-body">
       <apexchart
@@ -12,7 +20,7 @@
         type="bar"
         height="260"
         :options="chartOptions"
-        :series="series"
+        :series="displaySeries"
       />
       <div
         v-else
@@ -46,6 +54,32 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   min: undefined
+})
+
+const EXPIRED_BAR_STUB = 1.5
+
+const expiredCategoryIndices = computed(() => {
+  const indices = new Set<number>()
+  for (let i = 0; i < props.categories.length; i++) {
+    const total = props.series.reduce((sum, s) => sum + (s.data[i] ?? 0), 0)
+    if (total <= 0) {
+      indices.add(i)
+    }
+  }
+  return indices
+})
+
+const displaySeries = computed<KESSeries[]>(() => {
+  if (expiredCategoryIndices.value.size === 0) return props.series
+  return props.series.map((s, seriesIdx) => ({
+    ...s,
+    data: props.categories.map((_, catIdx) => {
+      if (expiredCategoryIndices.value.has(catIdx)) {
+        return seriesIdx === 0 ? EXPIRED_BAR_STUB : 0
+      }
+      return s.data[catIdx] ?? 0
+    })
+  }))
 })
 
 const chartOptions = computed(() => ({
@@ -116,7 +150,15 @@ const chartOptions = computed(() => ({
     enabled: true,
     theme: 'dark',
     y: {
-      formatter: (val: number) => `${val.toFixed(1)} days`
+      formatter: (val: number, opts?: { dataPointIndex?: number; seriesIndex?: number }) => {
+        if (opts?.dataPointIndex !== undefined && expiredCategoryIndices.value.has(opts.dataPointIndex)) {
+          return opts.seriesIndex === undefined || opts.seriesIndex === 0 ? 'Expired (0.0 days)' : '0.0 days'
+        }
+        if (opts === undefined && val <= 0) {
+          return 'Expired (0.0 days)'
+        }
+        return `${val.toFixed(1)} days`
+      }
     }
   },
   dataLabels: {

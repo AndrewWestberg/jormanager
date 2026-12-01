@@ -5,7 +5,6 @@ import com.squareup.moshi.Moshi
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
-import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.NodeStats
 import com.swiftmako.jormanager.moshi.adapters.PoolLedgerJsonAdapter
@@ -14,9 +13,11 @@ import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.ChainRepository
+import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.tracing.TracingDashboardSignalService
 import java.io.IOException
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -62,6 +63,8 @@ class NodeMonitor
         private val sampleIntervalMillis: Long = SAMPLE_INTERVAL_MS,
         private val publishDelayMillis: Long = PUBLISH_DELAY_MS,
         private val rawSnapshotMaxAge: Duration = Duration.ofSeconds(15),
+        @param:Qualifier("kesPendingRestartNodeIds") private val kesPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        private val relayRepository: RelayRepository? = null,
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("NodeMonitor") }
@@ -197,6 +200,9 @@ class NodeMonitor
 
         private suspend fun refreshNode(node: Node) {
             val nodeId = node.id ?: return
+            if (node.kesPendingRestart) {
+                kesPendingRestartNodeIds.add(nodeId)
+            }
 
             mutex.withLock {
                 val existingJob = monitorJobMap[nodeId]
@@ -223,11 +229,19 @@ class NodeMonitor
             if (!shouldMonitorNode(node)) {
                 return
             }
+            if (node.kesPendingRestart) {
+                kesPendingRestartNodeIds.add(nodeId)
+            }
 
             log.info("Start NodeMonitor for: ${node.name}")
 
-            val epochLength =
-                resolveEpochLength(node.genesisShelleyFileId)
+            val genesisShelley = resolveGenesisShelley(node.genesisShelleyFileId)
+            val epochLength = genesisShelley?.epochLength ?: DEFAULT_EPOCH_LENGTH
+            val kesPeriodSeconds =
+                genesisShelley
+                    ?.let { it.slotLength * it.slotsPerKESPeriod }
+                    ?.takeIf { it > 0L }
+                    ?: DEFAULT_KES_PERIOD_SECONDS
 
             while (true) {
                 val waitMillis = nextAlignedDelay(sampleIntervalMillis)
@@ -239,7 +253,7 @@ class NodeMonitor
                         log.warn("Node deleted. Stop Monitoring...")
                         return
                     }
-                    val nodeStats = loadNodeStats(node, now, epochLength)
+                    val nodeStats = loadNodeStats(node, now, epochLength, kesPeriodSeconds)
                     eventsChannel.send(nodeStats)
                     if (node.isDefault && nodeStats.blockHeight != null) {
                         latestNodeStats.set(nodeStats)
@@ -260,6 +274,7 @@ class NodeMonitor
             node: Node,
             timestamp: Long,
             epochLength: Long,
+            kesPeriodSeconds: Long = DEFAULT_KES_PERIOD_SECONDS,
         ): NodeStats {
             if (hostRepository.findByIdOrNull(node.hostId) == null || node.tracingPort == null) {
                 if (com.swiftmako.jormanager.tracing
@@ -277,13 +292,20 @@ class NodeMonitor
                 log.info("Tracing debug: loadNodeStats node=${node.name} metrics=$metrics epochLength=$epochLength")
             }
             return if (metrics != null && metrics.blockHeight > 0L) {
-                metrics.toNodeStats(
-                    timestamp = timestamp,
-                    nodeName = node.name,
-                    color = node.color,
-                    isDefault = node.isDefault,
-                    epochLength = epochLength,
-                )
+                val stats =
+                    metrics.toNodeStats(
+                        timestamp = timestamp,
+                        nodeName = node.name,
+                        color = node.color,
+                        isDefault = node.isDefault,
+                        epochLength = epochLength,
+                    )
+                if (node.type == "relay") {
+                    stats.copy(remainingKESPeriods = null)
+                } else {
+                    clearPendingKesRestartIfAligned(node, stats.remainingKESPeriods, timestamp, kesPeriodSeconds)
+                    stats
+                }
             } else {
                 if (com.swiftmako.jormanager.tracing
                         .isTracingDebugEnabled()
@@ -294,6 +316,64 @@ class NodeMonitor
             }
         }
 
+        private fun clearPendingKesRestartIfAligned(
+            node: Node,
+            liveRemainingPeriods: Int?,
+            timestampMillis: Long,
+            kesPeriodSeconds: Long,
+        ) {
+            val nodeId = node.id ?: return
+            if (liveRemainingPeriods == null || kesPeriodSeconds <= 0L || kesPendingRestartNodeIds.isEmpty()) {
+                return
+            }
+
+            val allActiveNodes = nodeRepository.findAll().filter { !it.isDeleted }
+            val activeChildren = allActiveNodes.filter { it.parentId == nodeId }
+            val candidateIds =
+                buildSet {
+                    add(nodeId)
+                    activeChildren.mapNotNullTo(this) { it.id }
+                }
+            if (candidateIds.none { it in kesPendingRestartNodeIds }) {
+                return
+            }
+
+            val positiveExpiries =
+                buildList {
+                    if (node.kesExpireTimeSec > 0L) add(node.kesExpireTimeSec)
+                    activeChildren.forEach { child ->
+                        if (child.kesExpireTimeSec > 0L) add(child.kesExpireTimeSec)
+                    }
+                }
+            if (positiveExpiries.isEmpty()) {
+                return
+            }
+
+            val effectiveExpireTimeSec = positiveExpiries.min()
+            val nowSec = timestampMillis / 1000L
+            val expectedPeriods =
+                (effectiveExpireTimeSec - nowSec).coerceAtLeast(0L).toDouble() / kesPeriodSeconds.toDouble()
+            if (expectedPeriods - liveRemainingPeriods.toDouble() <= KES_ALIGNMENT_TOLERANCE_PERIODS) {
+                val removedAny = candidateIds.count { kesPendingRestartNodeIds.remove(it) } > 0
+                if (removedAny) {
+                    val relaysByNodeId = relayRepository?.findAll()?.groupBy { it.nodeId }.orEmpty()
+                    val updatedNodes =
+                        allActiveNodes
+                            .sortedBy { it.name }
+                            .map { activeNode ->
+                                activeNode.copy(
+                                    relays = activeNode.id?.let { relaysByNodeId[it] }.orEmpty(),
+                                    kesPendingRestart = activeNode.id != null && activeNode.id in kesPendingRestartNodeIds,
+                                )
+                            }
+                    webSocketTemplate.convertAndSend(
+                        "/topic/messages",
+                        SocketResponse.Success(type = "nodes", data = updatedNodes),
+                    )
+                }
+            }
+        }
+
         private fun loadNodeStateMetrics(
             node: Node,
             epochLength: Long,
@@ -301,13 +381,10 @@ class NodeMonitor
             tracingDashboardSignalService.loadSignals(nodeId, epochLength, rawSnapshotMaxAge)?.nodeStateMetrics
         }
 
-        private fun resolveEpochLength(genesisShelleyFileId: Long): Long =
+        private fun resolveGenesisShelley(genesisShelleyFileId: Long): GenesisShelley? =
             fileRepository
                 .findByIdOrNull(genesisShelleyFileId)
-                ?.toEpochLength()
-                ?: DEFAULT_EPOCH_LENGTH
-
-        private fun File.toEpochLength(): Long = shelleyGenesisAdapter.fromJson(content)?.epochLength ?: DEFAULT_EPOCH_LENGTH
+                ?.let { shelleyGenesisAdapter.fromJson(it.content) }
 
         private fun nullNodeStats(
             node: Node,
@@ -367,6 +444,8 @@ class NodeMonitor
 
         companion object {
             private const val DEFAULT_EPOCH_LENGTH = 432000L
+            private const val DEFAULT_KES_PERIOD_SECONDS = 129600L
+            private const val KES_ALIGNMENT_TOLERANCE_PERIODS = 1.5
             private const val STARTUP_DELAY_MS = 5000L
             private const val SAMPLE_INTERVAL_MS = 5000L
             private const val PUBLISH_DELAY_MS = 3000L
