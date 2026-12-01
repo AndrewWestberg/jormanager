@@ -20,17 +20,17 @@ Use a small, subsystem-local control loop with typed commands and a read-only `S
 
 The [connection loop](../../src/main/kotlin/com/swiftmako/jormanager/tracing/TracingConnectionManager.kt#L181) runs a connection, clears current capture on termination, delays five seconds, and retries while the target is still managed and shutdown is false. `shouldKeepRunning` compares target values, not a distinct attempt identity. Final cleanup also clears capture and closes the runner. `stopAndWait` removes ownership, shuts down runners, joins jobs, and cancels children.
 
-The [transport runner](../../src/main/kotlin/com/swiftmako/jormanager/tracing/TraceForwardConnectionRunner.kt#L64) owns socket/mux/protocol collectors and selector cleanup. It only exposes `runConnection` and `close`; the manager currently does not receive a precise “handshake complete” event. Therefore a future `Connected` phase must either add a real transport-ready callback or be called `Running`, not inferred from job creation.
+The [transport runner](../../src/main/kotlin/com/swiftmako/jormanager/tracing/TraceForwardConnectionRunner.kt#L64) owns socket/mux/protocol collectors and selector cleanup, exposing reactive `Flow` / callback delivery to `TracingConnectionManager`.
 
 [TracingRawCaptureService](../../src/main/kotlin/com/swiftmako/jormanager/tracing/TracingRawCaptureService.kt#L54) indexes current snapshots by node ID. Its callback does not carry a connection attempt identity. This creates a replacement-ordering question: old callbacks/finalizers and a new worker can address the same node. That is a source-level concurrency risk to design and test, not a reproduced defect in this documentation task.
 
 ### Other family members
 
 - [NodeMonitor](../../src/main/kotlin/com/swiftmako/jormanager/monitors/NodeMonitor.kt#L77) uses a job map and shutdown flag. [`refreshNode`](../../src/main/kotlin/com/swiftmako/jormanager/monitors/NodeMonitor.kt#L221) cancels/replaces sampling jobs. Sampling re-reads the node and emits null-valued stats on observation failure rather than claiming the node stopped. Its root job is cancelled on callback-based stop, unlike tracing's reusable root; direct `stop()` is empty.
-- [ChainMonitor](../../src/main/kotlin/com/swiftmako/jormanager/monitors/ChainMonitor.kt#L54) creates a fresh root on start. Every ten seconds it chooses one nondeleted, nondraft node per network, preferring a default, and reconciles observer jobs. It joins removed observers before replacement. Its observer loop creates a new durable generation, opens a connection, and retries after ten seconds. Durable authority belongs to [chain synchronization](chain-synchronization.md), not this connection lifecycle.
+- [ChainMonitor](../../src/main/kotlin/com/swiftmako/jormanager/monitors/ChainMonitor.kt#L54) creates a fresh root on start. Every ten seconds it chooses one nondeleted node per network, preferring a default, and reconciles observer jobs. It joins removed observers before replacement. Its observer loop creates a new durable generation, opens a connection, and retries after ten seconds. Durable authority belongs to [chain synchronization](chain-synchronization.md), not this connection lifecycle.
 - [PooltoolMonitor](../../src/main/kotlin/com/swiftmako/jormanager/monitors/PooltoolMonitor.kt#L105) owns per-node jobs but a class-level `mux`. Local reconnect and remote SSH-forwarding retry are separate nested loops; `retry` and nullable acquired resources encode their phases. A future owner must keep each worker's mux, SSH loan, and forwarding socket in that worker's scope.
 
-Eligibility is not currently identical: NodeMonitor and PooltoolMonitor return early for drafts, ChainMonitor filters them during selection, and tracing's `resolveTarget` checks deletion/type/port/network/host without an explicit draft check. Do not silently claim one shared eligibility policy already exists. Agree the desired draft behavior and cover it before consolidating rules.
+*(Note: `is_draft` node filtering was removed in migration 049 along with draft nodes.)*
 
 ## Proposed lifecycle boundaries
 

@@ -173,4 +173,28 @@ describe('AddEditHostModal.vue host detail fingerprint display & resolution', ()
     expect(modalWarning.text()).toContain(mismatchedHost.sshFingerprint!)
     expect(modalWarning.text()).toContain(mismatchedHost.sshMismatchFingerprint!)
   })
+
+  it('edits the clicked row item rather than raw unsorted index when hosts are sorted', async () => {
+    // Store order: zebra (index 0), alpha (index 1). Table sorts ascending by hostname so alpha renders first!
+    const zebraHost: Host = { ...pinnedHost, id: 10, hostname: 'zebra.stakepool.io' }
+    const alphaHost: Host = { ...pinnedHost, id: 20, hostname: 'alpha.stakepool.io' }
+    const { wrapper } = mountHostsView([zebraHost, alphaHost])
+
+    const emitted: Host[] = []
+    const onEdit = (h: unknown) => emitted.push(h as Host)
+    emitter.on('edit-host', onEdit)
+    try {
+      const rows = wrapper.findAll('tbody tr')
+      const alphaRow = rows.find(r => r.text().includes('alpha.stakepool.io'))
+      expect(alphaRow).toBeDefined()
+      const alphaButton = alphaRow!.find('button[aria-label="View or Edit this Host"]')
+      expect(alphaButton.exists()).toBe(true)
+      await alphaButton.trigger('click')
+      expect(emitted).toHaveLength(1)
+      expect(emitted[0].id).toBe(20)
+      expect(emitted[0].hostname).toBe('alpha.stakepool.io')
+    } finally {
+      emitter.off('edit-host', onEdit)
+    }
+  })
 })

@@ -330,14 +330,15 @@ class AuthorizedOperationMigrationTest {
                         CREATE TABLE files (id bigint PRIMARY KEY, name text NOT NULL, content text NOT NULL);
                         CREATE TABLE wallet (
                             id bigint PRIMARY KEY,
-                            payment_vkey_id bigint,
-                            payment_skey_id bigint,
-                            staking_vkey_id bigint,
-                            staking_skey_id bigint
+                            payment_vkey bigint,
+                            payment_skey bigint,
+                            staking_vkey bigint,
+                            staking_skey bigint
                         );
                         CREATE TABLE nodes (
                             id bigint PRIMARY KEY,
                             name text NOT NULL,
+                            pool_id text,
                             is_draft boolean NOT NULL DEFAULT false,
                             parent_id bigint REFERENCES nodes(id),
                             genesis_byron_file_id bigint,
@@ -351,20 +352,18 @@ class AuthorizedOperationMigrationTest {
                             core_skey_id bigint,
                             core_vkey_id bigint,
                             core_counter_id bigint,
-                            core_opcert_id bigint,
+                            opcert_id bigint,
                             vrf_skey_id bigint,
                             vrf_vkey_id bigint,
                             kes_skey_id bigint,
                             kes_vkey_id bigint,
-                            itn_prv_id bigint,
-                            itn_pub_id bigint
+                            itn_private_key_id bigint,
+                            itn_public_key_id bigint
                         );
                         CREATE TABLE leios_voting_keys (
                             id bigint PRIMARY KEY,
                             pool_id text NOT NULL,
-                            signing_key_file_id bigint NOT NULL REFERENCES files(id),
-                            public_key_file_id bigint NOT NULL REFERENCES files(id),
-                            proof_of_possession_file_id bigint NOT NULL REFERENCES files(id)
+                            signing_file_id bigint REFERENCES files(id)
                         );
                         CREATE TABLE key_installations (
                             id bigint PRIMARY KEY,
@@ -378,7 +377,9 @@ class AuthorizedOperationMigrationTest {
                         );
                         CREATE TABLE pool_key_observations (
                             id bigint PRIMARY KEY,
-                            pool_id text NOT NULL
+                            pool_id text NOT NULL,
+                            current_key_id bigint REFERENCES leios_voting_keys(id),
+                            future_key_id bigint REFERENCES leios_voting_keys(id)
                         );
                         CREATE TABLE relays (id bigint PRIMARY KEY, node_id bigint NOT NULL REFERENCES nodes(id));
                         CREATE TABLE topology_entries (id bigint PRIMARY KEY, node_id bigint NOT NULL REFERENCES nodes(id));
@@ -393,26 +394,22 @@ class AuthorizedOperationMigrationTest {
                             (4, 'wallet.skey', '{}'),
                             (5, 'active-cold.skey', '{}'),
                             (6, 'active-bls.skey', '{}'),
-                            (7, 'active-bls.vkey', '{}'),
-                            (8, 'active-bls.pop', '{}'),
                             (9, 'draft-cold.skey', '{}'),
-                            (10, 'draft-bls.skey', '{}'),
-                            (11, 'draft-bls.vkey', '{}'),
-                            (12, 'draft-bls.pop', '{}');
+                            (10, 'draft-bls.skey', '{}');
 
                         INSERT INTO wallet VALUES (1, NULL, 4, NULL, NULL);
-                        INSERT INTO nodes (id, name, is_draft, parent_id, genesis_byron_file_id, genesis_shelley_file_id, core_skey_id)
+                        INSERT INTO nodes (id, name, pool_id, is_draft, parent_id, genesis_byron_file_id, genesis_shelley_file_id, core_skey_id)
                         VALUES
-                            (1, 'active-core', false, NULL, 1, 2, 5),
-                            (2, 'draft-core', true, NULL, 1, 2, 9),
-                            (3, 'orphaned-child', false, 2, 1, 2, NULL);
+                            (1, 'active-core', 'pool-active', false, NULL, 1, 2, 5),
+                            (2, 'draft-core', 'pool-draft', true, NULL, 1, 2, 9),
+                            (3, 'orphaned-child', NULL, false, 2, 1, 2, NULL);
 
                         INSERT INTO leios_voting_keys VALUES
-                            (10, 'pool-active', 6, 7, 8),
-                            (20, 'pool-draft', 10, 11, 12);
+                            (10, 'pool-active', 6),
+                            (20, 'pool-draft', 10);
                         INSERT INTO key_installations VALUES (1, 10, 1), (2, 20, 2);
                         INSERT INTO leios_install_previews VALUES ('prev-active', 10, 1), ('prev-draft', 20, 2);
-                        INSERT INTO pool_key_observations VALUES (1, 'pool-active'), (2, 'pool-draft');
+                        INSERT INTO pool_key_observations VALUES (1, 'pool-active', 10, NULL), (2, 'pool-draft', 20, NULL);
                         INSERT INTO relays VALUES (1, 1), (2, 2);
                         INSERT INTO topology_entries VALUES (1, 1), (2, 2);
                         INSERT INTO pool_draft_config VALUES (2, '{}');
@@ -459,7 +456,7 @@ class AuthorizedOperationMigrationTest {
                     assertEquals("pool-active", value("SELECT string_agg(pool_id, ',' ORDER BY id) FROM pool_key_observations"))
                     assertEquals("1", value("SELECT string_agg(id::text, ',' ORDER BY id) FROM relays"))
                     assertEquals("1", value("SELECT string_agg(id::text, ',' ORDER BY id) FROM topology_entries"))
-                    assertEquals("1,2,3,4,5,6,7,8", value("SELECT string_agg(id::text, ',' ORDER BY id) FROM files"))
+                    assertEquals("1,2,3,4,5,6", value("SELECT string_agg(id::text, ',' ORDER BY id) FROM files"))
                 }
             }
         } finally {

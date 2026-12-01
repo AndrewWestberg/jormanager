@@ -51,7 +51,7 @@ type LeiosStatusValue = {
 function staleLeios(value: LeiosStatusValue): LeiosStatusValue {
   return {
     ...value,
-    era: null,
+    era: value.era ?? null,
     readState: {
       ...value.readState,
       status: 'stale',
@@ -505,16 +505,24 @@ export const useJorManagerStore = defineStore('jormanager', {
           break
         }
         case 'version':
-          this.setAppVersion(message.data as AppVersionData)
+          if (message.data) {
+            this.setAppVersion(message.data as AppVersionData)
+          }
           break
         case 'blocks':
-          this.setBlocks(message.data as Block[])
+          if (Array.isArray(message.data)) {
+            this.setBlocks(message.data as Block[])
+          }
           break
         case 'block':
-          this.addBlock(message.data as Block)
+          if (message.data) {
+            this.addBlock(message.data as Block)
+          }
           break
         case 'hosts':
-          this.hosts = message.data as Host[]
+          if (Array.isArray(message.data)) {
+            this.hosts = message.data as Host[]
+          }
           break
         case 'host_key_mismatch': {
           const alert = message.data as HostKeyMismatchAlert | undefined
@@ -549,11 +557,8 @@ export const useJorManagerStore = defineStore('jormanager', {
               }
             }
             this.nodes = nextNodes
-            // An ID can retain its identity while its host or configuration changes.
-            // Discard every old association until this exact list has been resolved.
             this.nodeIndexStatus = {}
             this.nodeIndexRequests = {}
-            this.nodes.forEach(node => this.requestNodeIndexStatus(node.id))
           }
           break
         case 'node_chainstatus': {
@@ -581,7 +586,9 @@ export const useJorManagerStore = defineStore('jormanager', {
           }
           break
         case 'file_options':
-          this.files = message.data as FileOption[]
+          if (Array.isArray(message.data)) {
+            this.files = message.data as FileOption[]
+          }
           break
         case 'leios_status': {
           const data = message.data as LeiosStatusValue | undefined
@@ -602,7 +609,9 @@ export const useJorManagerStore = defineStore('jormanager', {
           break
         }
         case 'nodestats':
-          this.saveNodeStats(message.data as NodeStatEvent[])
+          if (Array.isArray(message.data)) {
+            this.saveNodeStats(message.data as NodeStatEvent[])
+          }
           break
         case 'wallet': {
           if (!Array.isArray(message.data)) {

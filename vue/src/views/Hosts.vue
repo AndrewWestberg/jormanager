@@ -295,7 +295,7 @@
               type="button"
               class="jm-icon-btn amber"
               aria-label="View or Edit this Host"
-              @click="editHostClick(data.index)"
+              @click="editHostClick(data.item)"
             >
               <font-awesome-icon
                 :icon="['fas', 'edit']"
@@ -402,8 +402,8 @@ function addHostClick() {
   emitter.emit('add-host')
 }
 
-function editHostClick(index: number) {
-  emitter.emit('edit-host', hosts.value[index])
+function editHostClick(host: Host) {
+  emitter.emit('edit-host', host)
 }
 
 function promptResetFingerprint(host: Host) {

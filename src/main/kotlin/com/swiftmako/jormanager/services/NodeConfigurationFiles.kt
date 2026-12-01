@@ -129,11 +129,23 @@ class NodeConfigurationFiles(
         if (needsPeers) {
             require(peerReference.isString && peerReference.asString().isNotBlank()) { "Invalid peer snapshot reference" }
             val peers = trees.getValue("peer-snapshot.json")
-            val peerMagic = peers.path("NetworkMagic")
-            require(
-                peerMagic.isIntegralNumber && peerMagic.canConvertToLong() && peerMagic.asLong() == magic.asLong() &&
-                    peers.path("Point").isObject && peers.path("bigLedgerPools").isArray
-            ) { "Peer snapshot does not match the selected network" }
+            val validPools = peers.path("bigLedgerPools").isArray
+            val isValidV23 =
+                peers.has("NetworkMagic") &&
+                    peers.path("NetworkMagic").let { peerMagic ->
+                        peerMagic.isIntegralNumber && peerMagic.canConvertToLong() && peerMagic.asLong() == magic.asLong()
+                    } &&
+                    peers.path("Point").isObject &&
+                    validPools
+            val isValidV2 =
+                !peers.has("NetworkMagic") &&
+                    validPools &&
+                    (
+                        peers.path("version").let { it.isIntegralNumber && it.canConvertToLong() && it.asLong() in 1L..2L } ||
+                            peers.path("slotNo").let { it.isIntegralNumber && it.canConvertToLong() && it.asLong() >= 0L } ||
+                            peers.path("slot").let { it.isIntegralNumber && it.canConvertToLong() && it.asLong() >= 0L }
+                    )
+            require(isValidV23 || isValidV2) { "Peer snapshot does not match the selected network" }
         }
         if (config.hasNonNull("CheckpointsFile")) {
             require(config.path("CheckpointsFile").isString && assets.containsKey("checkpoints.json")) { "Referenced checkpoints file is required" }

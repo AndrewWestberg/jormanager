@@ -1,6 +1,6 @@
 # Pool deployment: reviewed host mutation
 
-**Status: proposed design, not implemented or approved.**
+**Status: historical design note — draft deployment was removed in migration 049.** Current pool creation is all-or-nothing in [`PoolCreationController`](../../src/main/kotlin/com/swiftmako/jormanager/controllers/PoolCreationController.kt) and [`PoolDeploymentService`](../../src/main/kotlin/com/swiftmako/jormanager/services/PoolDeploymentService.kt): there is no `is_draft` flag, `pool_draft_config`, `pool_deployment_previews`, or resume-setup workflow; host mutations roll back automatically if deployment or persistence fails.
 
 ## Recommendation
 

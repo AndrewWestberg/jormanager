@@ -504,6 +504,96 @@ class NodeControllerTest {
     }
 
     @Test
+    fun publishPoolMetadataOnStandaloneCoreFallsBackToDefaultRelayWhenCoreHasNoCurrentEvidence() {
+        val observerHost =
+            Host(
+                id = 2L,
+                type = "local",
+                cardanoCliPath = "/opt/observer/cardano-cli",
+                cardanoNodePath = "/opt/observer/cardano-node",
+                hostname = "observer-host",
+                sshUser = "operator",
+                nodeHomePath = "/srv/observer",
+                jcliPath = null,
+            )
+        val coreNode =
+            Node(
+                id = 10L,
+                hostId = 1L,
+                color = "#000000",
+                type = NodeController.NODE_TYPE_CORE,
+                processorThreads = 2,
+                name = "standalone-core",
+                listen = "127.0.0.1",
+                port = 3001,
+                promPort = 12798,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 5L,
+                poolId = "pool1standalone",
+                isDefault = false,
+            )
+        val defaultRelay = coreNode.copy(id = 1L, hostId = 2L, name = "default-relay", type = NodeController.NODE_TYPE_RELAY, poolId = null, isDefault = true)
+        val nodes = mockk<NodeRepository> {
+            every { findDefault() } returns defaultRelay
+        }
+        val hosts = mockk<HostRepository> {
+            every { findById(2L) } returns Optional.of(observerHost)
+        }
+        val eras = mockk<CardanoRepository> {
+            every { networkKey(any()) } returns "mainnet"
+            every { evidence(coreNode) } returns CardanoRepository.EraEvidence("mainnet", null, "unavailable", null)
+            every { evidence(defaultRelay) } returns
+                CardanoRepository.EraEvidence("mainnet", "conway", "current", "host:2/node:1", generation = 1)
+        }
+        val wallet = mockk<WalletUtils> {
+            every { isValidSpendingPassword("password") } returns true
+        }
+        val metadata = com.swiftmako.jormanager.model
+            .Metadata("POOL", "Pool", "Description", "https://example.org", null)
+
+        mockkConstructor(HostConnection::class)
+        try {
+            val cliInvocations = mutableListOf<List<String>>()
+            val fixture = RationaleHttpFixture(key = "pool.json")
+            every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } returns ""
+            every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
+                val args = firstArg<List<String>>()
+                if ("metadata-hash" in args) {
+                    cliInvocations += args
+                    com.swiftmako.jormanager.utils.Blake2b
+                        .hash256(checkNotNull(fixture.uploadedBytes))
+                        .joinToString("") { "%02x".format(it) }
+                } else {
+                    ""
+                }
+            }
+
+            val target =
+                createTarget(
+                    fixture.client(),
+                    nodeRepository = nodes,
+                    hostRepository = hosts,
+                    walletUtils = wallet,
+                    cardanoRepository = eras,
+                )
+
+            val result = target.publishPoolMetadata(coreNode, metadata, "password")
+            assertThat(result.url).isEqualTo("https://cardanostakehouse.com/pool.json")
+            assertThat(cliInvocations).hasSize(1)
+            assertThat(cliInvocations.single().take(4))
+                .containsExactly("/opt/observer/cardano-cli", "conway", "stake-pool", "metadata-hash")
+                .inOrder()
+            verify(exactly = 1) { eras.evidence(coreNode) }
+            verify(exactly = 1) { eras.evidence(defaultRelay) }
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
     fun blankGovernanceRationalesDoNotUseHosting() {
         val fixture = RationaleHttpFixture()
         val target = createTarget(fixture.client())

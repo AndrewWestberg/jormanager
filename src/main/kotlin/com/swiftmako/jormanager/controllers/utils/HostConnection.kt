@@ -419,7 +419,10 @@ class HostConnection(
         fileName: String,
         content: String
     ) {
-        require(Regex("/tmp/[A-Za-z0-9._-]+").matches(fileName)) { "Unsafe secret file path" }
+        require(
+            Regex("/tmp/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?").matches(fileName) &&
+                !fileName.split('/').contains("..")
+        ) { "Unsafe secret file path" }
         if (!host.isRemote) {
             val path = java.nio.file.Path
                 .of(fileName)

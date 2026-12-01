@@ -8,7 +8,6 @@ import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.ktx.hexToByteArray
-import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -17,7 +16,6 @@ import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
-import com.swiftmako.jormanager.utils.Bech32
 import com.swiftmako.jormanager.utils.CborSpans
 import java.math.BigInteger
 import java.util.UUID
@@ -138,19 +136,11 @@ class PoolRetirementController(
                 .reader()
                 .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                 .readTree(query(t, "pool-state", "--stake-pool-id", requireNotNull(t.pool.poolId)))
-            require(poolState.isObject && poolState.size() == 1) { "Registered pool state unavailable" }
-            val expectedPool = requireNotNull(t.pool.poolId)
-            val poolHash = if (expectedPool.startsWith("pool1")) {
-                Bech32.decode(expectedPool).let {
-                    require(it.prefix == "pool" && it.bytes.size == 28)
-                    it.bytes.toHexString()
-                }
-            } else {
-                expectedPool.lowercase().also { require(it.matches(Regex("[0-9a-f]{56}"))) }
-            }
-            val entry = poolState.properties().first()
-            require(entry.key.equals(poolHash, true) || entry.key.equals(expectedPool, true)) { "Pool query returned a different target" }
-            require(entry.value.isObject && entry.value.path("deposit").isIntegralNumber) { "Pool registration or deposit unavailable" }
+            com.swiftmako.jormanager.services.PoolStateParser.parseRegistered(
+                poolState = poolState,
+                expectedPoolId = requireNotNull(t.pool.poolId),
+                missingDepositMessage = "Pool registration or deposit unavailable",
+            )
             val utxos = walletUtils.getUtxos(t.host, t.connection, t.magic, t.socket, t.era, payer.paymentAddr)
             require(utxos.isNotEmpty()) { "Available fee payer inputs unavailable" }
             val prefix = "/tmp/jormanager-pool-${UUID.randomUUID()}"

@@ -165,4 +165,47 @@ describe('direct key actions', () => {
     expect(wrapper.text()).not.toContain('Review key installation')
     emitter.off('show-spending-password-modal', prompt)
   })
+
+  it('shows calm Conway inactive state, hides key management and rotate option, and formats structured objects cleanly', async () => {
+    const { store, wrapper } = mounted()
+    store.leiosStatus = {
+      target: { nodeId: 1, hostId: 2, networkKey: 'mainnet' },
+      era: 'conway',
+      readState: {
+        status: 'unavailable',
+        asOf: '2026-11-20T00:00:00Z',
+        observedPoint: { slot: '123456', hash: 'abcdef0123456789abcdef0123456789' },
+        lastCompletePoint: { slot: '123455', hash: '11223344556677889900aabbccddeeff' },
+        reasonCode: 'LEIOS_UNAVAILABLE',
+        affectedData: ['leios_keys', 'pool_observations']
+      },
+      keys: [
+        {
+          keyId: 9,
+          publicKeyHex: 'aabb',
+          proofValidated: true,
+          registration: { current: true, effectiveEpoch: '510' },
+          eligibility: { eligible: true, markEpoch: '511' },
+          installation: { state: 'installed', stale: false, installedFingerprint: 'fp1234567890abcdef' }
+        }
+      ]
+    }
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('Leios voting keys require the Dijkstra era')
+    expect(text).toContain('inactive (conway)')
+    expect(text).toContain('LEIOS_INACTIVE_IN_ERA')
+    expect(text).toContain('slot 123456 (abcdef012345…)')
+    expect(text).toContain('leios_keys, pool_observations')
+    expect(text).toContain('current')
+    expect(text).toContain('eligible: yes, mark: 511')
+    expect(text).toContain('installed • installed: fp1234567890…')
+    expect(text).not.toContain('[object Object]')
+    expect(wrapper.findAll('button').find(b => b.text() === 'Prepare key')).toBeUndefined()
+    expect(wrapper.findAll('button').find(b => b.text() === 'Import key')).toBeUndefined()
+    expect(wrapper.findAll('button').find(b => b.text() === 'Install key')).toBeUndefined()
+    const actionValues = wrapper.findAll('select option').map(o => (o.element as HTMLOptionElement).value)
+    expect(actionValues).not.toContain('rotate')
+    expect(actionValues).toContain('cancel')
+  })
 })

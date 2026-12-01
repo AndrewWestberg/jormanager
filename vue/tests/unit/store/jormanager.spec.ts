@@ -599,3 +599,60 @@ describe('SSH host key fingerprint TOFU & mismatch store actions', () => {
     expect(store.toastSuccess?.title).toBe('SSH Host Key Updated')
   })
 })
+
+describe('Conway compatibility & defensive websocket handling', () => {
+  it('preserves era when marking leiosStatus stale on network invalidation', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.leiosStatus = {
+      requestId: 'req-1',
+      target: { nodeId: 1, hostId: 2, networkKey: 'mainnet' },
+      era: 'conway',
+      readState: { status: 'complete', reasonCode: '', affectedData: [] },
+      keys: []
+    }
+    store.invalidateNetworkObservations('mainnet')
+    const status = store.leiosStatus as { era?: string | null; readState?: { status?: string } } | null
+    expect(status?.era).toBe('conway')
+    expect(status?.readState?.status).toBe('stale')
+  })
+
+  it('ignores malformed or error frames without corrupting existing store collections', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.appVersion = '11.4.0'
+    store.hosts = [makeHost({ id: 1, hostname: 'keep-me' })]
+    store.blocks = [{ epoch: 500, slot: 1 }]
+    store.files = [{ value: 1, text: 'genesis.json' }]
+
+    store.handleMessage({ type: 'version', exception: { message: 'err' } })
+    store.handleMessage({ type: 'hosts', exception: { message: 'err' } })
+    store.handleMessage({ type: 'blocks', exception: { message: 'err' } })
+    store.handleMessage({ type: 'file_options', exception: { message: 'err' } })
+    store.handleMessage({ type: 'nodestats', exception: { message: 'err' } })
+
+    expect(store.appVersion).toBe('11.4.0')
+    expect(store.hosts).toHaveLength(1)
+    expect(store.blocks).toHaveLength(1)
+    expect(store.files).toHaveLength(1)
+  })
+
+  it('does not fan out /jormanager/node/chainstatus requests when nodes list arrives', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    store.stompClient = { connected: true } as typeof store.stompClient
+    const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    store.handleMessage({
+      type: 'nodes',
+      data: [
+        { id: 1, name: 'relay1', type: 'relay', color: '#000' },
+        { id: 2, name: 'core1', type: 'core', color: '#111' }
+      ]
+    })
+
+    expect(store.nodes).toHaveLength(2)
+    expect(send).not.toHaveBeenCalledWith('/jormanager/node/chainstatus', expect.anything())
+  })
+})

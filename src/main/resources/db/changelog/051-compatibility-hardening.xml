@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="051-compatibility-hardening" author="jormanager">
+        <sql><![CDATA[
+ALTER TABLE nodes ALTER COLUMN genesis_dijkstra_file_id TYPE bigint;
+CREATE INDEX IF NOT EXISTS ix_ledger_utxos_prune_spent
+    ON ledger_utxos(network_key, slot_spent)
+    WHERE spending_inclusion_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_ledger_utxos_spending_inclusion
+    ON ledger_utxos(spending_inclusion_id)
+    WHERE spending_inclusion_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_input_occurrences_resolved_output
+    ON input_occurrences(resolved_output_id)
+    WHERE resolved_output_id IS NOT NULL;
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

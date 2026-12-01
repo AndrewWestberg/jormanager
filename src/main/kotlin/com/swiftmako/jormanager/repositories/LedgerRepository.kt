@@ -20,6 +20,7 @@ import java.sql.Connection
 /** Maintained projections only. The coordinator owns every adoption/rollback transaction. */
 object LedgerRepository {
     const val DEFAULT_PRUNE_BATCH_SIZE = 1_000
+    const val DEFAULT_MIN_RETAINED_INCLUSIONS = 64
 
     data class PruningStats(
         val spentUtxosDeleted: Long,
@@ -407,6 +408,307 @@ object LedgerRepository {
                 onBatchCompleted()
             }
             if (windowCount < batchSize) {
+                break
+            }
+        }
+        return totalDeleted
+    }
+
+    /**
+     * Prunes heavy archival block/transaction/member payload history older than [beforeSlot]
+     * while preserving at least [minRetainedInclusions] most recent adopted+complete inclusions,
+     * `sync_states.complete_inclusion_id`, and any inclusions still referenced by unpruned spent UTxOs.
+     */
+    fun pruneArchivalHistory(
+        network: String,
+        beforeSlot: BigDecimal,
+        minRetainedInclusions: Int = DEFAULT_MIN_RETAINED_INCLUSIONS,
+        batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+        onBatchCompleted: () -> Unit = {},
+    ): Long {
+        require(network.isNotBlank()) { "network must not be blank" }
+        require(minRetainedInclusions >= 1) { "minRetainedInclusions ($minRetainedInclusions) must be at least 1" }
+        require(batchSize > 0) { "batchSize ($batchSize) must be positive" }
+        if (beforeSlot <= BigDecimal.ZERO) return 0L
+
+        var totalPruned = 0L
+        while (true) {
+            val (candidateCount, prunedCount) = transaction {
+                val connection = TransactionManager.current().connection.connection as Connection
+                val candidateIds = ArrayList<Long>(batchSize)
+                connection
+                    .prepareStatement(
+                        """
+                        WITH protected AS (
+                            SELECT id
+                            FROM chain_inclusions
+                            WHERE network_key = ? AND adopted = true AND complete = true
+                            ORDER BY slot DESC, id DESC
+                            LIMIT ?
+                        )
+                        SELECT c.id
+                        FROM chain_inclusions c
+                        WHERE c.network_key = ?
+                          AND c.slot < ?
+                          AND c.id NOT IN (SELECT id FROM protected)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM sync_states s WHERE s.complete_inclusion_id = c.id
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM ledger_utxos u WHERE u.spending_inclusion_id = c.id
+                          )
+                          AND (
+                              octet_length(c.raw_body) > 0
+                              OR octet_length(c.raw_header) > 0
+                              OR EXISTS (SELECT 1 FROM transaction_batches b WHERE b.inclusion_id = c.id)
+                              OR EXISTS (SELECT 1 FROM reversible_changes r WHERE r.inclusion_id = c.id OR r.prior_inclusion_id = c.id)
+                              OR EXISTS (SELECT 1 FROM leios_announcements a WHERE a.inclusion_id = c.id)
+                              OR EXISTS (SELECT 1 FROM leios_certifications lc WHERE lc.inclusion_id = c.id)
+                              OR NOT EXISTS (SELECT 1 FROM derived_account_governance_states d WHERE d.inclusion_id = c.id)
+                          )
+                        ORDER BY c.slot ASC, c.id ASC
+                        LIMIT ?
+                        FOR UPDATE OF c SKIP LOCKED
+                        """.trimIndent(),
+                    ).use { statement ->
+                        statement.setString(1, network)
+                        statement.setInt(2, minRetainedInclusions)
+                        statement.setString(3, network)
+                        statement.setBigDecimal(4, beforeSlot)
+                        statement.setInt(5, batchSize)
+                        statement.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                candidateIds.add(rs.getLong(1))
+                            }
+                        }
+                    }
+                if (candidateIds.isEmpty()) {
+                    0 to 0
+                } else {
+                    val inclusionArray = connection.createArrayOf("bigint", candidateIds.toTypedArray())
+                    try {
+                        val batchIds = ArrayList<Long>()
+                        connection
+                            .prepareStatement("SELECT id FROM transaction_batches WHERE inclusion_id = ANY(?)")
+                            .use { stmt ->
+                                stmt.setArray(1, inclusionArray)
+                                stmt.executeQuery().use { rs ->
+                                    while (rs.next()) batchIds.add(rs.getLong(1))
+                                }
+                            }
+                        if (batchIds.isNotEmpty()) {
+                            val batchArray = connection.createArrayOf("bigint", batchIds.toTypedArray())
+                            try {
+                                val memberIds = ArrayList<Long>()
+                                connection
+                                    .prepareStatement("SELECT id FROM transaction_members WHERE batch_id = ANY(?)")
+                                    .use { stmt ->
+                                        stmt.setArray(1, batchArray)
+                                        stmt.executeQuery().use { rs ->
+                                            while (rs.next()) memberIds.add(rs.getLong(1))
+                                        }
+                                    }
+                                if (memberIds.isNotEmpty()) {
+                                    val memberArray = connection.createArrayOf("bigint", memberIds.toTypedArray())
+                                    try {
+                                        val outputIds = ArrayList<Long>()
+                                        connection
+                                            .prepareStatement("SELECT id FROM output_occurrences WHERE member_id = ANY(?)")
+                                            .use { stmt ->
+                                                stmt.setArray(1, memberArray)
+                                                stmt.executeQuery().use { rs ->
+                                                    while (rs.next()) outputIds.add(rs.getLong(1))
+                                                }
+                                            }
+                                        if (outputIds.isNotEmpty()) {
+                                            val outputArray = connection.createArrayOf("bigint", outputIds.toTypedArray())
+                                            try {
+                                                connection
+                                                    .prepareStatement("UPDATE ledger_utxos SET output_occurrence_id = NULL WHERE output_occurrence_id = ANY(?)")
+                                                    .use { stmt ->
+                                                        stmt.setArray(1, outputArray)
+                                                        stmt.executeUpdate()
+                                                    }
+                                                connection
+                                                    .prepareStatement("UPDATE input_occurrences SET resolved_output_id = NULL WHERE resolved_output_id = ANY(?)")
+                                                    .use { stmt ->
+                                                        stmt.setArray(1, outputArray)
+                                                        stmt.executeUpdate()
+                                                    }
+                                                connection
+                                                    .prepareStatement("DELETE FROM output_assets WHERE output_id = ANY(?)")
+                                                    .use { stmt ->
+                                                        stmt.setArray(1, outputArray)
+                                                        stmt.executeUpdate()
+                                                    }
+                                            } finally {
+                                                outputArray.free()
+                                            }
+                                        }
+                                        connection
+                                            .prepareStatement("UPDATE derived_account_governance_states SET member_id = NULL WHERE member_id = ANY(?)")
+                                            .use { stmt ->
+                                                stmt.setArray(1, memberArray)
+                                                stmt.executeUpdate()
+                                            }
+                                        connection
+                                            .prepareStatement("UPDATE reversible_changes SET prior_member_id = NULL WHERE prior_member_id = ANY(?)")
+                                            .use { stmt ->
+                                                stmt.setArray(1, memberArray)
+                                                stmt.executeUpdate()
+                                            }
+                                        listOf(
+                                            "DELETE FROM member_data WHERE member_id = ANY(?)",
+                                            "DELETE FROM input_occurrences WHERE member_id = ANY(?)",
+                                            "DELETE FROM output_occurrences WHERE member_id = ANY(?)",
+                                            "DELETE FROM account_effects WHERE member_id = ANY(?)",
+                                            "DELETE FROM certificate_governance_effects WHERE member_id = ANY(?)",
+                                        ).forEach { sql ->
+                                            connection.prepareStatement(sql).use { stmt ->
+                                                stmt.setArray(1, memberArray)
+                                                stmt.executeUpdate()
+                                            }
+                                        }
+                                    } finally {
+                                        memberArray.free()
+                                    }
+                                }
+                                connection
+                                    .prepareStatement("UPDATE leios_content_references SET batch_id = NULL WHERE batch_id = ANY(?)")
+                                    .use { stmt ->
+                                        stmt.setArray(1, batchArray)
+                                        stmt.executeUpdate()
+                                    }
+                                connection
+                                    .prepareStatement("UPDATE transaction_members SET parent_id = NULL WHERE batch_id = ANY(?)")
+                                    .use { stmt ->
+                                        stmt.setArray(1, batchArray)
+                                        stmt.executeUpdate()
+                                    }
+                                connection
+                                    .prepareStatement("DELETE FROM transaction_members WHERE batch_id = ANY(?)")
+                                    .use { stmt ->
+                                        stmt.setArray(1, batchArray)
+                                        stmt.executeUpdate()
+                                    }
+                            } finally {
+                                batchArray.free()
+                            }
+                        }
+                        listOf(
+                            "DELETE FROM reversible_changes WHERE inclusion_id = ANY(?) OR prior_inclusion_id = ANY(?)",
+                        ).forEach { sql ->
+                            connection.prepareStatement(sql).use { stmt ->
+                                stmt.setArray(1, inclusionArray)
+                                stmt.setArray(2, inclusionArray)
+                                stmt.executeUpdate()
+                            }
+                        }
+                        listOf(
+                            "DELETE FROM leios_content_references WHERE certification_id IN (SELECT id FROM leios_certifications WHERE inclusion_id = ANY(?))",
+                            "DELETE FROM leios_certifications WHERE inclusion_id = ANY(?)",
+                            "DELETE FROM leios_announcements WHERE inclusion_id = ANY(?)",
+                            "DELETE FROM transaction_batches WHERE inclusion_id = ANY(?)",
+                        ).forEach { sql ->
+                            connection.prepareStatement(sql).use { stmt ->
+                                stmt.setArray(1, inclusionArray)
+                                stmt.executeUpdate()
+                            }
+                        }
+                        val deletedInclusions =
+                            connection
+                                .prepareStatement(
+                                    """
+                                    DELETE FROM chain_inclusions c
+                                    WHERE c.id = ANY(?)
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM derived_account_governance_states d WHERE d.inclusion_id = c.id
+                                      )
+                                    """.trimIndent(),
+                                ).use { stmt ->
+                                    stmt.setArray(1, inclusionArray)
+                                    stmt.executeUpdate()
+                                }
+                        val compactedInclusions =
+                            connection
+                                .prepareStatement(
+                                    """
+                                    UPDATE chain_inclusions
+                                    SET raw_header = ''::bytea, raw_body = ''::bytea
+                                    WHERE id = ANY(?)
+                                      AND (octet_length(raw_header) > 0 OR octet_length(raw_body) > 0)
+                                    """.trimIndent(),
+                                ).use { stmt ->
+                                    stmt.setArray(1, inclusionArray)
+                                    stmt.executeUpdate()
+                                }
+                        candidateIds.size to (deletedInclusions + compactedInclusions)
+                    } finally {
+                        inclusionArray.free()
+                    }
+                }
+            }
+            totalPruned += prunedCount
+            if (candidateCount > 0) {
+                onBatchCompleted()
+            }
+            if (candidateCount < batchSize) {
+                break
+            }
+        }
+        return totalPruned
+    }
+
+    /** Deletes legacy v11.4.0 unassigned `ledger_utxos` rows (`network_key IS NULL`) in bounded batches. */
+    fun pruneLegacyUnassignedUtxos(
+        batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+        onBatchCompleted: () -> Unit = {},
+    ): Long {
+        require(batchSize > 0) { "batchSize ($batchSize) must be positive" }
+        var totalDeleted = 0L
+        while (true) {
+            val (candidateCount, deletedCount) = transaction {
+                val connection = TransactionManager.current().connection.connection as Connection
+                val candidateIds = ArrayList<Long>(batchSize)
+                connection
+                    .prepareStatement(
+                        """
+                        SELECT u.id
+                        FROM ledger_utxos u
+                        WHERE u.network_key IS NULL
+                        ORDER BY u.id ASC
+                        LIMIT ?
+                        FOR UPDATE OF u SKIP LOCKED
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setInt(1, batchSize)
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) candidateIds.add(rs.getLong(1))
+                        }
+                    }
+                if (candidateIds.isEmpty()) {
+                    0 to 0
+                } else {
+                    val idArray = connection.createArrayOf("bigint", candidateIds.toTypedArray())
+                    val deleted =
+                        try {
+                            connection
+                                .prepareStatement("DELETE FROM ledger_utxos WHERE id = ANY(?) AND network_key IS NULL")
+                                .use { stmt ->
+                                    stmt.setArray(1, idArray)
+                                    stmt.executeUpdate()
+                                }
+                        } finally {
+                            idArray.free()
+                        }
+                    candidateIds.size to deleted
+                }
+            }
+            totalDeleted += deletedCount
+            if (candidateCount > 0) {
+                onBatchCompleted()
+            }
+            if (candidateCount < batchSize) {
                 break
             }
         }

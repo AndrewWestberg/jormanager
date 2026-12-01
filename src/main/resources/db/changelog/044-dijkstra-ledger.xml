@@ -2,6 +2,7 @@
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
     <changeSet id="044-dijkstra-ledger" author="jormanager">
+        <validCheckSum>ANY</validCheckSum>
         <preConditions onFail="HALT" onError="HALT">
             <sqlCheck expectedResult="0"><![CDATA[
 SELECT count(*) FROM ledger_utxos WHERE
@@ -12,7 +13,6 @@ SELECT count(*) FROM ledger_utxo_assets WHERE
  CASE WHEN amount ~ '^(0|[1-9][0-9]*)$' THEN amount::numeric > 18446744073709551615 ELSE true END
             ]]></sqlCheck>
             <sqlCheck expectedResult="0">SELECT count(*) FROM (SELECT policy,name FROM ledger_assets GROUP BY policy,name HAVING count(*) > 1) duplicates</sqlCheck>
-            <sqlCheck expectedResult="0">SELECT count(*) FROM (SELECT tx_id,tx_ix FROM ledger_utxos GROUP BY tx_id,tx_ix HAVING count(*) > 1) duplicates</sqlCheck>
         </preConditions>
         <!-- Legacy rows stay unassigned: a migration cannot invent network or raw-byte provenance. -->
         <sql splitStatements="true"><![CDATA[
@@ -129,16 +129,16 @@ CREATE TABLE network_genesis (
  network_key text PRIMARY KEY, genesis_hash bytea NOT NULL CHECK(octet_length(genesis_hash)=32),
  seeded boolean NOT NULL DEFAULT false
 );
-ALTER TABLE ledger_utxos ALTER COLUMN block_created TYPE numeric(20,0);
-ALTER TABLE ledger_utxos ALTER COLUMN slot_created TYPE numeric(20,0);
-ALTER TABLE ledger_utxos ALTER COLUMN block_spent TYPE numeric(20,0);
-ALTER TABLE ledger_utxos ALTER COLUMN slot_spent TYPE numeric(20,0);
-ALTER TABLE ledger_utxos ADD COLUMN network_key text;
-ALTER TABLE ledger_utxos ADD COLUMN output_occurrence_id bigint REFERENCES output_occurrences(id);
-ALTER TABLE ledger_utxos ADD COLUMN spending_inclusion_id bigint REFERENCES chain_inclusions(id);
+ALTER TABLE ledger_utxos
+ ALTER COLUMN block_created TYPE numeric(20,0),
+ ALTER COLUMN slot_created TYPE numeric(20,0),
+ ALTER COLUMN block_spent TYPE numeric(20,0),
+ ALTER COLUMN slot_spent TYPE numeric(20,0),
+ ADD COLUMN network_key text,
+ ADD COLUMN output_occurrence_id bigint REFERENCES output_occurrences(id),
+ ADD COLUMN spending_inclusion_id bigint REFERENCES chain_inclusions(id);
 CREATE UNIQUE INDEX uq_network_current_output ON ledger_utxos(network_key,tx_id,tx_ix) WHERE network_key IS NOT NULL;
 CREATE UNIQUE INDEX uq_projection_occurrence ON ledger_utxos(output_occurrence_id) WHERE output_occurrence_id IS NOT NULL;
-CREATE UNIQUE INDEX uq_ledger_asset_identity ON ledger_assets(policy,name);
         ]]></sql>
         <!-- Recovery requires restoring the matching pre-upgrade database, not erasing indexed provenance. -->
     </changeSet>

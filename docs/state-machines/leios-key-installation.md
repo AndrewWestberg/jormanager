@@ -1,6 +1,6 @@
 # Leios key installation: host observation, not chain adoption
 
-**Status: proposed design, not implemented or approved.**
+**Status: proposed design, not implemented or approved.** Note: `leios_install_previews`, `is_draft`, and capability qualification checks referenced below were simplified in later cutovers (migrations 048–049); `LeiosInstallationService` now installs directly with one password prompt while preserving the distinction between installed files, loaded producer state, and on-chain registration.
 
 ## Recommendation
 

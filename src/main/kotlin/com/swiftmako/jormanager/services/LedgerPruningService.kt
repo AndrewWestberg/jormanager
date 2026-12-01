@@ -13,6 +13,7 @@ import java.math.BigDecimal
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 import org.jetbrains.exposed.v1.core.JoinType
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.springframework.beans.factory.annotation.Value
@@ -32,6 +33,12 @@ class LedgerPruningService(
     private val batchSize: Int = LedgerRepository.DEFAULT_PRUNE_BATCH_SIZE,
     @param:Value("\${jormanager.ledger.prune.vacuum-enabled:true}")
     private val vacuumEnabled: Boolean = true,
+    @param:Value("\${jormanager.ledger.prune.archival-enabled:false}")
+    private val archivalPruningEnabled: Boolean = false,
+    @param:Value("\${jormanager.ledger.prune.archival-retention-minutes:$DEFAULT_ARCHIVAL_RETENTION_MINUTES}")
+    private val archivalRetentionMinutes: Long = DEFAULT_ARCHIVAL_RETENTION_MINUTES,
+    @param:Value("\${jormanager.ledger.prune.legacy-enabled:false}")
+    private val legacyPruningEnabled: Boolean = false,
 ) {
     private val log = KotlinLogging.logger("LedgerPruningService")
     private val running = AtomicBoolean(false)
@@ -43,11 +50,16 @@ class LedgerPruningService(
         val orphanedAddressesDeleted: Long,
         val vacuumCompleted: Boolean,
         val durationMillis: Long,
+        val archivalInclusionsPruned: Long = 0L,
+        val legacyUtxosDeleted: Long = 0L,
     )
 
     init {
         require(inactivityMinutes >= MIN_INACTIVITY_MINUTES) {
             "inactivityMinutes ($inactivityMinutes) must be at least $MIN_INACTIVITY_MINUTES minutes"
+        }
+        require(archivalRetentionMinutes >= inactivityMinutes) {
+            "archivalRetentionMinutes ($archivalRetentionMinutes) must be at least inactivityMinutes ($inactivityMinutes)"
         }
         require(batchSize > 0) {
             "batchSize ($batchSize) must be positive"
@@ -71,13 +83,35 @@ class LedgerPruningService(
             val slotLengthsByNetwork = resolveNetworkSlotLengths()
             val syncedNetworks = readSyncedNetworkSlots()
             var spentDeleted = 0L
+            var archivalPruned = 0L
             for ((network, completeSlot) in syncedNetworks) {
                 onBatchCompleted()
                 val slotLengthSeconds = slotLengthsByNetwork[network] ?: DEFAULT_SLOT_LENGTH_SECONDS
-                val beforeSlot = beforeSlotFor(completeSlot, inactivityMinutes, slotLengthSeconds) ?: continue
-                spentDeleted += LedgerRepository.pruneSpentUtxos(
-                    network = network,
-                    beforeSlot = beforeSlot,
+                val beforeSlot = beforeSlotFor(completeSlot, inactivityMinutes, slotLengthSeconds)
+                if (beforeSlot != null) {
+                    spentDeleted += LedgerRepository.pruneSpentUtxos(
+                        network = network,
+                        beforeSlot = beforeSlot,
+                        batchSize = batchSize,
+                        onBatchCompleted = onBatchCompleted,
+                    )
+                }
+                if (archivalPruningEnabled) {
+                    val archivalBeforeSlot = beforeSlotFor(completeSlot, archivalRetentionMinutes, slotLengthSeconds)
+                    if (archivalBeforeSlot != null) {
+                        archivalPruned += LedgerRepository.pruneArchivalHistory(
+                            network = network,
+                            beforeSlot = archivalBeforeSlot,
+                            batchSize = batchSize,
+                            onBatchCompleted = onBatchCompleted,
+                        )
+                    }
+                }
+            }
+            var legacyDeleted = 0L
+            if (legacyPruningEnabled && hasCompleteNetwork()) {
+                onBatchCompleted()
+                legacyDeleted = LedgerRepository.pruneLegacyUnassignedUtxos(
                     batchSize = batchSize,
                     onBatchCompleted = onBatchCompleted,
                 )
@@ -87,17 +121,21 @@ class LedgerPruningService(
                 batchSize = batchSize,
                 onBatchCompleted = onBatchCompleted,
             )
-            val shouldVacuum = vacuumEnabled && (spentDeleted > 0L || orphansDeleted > 0L)
+            val shouldVacuum = vacuumEnabled && (spentDeleted > 0L || orphansDeleted > 0L || legacyDeleted > 0L)
             val vacuumed = if (shouldVacuum) {
                 onBatchCompleted()
                 vacuumLedgerTables()
             } else {
                 false
             }
+            if (vacuumEnabled && archivalPruned > 0L) {
+                onBatchCompleted()
+                vacuumArchivalTables()
+            }
             val elapsedMillis = (System.nanoTime() - startedNanos) / 1_000_000L
-            if (spentDeleted > 0L || orphansDeleted > 0L) {
+            if (spentDeleted > 0L || orphansDeleted > 0L || archivalPruned > 0L || legacyDeleted > 0L) {
                 log.info {
-                    "Ledger pruning sweep deleted $spentDeleted spent UTxOs and $orphansDeleted orphaned addresses across ${syncedNetworks.size} network(s) in ${elapsedMillis}ms (vacuum=$vacuumed)"
+                    "Ledger pruning sweep deleted $spentDeleted spent UTxOs, $legacyDeleted legacy UTxOs, $orphansDeleted orphaned addresses, and pruned $archivalPruned archival inclusion(s) across ${syncedNetworks.size} network(s) in ${elapsedMillis}ms (vacuum=$vacuumed)"
                 }
             } else {
                 log.debug {
@@ -111,6 +149,8 @@ class LedgerPruningService(
                 orphanedAddressesDeleted = orphansDeleted,
                 vacuumCompleted = vacuumed,
                 durationMillis = elapsedMillis,
+                archivalInclusionsPruned = archivalPruned,
+                legacyUtxosDeleted = legacyDeleted,
             )
         } finally {
             running.set(false)
@@ -179,9 +219,56 @@ class LedgerPruningService(
             false
         }
 
+    private fun hasCompleteNetwork(): Boolean =
+        transaction {
+            SyncStatesTable
+                .select(SyncStatesTable.network)
+                .where { SyncStatesTable.status eq "complete" }
+                .limit(1)
+                .any()
+        }
+
+    internal fun vacuumArchivalTables(): Boolean =
+        try {
+            dataSource.connection.use { connection ->
+                val previousAutoCommit = connection.autoCommit
+                try {
+                    if (!previousAutoCommit) {
+                        connection.rollback()
+                        connection.autoCommit = true
+                    }
+                    connection.createStatement().use { statement ->
+                        listOf(
+                            "member_data",
+                            "input_occurrences",
+                            "output_assets",
+                            "output_occurrences",
+                            "account_effects",
+                            "certificate_governance_effects",
+                            "reversible_changes",
+                            "transaction_members",
+                            "transaction_batches",
+                            "chain_inclusions",
+                        ).forEach { table ->
+                            statement.execute("VACUUM (ANALYZE) $table")
+                        }
+                    }
+                    true
+                } finally {
+                    if (connection.autoCommit != previousAutoCommit) {
+                        connection.autoCommit = previousAutoCommit
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            log.warn(e) { "Non-blocking VACUUM (ANALYZE) after archival pruning did not complete" }
+            false
+        }
+
     companion object {
         const val MIN_INACTIVITY_MINUTES = 30L
         const val DEFAULT_INACTIVITY_MINUTES = 30L
+        const val DEFAULT_ARCHIVAL_RETENTION_MINUTES = 1_440L
         const val DEFAULT_SLOT_LENGTH_SECONDS = 1L
 
         fun beforeSlotFor(

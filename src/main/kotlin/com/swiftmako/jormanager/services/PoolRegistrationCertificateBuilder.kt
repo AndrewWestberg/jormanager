@@ -12,7 +12,6 @@ import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
-import com.swiftmako.jormanager.utils.Bech32
 import com.swiftmako.jormanager.utils.Blake2b
 import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
 import com.swiftmako.jormanager.utils.CborSpans
@@ -98,13 +97,13 @@ class PoolRegistrationCertificateBuilder(
             fallback: JsonNode
         ): JsonNode = changes?.get(name) ?: fallback
         try {
-            require(poolState.isObject && poolState.size() == 1)
-            val entry = poolState.values().first()
-            val futureValue = entry.path("futureStakePoolParams")
-            require(futureValue.isMissingNode || futureValue.isNull || futureValue.isObject) { "Invalid future pool parameters" }
-            val future = futureValue.takeIf { it.isObject }
-            val state = future ?: entry
-            require(state.isObject && entry.path("deposit").isIntegralNumber)
+            val normalized = PoolStateParser.parseRegistered(
+                poolState = poolState,
+                expectedPoolId = requireNotNull(pool.poolId),
+                missingDepositMessage = "Registered pool state unavailable",
+            )
+            val future = normalized.futureParams
+            val state = normalized.effectiveParams
 
             fun field(name: String): JsonNode = state.path(name)
             val ownerChanges = changes?.get("ownerAccountIds")
@@ -127,14 +126,9 @@ class PoolRegistrationCertificateBuilder(
             val vrf = file("vrf.vkey", requireNotNull(files.findByIdOrNull(pool.vrfVKeyId)).content)
             val ownerV = file("owner.vkey", requireNotNull(owner.stakingVkey).content)
             val rewardV = file("reward.vkey", requireNotNull(reward.stakingVkey).content)
-            val expectedPool = requireNotNull(pool.poolId).let { if (it.startsWith("pool1")) Bech32.decode(it).bytes.toHexString() else it.lowercase() }
+            val expectedPool = normalized.poolHash
             val actualPool = command("stake-pool", "id", "--cold-verification-key-file", cold, "--output-hex")
             require(actualPool.equals(expectedPool, true)) { "Cold key does not match the target pool" }
-            if (future != null) {
-                require(future.path("poolId").asString().equals(expectedPool, true)) {
-                    "Scheduled parameters belong to a different pool"
-                }
-            }
             val ownerHash = command("stake-address", "key-hash", "--stake-verification-key-file", ownerV)
             val rewardHash = command("stake-address", "key-hash", "--stake-verification-key-file", rewardV)
             val vrfHash = command("node", "key-hash-VRF", "--verification-key-file", vrf)
@@ -166,7 +160,7 @@ class PoolRegistrationCertificateBuilder(
                 }
                 require(needed.isEmpty()) { "Signing keys for scheduled owners are unavailable" }
             }
-            val rewardState = field(if (future != null) "accountAddress" else "accountId")
+            val rewardState = PoolStateParser.rewardAccountNode(state, future != null)
             val rewardCredential = if (rewardState.has("credential")) rewardState.path("credential") else rewardState
             val rewardKeyHash = rewardCredential.path("keyHash").takeUnless { it.isMissingNode } ?: rewardCredential.path("key hash")
             if (rewardChange == null) require(rewardKeyHash.asString().equals(rewardHash, true)) { "Scheduled reward credential differs" }

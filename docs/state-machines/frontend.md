@@ -44,11 +44,11 @@ The matching password-confirmation handler sends the request, clears the passwor
 
 Type-dependent required keys and password authorization must survive any eventual reorganization. UI dismissal must not be promoted into proof that a wallet entry was created.
 
-## 3. Review, authorization, submission, and reconciliation UI
+## 3. Review, authorization, submission, and reconciliation UI (historical — retired)
 
 ### Shared state representation
 
-[WalletReviewPanel.vue](../../vue/src/components/WalletReviewPanel.vue#L37) combines the server's `review.state` with local `busy`, `uncertain`, `stale`, `error`, and password fields. `chainComplete` additionally requires a connected store, a complete read state, and a matching network.
+The retired `WalletReviewPanel.vue` component combined the server's `review.state` with local `busy`, `uncertain`, `stale`, `error`, and password fields. `chainComplete` additionally required a connected store, a complete read state, and a matching network. Direct submission modals (`SendAdaModal.vue`, `GovernanceVoteModal.vue`, `Wallet.vue`, `Nodes.vue`, and `LeiosKeyPanel.vue`) now submit directly with a single spending-password prompt.
 
 ### Events and guards
 

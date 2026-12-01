@@ -1,6 +1,6 @@
 # Capability qualification and effective authorization
 
-**Status: PROPOSED design, not implemented or approved.**
+**Status: RETIRED (historical design note).** The capability qualification tables (`qualified_operations`, `host_qualified_operations`), `CardanoCapabilities`, `CapabilitiesController`, `PoolDraftController`, and `ReviewedWalletOperations` were removed in migrations 047–049. Current era selection uses direct node era queries described in [era-evidence.md](era-evidence.md).
 
 ## Recommendation
 
@@ -18,62 +18,60 @@ load lifecycle; a capability check consumes only current evidence. Related side
 effects are described in [reviewed transactions](reviewed-transactions.md),
 [pool deployment](pool-deployment.md) and [Leios key installation](leios-key-installation.md).
 
-## Current evidence and decisions
+## Historical evidence and decisions (retired)
 
-[`CardanoCapabilities`](../../src/main/kotlin/com/swiftmako/jormanager/services/CardanoCapabilities.kt#L13)
-returns operation, wire status, reason, optional evidence ID and qualification
-fingerprint. Its qualification request supplies operation, status, evidence ID and
-SHA-256, CLI/node/config SHA-256, expected era and era generation. The tables
-[`qualified_operations` and `host_qualified_operations`](../../src/main/resources/db/changelog/043-operational-schema.xml#L13)
-store the operator's status and evidence, keyed respectively by network/era/host/
-node/operation and network/era/host/config digest/operation. Upsert replaces the
-row for a key; it is not an immutable audit log, even though the evidence is
-described as immutable by the service comment. The DB stores a digest and ID,
-not evidence bytes, and does not itself authenticate or verify those bytes.
+The retired `CardanoCapabilities` service
+returned operation, wire status, reason, optional evidence ID and qualification
+fingerprint. Its qualification request supplied operation, status, evidence ID and
+SHA-256, CLI/node/config SHA-256, expected era and era generation. The retired tables
+`qualified_operations` and `host_qualified_operations` (introduced in
+[`043-operational-schema.xml`](../../src/main/resources/db/changelog/043-operational-schema.xml#L13)
+and dropped in [`048-remove-unused-dijkstra-tables.xml`](../../src/main/resources/db/changelog/048-remove-unused-dijkstra-tables.xml))
+stored the operator's status and evidence, keyed respectively by network/era/host/
+node/operation and network/era/host/config digest/operation. Upsert replaced the
+row for a key; it was not an immutable audit log, even though the evidence was
+described as immutable by the service comment. The DB stored a digest and ID,
+not evidence bytes, and did not itself authenticate or verify those bytes.
 
-Node recording checks host ownership, known operation/status, digest format,
-current same-network same-source era and expected generation, then hashes the live
-CLI, node binary and installed node configuration. It rechecks era and performs
-an `INSERT ... SELECT ... WHERE EXISTS` against network/era/generation
-([source](../../src/main/kotlin/com/swiftmako/jormanager/services/CardanoCapabilities.kt#L142)).
-This SQL predicate checks a snapshot, not a lock held throughout subsequent
-external actions. Qualification validity is recomputed at use: Dijkstra checks
-record generation/status/provenance, live hashes and another current-era read
-([source](../../src/main/kotlin/com/swiftmako/jormanager/services/CardanoCapabilities.kt#L174)).
-The fingerprint length-prefixes network, era, target, operation, generation,
-status, normalized artifact hashes and evidence ID/hash
-([source](../../src/main/kotlin/com/swiftmako/jormanager/services/CardanoCapabilities.kt#L37)).
-It is a change detector, not a signature or proof the evidence was inspected.
+Node recording checked host ownership, known operation/status, digest format,
+current same-network same-source era and expected generation, then hashed the live
+CLI, node binary and installed node configuration. It rechecked era and performed
+an `INSERT ... SELECT ... WHERE EXISTS` against network/era/generation.
+This SQL predicate checked a snapshot, not a lock held throughout subsequent
+external actions. Qualification validity was recomputed at use: Dijkstra checked
+record generation/status/provenance, live hashes and another current-era read.
+The fingerprint length-prefixed network, era, target, operation, generation,
+status, normalized artifact hashes and evidence ID/hash.
+It was a change detector, not a signature or proof the evidence was inspected.
 
-Host qualification is a different scope: `node.create`, `leios.key.prepare`, and
-`leios.key.import` use a target host, an active observer node on the selected
-network, and a supplied effective configuration digest. It hashes target host CLI
-and node binaries; the config digest is part of the record/key, not a claim that
-an installed node config was hashed. The observer must have current evidence from
-its own host/node ([source](../../src/main/kotlin/com/swiftmako/jormanager/services/CardanoCapabilities.kt#L75)).
-The host may differ from the observer host. Host qualification does not establish
-that anything is installed or adopted on chain.
+Host qualification was a different scope: `node.create`, `leios.key.prepare`, and
+`leios.key.import` used a target host, an active observer node on the selected
+network, and a supplied effective configuration digest. It hashed target host CLI
+and node binaries; the config digest was part of the record/key, not a claim that
+an installed node config was hashed. The observer had to have current evidence from
+its own host/node.
+The host could differ from the observer host. Host qualification did not establish
+that anything was installed or adopted on chain.
 
-Legacy behavior is deliberate and subtle: for Byron through Conway,
-`capability` reports `unverified` without inspecting a qualification, while
-`requireOperation` separately allows the existing workflow if evidence is current
-and bound to the right target. Host `requireHostOperation` requires `verified`;
-callers such as pool draft choose the legacy observer-node gate instead
-([source](../../src/main/kotlin/com/swiftmako/jormanager/controllers/PoolDraftController.kt#L161)).
-Leios key handling explicitly checks verified instead of the legacy bypass
-([source](../../src/main/kotlin/com/swiftmako/jormanager/services/LeiosKeyService.kt#L90)).
+Legacy behavior was deliberate and subtle: for Byron through Conway,
+`capability` reported `unverified` without inspecting a qualification, while
+`requireOperation` separately allowed the existing workflow if evidence was current
+and bound to the right target. Host `requireHostOperation` required `verified`;
+callers such as the retired `PoolDraftController` chose the legacy observer-node gate instead.
+Leios key handling explicitly checked verified instead of the legacy bypass
+([`LeiosKeyService.kt`](../../src/main/kotlin/com/swiftmako/jormanager/services/LeiosKeyService.kt)).
 Do not turn a legacy allowance into a verified claim or universally add/remove a
 gate during a refactor.
 
-[`CapabilitiesController`](../../src/main/kotlin/com/swiftmako/jormanager/controllers/CapabilitiesController.kt#L41)
-exposes query and separate node/host recording messages. Wallet, governance,
+The retired `CapabilitiesController`
+exposed query and separate node/host recording messages. Wallet, governance,
 pool registration/retirement, deployment, Leios and reviewed-operation callers
-apply these gates at different workflow points
-([reviewed operations](../../src/main/kotlin/com/swiftmako/jormanager/services/ReviewedWalletOperations.kt#L239),
-[deployment](../../src/main/kotlin/com/swiftmako/jormanager/services/PoolDeploymentService.kt#L114),
-[observation](../../src/main/kotlin/com/swiftmako/jormanager/services/LeiosObservationService.kt#L39)).
-Leios observation checks the qualification fingerprint again before saving;
-other workflows have their own revalidation needs.
+applied these gates at different workflow points
+(retired `ReviewedWalletOperations`,
+[`PoolDeploymentService.kt`](../../src/main/kotlin/com/swiftmako/jormanager/services/PoolDeploymentService.kt),
+[`LeiosObservationService.kt`](../../src/main/kotlin/com/swiftmako/jormanager/services/LeiosObservationService.kt)).
+Leios observation checked the qualification fingerprint again before saving;
+other workflows had their own revalidation needs.
 
 ## Proposed explicit types
 
@@ -187,10 +185,10 @@ and adoption must retain their own proofs and reconciliation.
   Retain each caller's legacy-versus-strict choice, host config digest source,
   target/observer distinction and persisted review fingerprint. Update request and
   response fixtures only if internal construction changes; network API stays stable.
-* Existing [`PoolDraftServiceTest`](../../src/test/kotlin/com/swiftmako/jormanager/controllers/PoolDraftServiceTest.kt#L27)
-  demonstrates mocked current/stale/wrong-network evidence, not actual qualification
+* The retired `PoolDraftServiceTest`
+  demonstrated mocked current/stale/wrong-network evidence, not actual qualification
   or cross-process DB behavior. Add service-level behavior tests and PostgreSQL
-  race tests with controlled era and artifact changes; keep controller mapping tests.
+  race tests with controlled era and artifact changes if capability qualification is ever reintroduced.
 
 Exercise: each recorded status and absent record; invalid digest/empty evidence;
 wrong network, host ownership, source or observer; changed installed CLI, node or
