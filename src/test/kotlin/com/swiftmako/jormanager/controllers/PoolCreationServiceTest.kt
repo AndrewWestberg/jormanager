@@ -280,7 +280,7 @@ class PoolCreationServiceTest {
                 )
             }
 
-            every { ledger.withSubmissionLock(any<() -> String>()) } answers { firstArg<() -> String>().invoke() }
+            every { ledger.withSubmissionLock("testnet-42", any<() -> String>()) } answers { secondArg<() -> String>().invoke() }
             every { ledger.recordSubmitted(host, eraObserver, era, txIdHex, any()) } answers {
                 events += "recordSubmitted"
             }

@@ -112,8 +112,14 @@ class PoolRetirementController(
         UUID.fromString(input.requestId)
         require(input.retireEpoch.matches(Regex("0|[1-9][0-9]*"))) { "Invalid retirement epoch" }
         val epoch = input.retireEpoch.toLong()
-        return ledger.withSubmissionLock {
+        val observer = requireNotNull(nodes.findDefault()) { "Observer not found" }
+        val pool = requireNotNull(nodes.findByIdOrNull(input.nodeId)) { "Pool not found" }
+        require(!pool.isDeleted && !pool.poolId.isNullOrBlank()) { "Target is not a managed pool" }
+        val network = eras.networkKey(observer)
+        require(eras.networkKey(pool) == network) { "Pool and observer are on different networks" }
+        return ledger.withSubmissionLock(network) {
             val t = target(input.nodeId)
+            require(eras.networkKey(t.observer) == network) { "Observer network changed" }
             val payer = requireNotNull(wallets.findByIdOrNull(input.feePayerAccountId)) { "Fee payer not found" }
             require(!payer.deleted && payer.paymentSkey != null) { "Fee payer cannot sign" }
             val params = parameters.query(t.host, t.observer, t.connection, t.era, t.magic, t.socket)

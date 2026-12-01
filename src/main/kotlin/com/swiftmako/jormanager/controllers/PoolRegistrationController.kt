@@ -218,7 +218,6 @@ class PoolRegistrationController(
         }
     }
 
-    @Synchronized
     fun execute(input: SubmitRequest): Result {
         require(walletUtils.isValidSpendingPassword(input.spendingPassword)) { "Invalid spending password" }
         UUID.fromString(input.requestId)
@@ -259,11 +258,20 @@ class PoolRegistrationController(
                 require(margin.matches(Regex("0|1|0\\.[0-9]+|1\\.0+"))) { "Invalid pool margin" }
             }
         }
-        return ledger.withSubmissionLock { submit(input) }
+        val observer = requireNotNull(nodes.findDefault()) { "Observer not found" }
+        val pool = requireNotNull(nodes.findByIdOrNull(input.nodeId)) { "Pool not found" }
+        require(!observer.isDeleted && !pool.isDeleted && !pool.poolId.isNullOrBlank()) { "Pool or observer unavailable" }
+        val network = eras.networkKey(observer)
+        require(eras.networkKey(pool) == network) { "Pool and observer are on different networks" }
+        return ledger.withSubmissionLock(network) { submit(input, network) }
     }
 
-    private fun submit(input: SubmitRequest): Result {
+    private fun submit(
+        input: SubmitRequest,
+        expectedNetwork: String,
+    ): Result {
         val t = target(input.nodeId)
+        require(eras.networkKey(t.observer) == expectedNetwork) { "Observer network changed" }
         if (t.era.equals("dijkstra", true) && input.action in setOf("register", "rotate")) require(input.keyId != null) { "Voting key required" }
         if (!t.era.equals("dijkstra", true)) require(input.keyId == null) { "Voting key is not valid for this era" }
         val (protocol, poolState) = observe(t, input.feePayerAccountId, input.action)

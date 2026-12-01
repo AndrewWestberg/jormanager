@@ -133,9 +133,12 @@ class GovernanceController(
     fun execute(input: SubmitRequest): Result {
         UUID.fromString(input.requestId)
         require(walletUtils.isValidSpendingPassword(input.spendingPassword)) { "Invalid spending password" }
-        return ledger.withSubmissionLock {
+        val defaultNode = nodes.findDefault() ?: error("Default node not found")
+        val network = eras.networkKey(defaultNode)
+        return ledger.withSubmissionLock(network) {
             val request = input.request
             val target = target()
+            require(eras.networkKey(target.node) == network) { "Default node network changed" }
             val decoded = Bech32.decode(request.govActionId)
             require(decoded.prefix == "gov_action" && decoded.bytes.size == 33) { "Invalid governance action ID" }
             val actionId = decoded.bytes.copyOfRange(0, 32).toHexString()

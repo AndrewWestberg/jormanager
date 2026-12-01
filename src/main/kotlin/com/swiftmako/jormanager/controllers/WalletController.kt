@@ -718,7 +718,9 @@ class WalletController
         fun submitTransaction(request: SubmitTransactionRequest): SocketResponse<String> =
             try {
                 require(walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Invalid spending password!" }
-                val txId = ledgerDao.withSubmissionLock { submitWallet(request.spendingPassword, request, null) }
+                val defaultNode = nodeRepository.findDefault() ?: throw IOException("No default node!")
+                val network = cardanoRepository.networkKey(defaultNode)
+                val txId = ledgerDao.withSubmissionLock(network) { submitWallet(request.spendingPassword, request, null, network) }
                 SocketResponse.Success("submittransaction", "transaction succeeded: $txId")
             } catch (e: Exception) {
                 log.error(e) { "Error submitting wallet transaction" }
@@ -730,7 +732,9 @@ class WalletController
         fun updateStakingAddress(request: UpdateStakingAddressRequest): SocketResponse<String> =
             try {
                 require(walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Invalid spending password!" }
-                val txId = ledgerDao.withSubmissionLock { submitWallet(request.spendingPassword, null, request) }
+                val defaultNode = nodeRepository.findDefault() ?: throw IOException("No default node!")
+                val network = cardanoRepository.networkKey(defaultNode)
+                val txId = ledgerDao.withSubmissionLock(network) { submitWallet(request.spendingPassword, null, request, network) }
                 SocketResponse.Success("updatestakingaddress", "transaction succeeded: $txId")
             } catch (e: Exception) {
                 log.error(e) { "Error updating stake address" }
@@ -740,12 +744,14 @@ class WalletController
         private fun submitWallet(
             password: String,
             request: SubmitTransactionRequest?,
-            stakeRequest: UpdateStakingAddressRequest?
+            stakeRequest: UpdateStakingAddressRequest?,
+            expectedNetwork: String,
         ): String {
             fun entry(id: Long) =
                 walletRepository.findByIdOrNull(id)?.takeUnless { it.deleted }
                     ?: throw IllegalArgumentException("Wallet account not found")
             val node = nodeRepository.findDefault() ?: throw IOException("No default node!")
+            require(cardanoRepository.networkKey(node) == expectedNetwork) { "Default node network changed" }
             val host = hostRepository.findByIdOrNull(node.hostId) ?: throw IOException("Host not found!")
             val genesis = shelleyGenesisAdapter.fromJson(requireNotNull(fileRepository.findByIdOrNull(node.genesisShelleyFileId)).content)
                 ?: throw IOException("Invalid genesis")

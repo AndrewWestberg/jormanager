@@ -48,7 +48,7 @@ class DirectTransactionActionsTest {
         val input = GovernanceController.SubmitRequest(UUID.randomUUID().toString(), request, "secret")
         every { wallets.isValidSpendingPassword("secret") } returns false
         assertThrows<IllegalArgumentException> { governance.execute(input) }
-        verify(exactly = 0) { ledger.withSubmissionLock<GovernanceController.Result>(any()) }
+        verify(exactly = 0) { ledger.withSubmissionLock<GovernanceController.Result>(any(), any()) }
         verify(exactly = 0) { nodeController.uploadGovernanceRationale(any()) }
     }
 
@@ -87,7 +87,9 @@ class DirectTransactionActionsTest {
         every { wallets.getUtxos(any(), any(), any(), any(), any(), any()) } returns candidates
         every { wallets.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0L
         every { wallets.isValidSpendingPassword("secret") } returns true
-        every { ledger.withSubmissionLock<GovernanceController.Result>(any()) } answers { firstArg<() -> GovernanceController.Result>().invoke() }
+        every { ledger.withSubmissionLock<GovernanceController.Result>("network", any()) } answers {
+            secondArg<() -> GovernanceController.Result>().invoke()
+        }
         val builder = mockk<WalletTransactionBuilder>()
         val controller = GovernanceController(nodes, hosts, files, accounts, wallets, eras, parameters, builder, ledger, nodeController, genesis, tip, json)
         val request = GovernanceController.VoteRequest(Bech32.encode("gov_action", ByteArray(33)), listOf(NodeVoteSelection(1, "YES")), 2)

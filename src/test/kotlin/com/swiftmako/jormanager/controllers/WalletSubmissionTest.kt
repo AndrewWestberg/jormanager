@@ -15,7 +15,11 @@ import com.swiftmako.jormanager.services.WalletTransactionBuilder
 import com.swiftmako.jormanager.utils.Bech32
 import io.mockk.*
 import java.math.BigInteger
+import java.util.Collections
 import java.util.Optional
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -54,7 +58,7 @@ class WalletSubmissionTest {
         var id = ""
         var reject = false
         var registered = false
-        val commands = mutableListOf<List<String>>()
+        val commands: MutableList<List<String>> = Collections.synchronizedList(mutableListOf())
         val controller: WalletController
 
         init {
@@ -260,6 +264,112 @@ class WalletSubmissionTest {
         )
         val request = SubmitTransactionRequest("wrong", 1, emptyList(), BigInteger.ZERO, BigInteger.ZERO, emptyList(), false, null)
         assertTrue(controller.submitTransaction(request) is SocketResponse.Error)
-        verify(exactly = 0) { ledger.withSubmissionLock(any<() -> String>()) }
+        verify(exactly = 0) { ledger.withSubmissionLock(any(), any<() -> String>()) }
+    }
+
+    @Test
+    fun concurrentSameNetworkSubmissionsSerializeAndChainProvisionalChange() {
+        val f = Fixture("dijkstra")
+        val firstSubmitting = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val allowFirstFinish = CountDownLatch(1)
+        val submitCalls = java.util.concurrent.atomic
+            .AtomicInteger(0)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            mockkConstructor(HostConnection::class)
+            try {
+                every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } returns ""
+                every { anyConstructed<HostConnection>().commandWriteSecret(any(), any()) } just Runs
+                every { anyConstructed<HostConnection>().commandReadFile(any()) } answers { f.envelope }
+                every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
+                    val args = firstArg<List<String>>()
+                    f.commands += args
+                    when {
+                        "calculate-min-required-utxo" in args -> "Lovelace 1000000"
+                        "calculate-min-fee" in args -> "200000 Lovelace"
+                        "txid" in args -> f.id
+                        "submit" in args -> {
+                            if (submitCalls.incrementAndGet() == 1) {
+                                firstSubmitting.countDown()
+                                assertTrue(allowFirstFinish.await(5, TimeUnit.SECONDS))
+                            }
+                            ""
+                        }
+                        "build-raw" in args -> {
+                            val inputs =
+                                args.indices.filter { args[it] == "--tx-in" }.map {
+                                    val reference = args[it + 1].split('#')
+                                    F.input(reference[0].hexToByteArray(), reference[1].toInt())
+                                }
+                            val outputs =
+                                args.indices.filter { args[it] == "--tx-out" }.map {
+                                    val value = args[it + 1].split('+')
+                                    F.output(Bech32.decode(value[0]).bytes, value[1].toLong())
+                                }
+                            val body =
+                                F.map(
+                                    listOf(
+                                        F.integer(0) to F.array(inputs),
+                                        F.integer(1) to F.array(outputs),
+                                        F.integer(2) to F.integer(args[args.indexOf("--fee") + 1].toLong()),
+                                    )
+                                )
+                            val hex = F.array(body, F.map(emptyList()), byteArrayOf(0xf6.toByte())).toHexString()
+                            f.id = SubmittedTransactionDecoder.decodeSubmitted(hex, "dijkstra").id
+                            f.envelope = """{"cborHex":"$hex"}"""
+                            ""
+                        }
+                        else -> "{}"
+                    }
+                }
+
+                val request =
+                    SubmitTransactionRequest(
+                        "secret",
+                        1,
+                        emptyList(),
+                        n(200_000),
+                        BigInteger.ZERO,
+                        listOf(ToAccount("ada", 2, "", n(1_000_000), null, BigInteger.ZERO)),
+                        false,
+                        null,
+                    )
+                val firstFuture = executor.submit<SocketResponse<String>> { f.controller.submitTransaction(request) }
+                assertTrue(firstSubmitting.await(5, TimeUnit.SECONDS))
+
+                val secondFuture =
+                    executor.submit<SocketResponse<String>> {
+                        secondStarted.countDown()
+                        f.controller.submitTransaction(request)
+                    }
+                assertTrue(secondStarted.await(5, TimeUnit.SECONDS))
+                Thread.sleep(50)
+
+                val readStartNs = System.nanoTime()
+                assertEquals(n(10_000_000), f.balance(f.fundsAddress))
+                assertTrue(System.nanoTime() - readStartNs < TimeUnit.MILLISECONDS.toNanos(50))
+
+                allowFirstFinish.countDown()
+                val firstResponse = firstFuture.get(5, TimeUnit.SECONDS)
+                val secondResponse = secondFuture.get(5, TimeUnit.SECONDS)
+                assertTrue(firstResponse is SocketResponse.Success)
+                assertTrue(secondResponse is SocketResponse.Success)
+
+                val firstTxId = (firstResponse as SocketResponse.Success).data.substringAfter("transaction succeeded: ")
+                val buildCommands = f.commands.filter { "build-raw" in it }
+                val secondTxInputs =
+                    buildCommands.last().let { cmd ->
+                        cmd.indices.filter { cmd[it] == "--tx-in" }.map { cmd[it + 1] }
+                    }
+                assertTrue(secondTxInputs.any { it.startsWith("$firstTxId#") })
+                assertEquals(n(7_600_000), f.balance(f.fundsAddress))
+                assertEquals(n(7_000_000), f.balance(f.stakeAddress))
+            } finally {
+                unmockkConstructor(HostConnection::class)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }
