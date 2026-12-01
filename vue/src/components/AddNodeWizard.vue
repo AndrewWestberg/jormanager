@@ -1082,12 +1082,74 @@
         </div>
 
         <div class="jm-sub-panel">
-          <h2 class="jm-sub-panel-title">
-            SUDO Authentication
-          </h2>
+          <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+            <h2 class="jm-sub-panel-title mb-0">
+              SUDO Authentication
+            </h2>
+            <div
+              v-if="selectedHost"
+              class="d-flex align-items-center gap-2 flex-wrap"
+              data-testid="wizard-host-preflight-readiness"
+            >
+              <span class="jm-addr-chip jm-mono">{{ selectedHost.hostname }}</span>
+              <span
+                v-if="selectedHost.reachable === true"
+                class="jm-pill jm-pill-emerald"
+              >
+                Reachable
+              </span>
+              <span
+                v-else-if="selectedHost.reachable === false"
+                class="jm-pill jm-pill-rose"
+              >
+                Unreachable
+              </span>
+              <span
+                v-if="selectedHost.systemdActive === true"
+                class="jm-pill jm-pill-emerald"
+              >
+                systemd Active
+              </span>
+              <span
+                v-else-if="selectedHost.systemdActive === false"
+                class="jm-pill jm-pill-amber"
+              >
+                systemd Inactive
+              </span>
+              <span
+                v-if="selectedHost.passwordlessSudo === true"
+                class="jm-pill jm-pill-emerald"
+                data-testid="wizard-sudo-status-badge"
+              >
+                NOPASSWD Sudo Ready
+              </span>
+              <span
+                v-else-if="selectedHost.passwordlessSudo === false"
+                class="jm-pill jm-pill-amber"
+                data-testid="wizard-sudo-status-badge"
+              >
+                Sudo Password Required
+              </span>
+              <span
+                v-else
+                class="jm-pill jm-pill-slate"
+                data-testid="wizard-sudo-status-badge"
+              >
+                Sudo Unverified
+              </span>
+            </div>
+          </div>
           <p class="small text-secondary mb-3">
             Creating a node requires <b>sudo</b> privileges to configure the systemd and rsyslog scripts.
-            Leave empty if your host does not require a sudo password.
+            <span v-if="selectedHost?.passwordlessSudo === true">
+              Last preflight verified passwordless <code class="jm-mono">sudo -n</code> on <b>{{ selectedHost.hostname }}</b> — you can leave the password empty.
+            </span>
+            <span v-else-if="selectedHost?.passwordlessSudo === false">
+              Last preflight detected that <b>{{ selectedHost.hostname }}</b> requires a sudo password for privileged service installation.
+            </span>
+            <span v-else>
+              Leave empty if your host is configured for passwordless <code class="jm-mono">sudo -n</code>.
+            </span>
           </p>
           <BFormGroup
             label="SUDO Password"
@@ -1096,7 +1158,7 @@
             <BFormInput
               v-model="formNode.sudoPassword"
               type="password"
-              placeholder="Enter sudo password (optional)"
+              :placeholder="selectedHost?.passwordlessSudo === false ? 'Enter sudo password (required on this host)' : 'Enter sudo password (optional)'"
               autocomplete="off"
             />
           </BFormGroup>

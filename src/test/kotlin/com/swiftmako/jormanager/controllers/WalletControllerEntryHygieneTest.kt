@@ -79,7 +79,6 @@ class WalletControllerEntryHygieneTest {
                 hostname = "localhost",
                 sshUser = "user",
                 nodeHomePath = "/nodes",
-                jcliPath = null,
             )
         val shelleyGenesis =
             File(
@@ -249,7 +248,6 @@ class WalletControllerEntryHygieneTest {
                 hostname = "localhost",
                 sshUser = "user",
                 nodeHomePath = "/nodes",
-                jcliPath = null,
             )
         val shelleyGenesis =
             File(

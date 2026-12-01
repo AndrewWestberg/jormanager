@@ -56,5 +56,6 @@
     <include file="changelog/049-remove-draft-nodes.xml" relativeToChangelogFile="true"/>
     <include file="changelog/050-host-ssh-fingerprints.xml" relativeToChangelogFile="true"/>
     <include file="changelog/051-compatibility-hardening.xml" relativeToChangelogFile="true"/>
+    <include file="changelog/051-host-preflight-telemetry.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

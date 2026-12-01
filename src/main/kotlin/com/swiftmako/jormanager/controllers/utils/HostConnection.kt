@@ -3,6 +3,7 @@ package com.swiftmako.jormanager.controllers.utils
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.ktx.ignoreExceptions
+import io.ktor.utils.io.pool.ObjectPool
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.SSHRuntimeException
 import net.schmizz.sshj.xfer.FileSystemFile
@@ -12,9 +13,9 @@ import okio.sink
 import okio.source
 import org.slf4j.LoggerFactory
 import java.io.File
-import java.io.PrintWriter
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.regex.Matcher
 import java.util.regex.Pattern
@@ -24,14 +25,26 @@ class HostConnection(
     private val defaultNode: Node? = null
 ) {
     private val log by lazy { LoggerFactory.getLogger("HostConnection") }
+    private var injectedPool: ObjectPool<SSHClient>? = null
+    private var sudoBinary: String = "sudo"
 
-    private val sshClientPool by lazy {
-        SSHClientPool.getInstance(host)
+    internal constructor(
+        host: Host,
+        defaultNode: Node? = null,
+        clientPool: ObjectPool<SSHClient>? = null,
+        localSudoBinary: String = "sudo"
+    ) : this(host, defaultNode) {
+        this.injectedPool = clientPool
+        this.sudoBinary = localSudoBinary
+    }
+
+    private val sshClientPool: ObjectPool<SSHClient> by lazy {
+        injectedPool ?: SSHClientPool.getInstance(host)
     }
 
     fun pinnedSshFingerprint(): String? =
         if (host.isRemote) {
-            sshClientPool.pinnedFingerprint()
+            (sshClientPool as? SSHClientPool)?.pinnedFingerprint()
         } else {
             null
         }
@@ -213,18 +226,31 @@ class HostConnection(
     ): String {
         lateinit var output: String
         lateinit var errorOutput: String
-        lateinit var ssh: SSHClient
-
+        var ssh: SSHClient? = null
+        val normalizedArgs = c.map { posixQuote(unquoteSingleQuoted(it)) }.joinToString(" ").trim()
+        val hasPassword = !sudoPassword.isNullOrBlank()
         val command =
-            if (sudoPassword?.isNotBlank() == true) {
-                " sudo -S -k " + c.joinToString(" ").trim() + " <<< '$sudoPassword'"
+            if (hasPassword) {
+                "sudo -S -k -p '' -- $normalizedArgs"
             } else {
-                " sudo -S -k \" + c.joinToString(\" \").trim()"
+                "sudo -n -- $normalizedArgs"
             }
         try {
-            ssh = sshClientPool.borrow()
-            ssh.startSession().use { session ->
+            val borrowed = sshClientPool.borrow()
+            ssh = borrowed
+            borrowed.startSession().use { session ->
                 session.exec(command).use { cmd ->
+                    if (!sudoPassword.isNullOrBlank()) {
+                        ignoreExceptions {
+                            cmd.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                                writer.write(sudoPassword)
+                                writer.write("\n")
+                                writer.flush()
+                            }
+                        }
+                    } else {
+                        ignoreExceptions { cmd.outputStream.close() }
+                    }
                     output =
                         cmd.inputStream
                             .source()
@@ -235,9 +261,13 @@ class HostConnection(
                             .source()
                             .buffer()
                             .use { it.readUtf8() }
-                    cmd.join(5, TimeUnit.SECONDS)
+                    cmd.join(10, TimeUnit.SECONDS)
                     if (cmd.exitStatus != 0) {
-                        throw SSHRuntimeException("Command '$command' exited with code ${cmd.exitStatus}: ${cmd.exitErrorMessage}, $errorOutput")
+                        val safeError = redactSecret(errorOutput, sudoPassword)
+                        val safeExitMsg = redactSecret(cmd.exitErrorMessage.orEmpty(), sudoPassword)
+                        throw SSHRuntimeException(
+                            "Command '$command' exited with code ${cmd.exitStatus}: $safeExitMsg, $safeError"
+                        )
                     }
                 }
             }
@@ -245,9 +275,19 @@ class HostConnection(
             if (e is HostKeyMismatchException) {
                 throw e
             }
-            throw SSHRuntimeException("Remote sudo command failed!", e)
+            val safeDetail = redactSecret(e.message.orEmpty(), sudoPassword)
+            val chainClean =
+                sudoPassword.isNullOrBlank() ||
+                    generateSequence<Throwable>(e) { it.cause }.none { it.message?.contains(sudoPassword) == true }
+            if (e is SSHRuntimeException && chainClean) {
+                throw SSHRuntimeException("Remote sudo command failed: $safeDetail", e)
+            }
+            if (safeDetail.isNotBlank()) {
+                throw SSHRuntimeException("Remote sudo command failed: $safeDetail")
+            }
+            throw SSHRuntimeException("Remote sudo command failed!")
         } finally {
-            ignoreExceptions { sshClientPool.recycle(ssh) }
+            ssh?.let { client -> ignoreExceptions { sshClientPool.recycle(client) } }
         }
         return output
     }
@@ -265,7 +305,7 @@ class HostConnection(
         } else {
             commandList = c
         }
-        commandList = commandList.map { clause -> clause.trim('\'') }
+        commandList = commandList.map { clause -> unquoteSingleQuoted(clause) }
         try {
             val process =
                 ProcessBuilder(commandList)
@@ -284,7 +324,11 @@ class HostConnection(
                     .source()
                     .buffer()
                     .use { it.readUtf8() }
-            process.waitFor(5, TimeUnit.SECONDS)
+            val finished = process.waitFor(10, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                throw RuntimeException("Command '$command' timed out")
+            }
             if (process.exitValue() != 0) {
                 throw RuntimeException("Command '$command' exited with code ${process.exitValue()}: $errorOutput")
             }
@@ -300,18 +344,24 @@ class HostConnection(
     ): String {
         lateinit var output: String
         lateinit var errorOutput: String
-        lateinit var commandList: MutableList<String>
+        val rawArgs: List<String>
         val command = c.joinToString(" ").trim()
         val redirectIndex = c.lastIndexOf(">>")
         var redirectAppendFile = ""
         if (redirectIndex > -1) {
             redirectAppendFile = c[redirectIndex + 1]
-            commandList = c.subList(0, redirectIndex).toMutableList()
+            rawArgs = c.subList(0, redirectIndex)
         } else {
-            commandList = c.toMutableList()
+            rawArgs = c
         }
-        commandList = commandList.map { clause -> clause.trim('\'') }.toMutableList()
-        commandList.addAll(0, listOf("sudo", "-S", "-k"))
+        val normalizedArgs = rawArgs.map { clause -> unquoteSingleQuoted(clause) }
+        val hasPassword = !sudoPassword.isNullOrBlank()
+        val commandList =
+            if (hasPassword) {
+                listOf(sudoBinary, "-S", "-k", "-p", "", "--") + normalizedArgs
+            } else {
+                listOf(sudoBinary, "-n", "--") + normalizedArgs
+            }
         try {
             val process =
                 ProcessBuilder(commandList)
@@ -320,8 +370,16 @@ class HostConnection(
                             it.redirectOutput(ProcessBuilder.Redirect.appendTo(File(redirectAppendFile)))
                         }
                     }.start()
-            if (sudoPassword?.isNotBlank() == true) {
-                PrintWriter(process.outputStream.bufferedWriter()).use { it.println(sudoPassword) }
+            if (!sudoPassword.isNullOrBlank()) {
+                ignoreExceptions {
+                    process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(sudoPassword)
+                        writer.write("\n")
+                        writer.flush()
+                    }
+                }
+            } else {
+                ignoreExceptions { process.outputStream.close() }
             }
 
             output =
@@ -334,12 +392,18 @@ class HostConnection(
                     .source()
                     .buffer()
                     .use { it.readUtf8() }
-            process.waitFor(5, TimeUnit.SECONDS)
+            val finished = process.waitFor(10, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                throw RuntimeException("Command '$command' timed out")
+            }
             if (process.exitValue() != 0) {
-                throw RuntimeException("Command '$command' exited with code ${process.exitValue()}: $errorOutput")
+                val safeError = redactSecret(errorOutput, sudoPassword)
+                throw RuntimeException("Command '$command' exited with code ${process.exitValue()}: $safeError")
             }
         } catch (e: Throwable) {
-            throw RuntimeException("Local sudo command failed!", e)
+            val safeMessage = redactSecret(e.message.orEmpty(), sudoPassword)
+            throw RuntimeException("Local sudo command failed: $safeMessage")
         }
         return output
     }
@@ -487,11 +551,48 @@ class HostConnection(
         content: String,
         sudoPassword: String?
     ): String {
-        val tempFileName = "/tmp/jormanager.tmp"
-        commandWriteFile(tempFileName, content)
-        command("chmod 644 $tempFileName")
-        sudoCommand("chown root:root $tempFileName", sudoPassword ?: "")
-        sudoCommand("mv -f $tempFileName $fileName", sudoPassword ?: "")
-        return "" // none of these command should have any output
+        val tempFileName = "/tmp/jormanager-${UUID.randomUUID()}.tmp"
+        var moved = false
+        try {
+            commandWriteFile(tempFileName, content)
+            commandArgs(listOf("chmod", "644", tempFileName))
+            sudoCommand(listOf("chown", "root:root", tempFileName), sudoPassword)
+            sudoCommand(listOf("mv", "-f", tempFileName, fileName), sudoPassword)
+            moved = true
+            return ""
+        } finally {
+            if (!moved) {
+                val cleanedAsUser = runCatching { commandArgs(listOf("rm", "-f", tempFileName)) }.isSuccess
+                if (!cleanedAsUser) {
+                    ignoreExceptions { sudoCommand(listOf("rm", "-f", tempFileName), sudoPassword) }
+                }
+            }
+        }
+    }
+
+    companion object {
+        internal fun unquoteSingleQuoted(token: String): String =
+            if (token.length >= 2 && token.startsWith('\'') && token.endsWith('\'')) {
+                token.substring(1, token.length - 1).replace("'\\''", "'")
+            } else {
+                token
+            }
+
+        internal fun posixQuote(token: String): String =
+            if (token.isNotEmpty() && token.all { it.isLetterOrDigit() || it in "_./:-=@+" }) {
+                token
+            } else {
+                "'${token.replace("'", "'\\''")}'"
+            }
+
+        internal fun redactSecret(
+            text: String,
+            secret: String?
+        ): String =
+            if (secret.isNullOrBlank()) {
+                text
+            } else {
+                text.replace(secret, "[REDACTED]")
+            }
     }
 }

@@ -35,7 +35,6 @@ class CardanoRepositoryTest {
         hostname = "example",
         sshUser = "operator",
         nodeHomePath = "/nodes",
-        jcliPath = null,
     )
     private val node = Node(
         id = 2,

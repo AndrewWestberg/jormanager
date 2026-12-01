@@ -3,9 +3,10 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import Hosts from '@/views/Hosts.vue'
 import AddEditHostModal from '@/components/AddEditHostModal.vue'
+import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { emitter } from '@/composables/useEventBus'
-import type { Host } from '@/types'
+import type { Host, Node } from '@/types'
 
 const wrappers: { unmount: () => void }[] = []
 afterEach(() => {
@@ -23,9 +24,19 @@ const pinnedHost: Host = {
   cardanoCliPath: '/usr/local/bin/cardano-cli',
   cardanoNodePath: '/usr/local/bin/cardano-node',
   nodeHomePath: '/opt/cardano',
-  jcliPath: null,
   sshFingerprint: 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU',
-  sshMismatchFingerprint: null
+  sshMismatchFingerprint: null,
+  reachable: true,
+  osRelease: 'Ubuntu 24.04.1 LTS',
+  systemdActive: true,
+  systemdVersion: 'systemd 255',
+  passwordlessSudo: true,
+  cardanoNodeVersion: 'cardano-node 10.1.4',
+  cardanoCliVersion: 'cardano-cli 10.1.1.0',
+  nodeHomeExists: true,
+  sshLatencyMs: 24,
+  lastCheckedAt: Date.now() - 12_000,
+  preflightError: null
 }
 
 const mismatchedHost: Host = {
@@ -36,11 +47,35 @@ const mismatchedHost: Host = {
   sshMismatchFingerprint: 'SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s'
 }
 
-function mountHostsView(hosts: Host[]) {
+const degradedLocalHost: Host = {
+  id: 3,
+  type: 'local',
+  hostname: 'localhost',
+  sshUser: 'jormanager',
+  sshPort: 22,
+  sshPemPath: '',
+  cardanoCliPath: '/usr/local/bin/cardano-cli',
+  cardanoNodePath: '/usr/local/bin/cardano-node',
+  nodeHomePath: '/opt/cardano',
+  reachable: true,
+  osRelease: 'Debian GNU/Linux 12',
+  systemdActive: true,
+  systemdVersion: 'systemd 252',
+  passwordlessSudo: false,
+  cardanoNodeVersion: 'cardano-node 10.1.4',
+  cardanoCliVersion: 'cardano-cli 10.1.1.0',
+  nodeHomeExists: true,
+  sshLatencyMs: 2,
+  lastCheckedAt: Date.now() - 8_000,
+  preflightError: null
+}
+
+function mountHostsView(hosts: Host[], nodes: Node[] = []) {
   setActivePinia(createPinia())
   const store = useJorManagerStore()
   store.connected = true
   store.hosts = hosts
+  store.nodes = nodes
   vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
   const wrapper = mount(Hosts, {
     global: {
@@ -134,7 +169,103 @@ describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
   })
 })
 
-describe('AddEditHostModal.vue host detail fingerprint display & resolution', () => {
+describe('Hosts.vue master-detail diagnostics, preflight actions & guarded deletion', () => {
+  it('renders master-detail diagnostics for selected row, filters by health tabs, and triggers on-demand preflights', async () => {
+    const { store, wrapper } = mountHostsView([pinnedHost, degradedLocalHost, mismatchedHost])
+    const preflightSpy = vi.spyOn(store, 'runHostPreflight').mockResolvedValue({
+      requestId: '00000000-0000-4000-8000-000000000099',
+      hostId: null,
+      checkedCount: 2,
+      skippedCount: 1,
+      message: 'Completed preflight on 2 host(s).'
+    })
+
+    // Sorted ascending: bp1.stakepool.io (mismatched) is selected initially
+    const diag = wrapper.find('[data-testid="host-diagnostics-panel"]')
+    expect(diag.exists()).toBe(true)
+    expect(diag.text()).toContain('bp1.stakepool.io:22')
+    expect((wrapper.find('[data-testid="rerun-preflight-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Select healthy remote host row
+    await wrapper.find('[data-testid="host-row-1"]').trigger('click')
+    expect(diag.text()).toContain('cardano@relay1.stakepool.io:22')
+    expect(diag.text()).toContain('Ubuntu 24.04.1 LTS')
+    expect(diag.text()).toContain('Active (systemd 255)')
+    expect(diag.text()).toContain('Ready (sudo -n)')
+    expect(diag.text()).toContain('cardano-node 10.1.4')
+    expect(diag.text()).toContain('cardano-cli 10.1.1.0')
+    expect(diag.text()).toContain('6 / 6 Passed')
+
+    // Re-run single host preflight
+    await wrapper.find('[data-testid="rerun-preflight-btn"]').trigger('click')
+    expect(preflightSpy).toHaveBeenCalledWith(expect.any(String), 1)
+
+    // Run all preflights
+    await wrapper.find('[data-testid="run-all-preflights-btn"]').trigger('click')
+    expect(preflightSpy).toHaveBeenCalledWith(expect.any(String), null)
+
+    // Filter to Attention (degradedLocalHost + mismatchedHost)
+    await wrapper.find('[data-testid="filter-tab-attention"]').trigger('click')
+    const attentionRows = wrapper.findAll('tbody tr')
+    expect(attentionRows).toHaveLength(2)
+    expect(wrapper.find('[data-testid="host-row-1"]').exists()).toBe(false)
+
+    // Select degraded local host and verify Password Required badge
+    await wrapper.find('[data-testid="host-row-3"]').trigger('click')
+    expect(wrapper.find('[data-testid="diagnostics-sudo-value"]').text()).toBe('Password Required')
+  })
+
+  it('disables Delete Host when nodes reference the host and requires spending password when unused', async () => {
+    const activeNode: Node = {
+      id: 101,
+      name: 'relay-1',
+      hostId: 1,
+      color: '#38bdf8',
+      type: 'relay'
+    }
+    const { store, wrapper } = mountHostsView([pinnedHost, degradedLocalHost], [activeNode])
+
+    // Select host 1 (has activeNode) -> Delete Host is disabled
+    await wrapper.find('[data-testid="host-row-1"]').trigger('click')
+    const deleteBtnLocked = wrapper.find('[data-testid="delete-host-btn"]')
+    expect((deleteBtnLocked.element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.find('[data-testid="diagnostics-delete-footer"]').text()).toContain('Deletion locked: 1 node is assigned')
+
+    // Select host 3 (0 nodes) -> Delete Host is enabled and prompts for spending password
+    await wrapper.find('[data-testid="host-row-3"]').trigger('click')
+    const deleteBtnReady = wrapper.find('[data-testid="delete-host-btn"]')
+    expect((deleteBtnReady.element as HTMLButtonElement).disabled).toBe(false)
+
+    const deleteSpy = vi.spyOn(store, 'deleteHost').mockResolvedValue({
+      requestId: '00000000-0000-4000-8000-000000000077',
+      hostId: 3,
+      message: 'Deleted host localhost.'
+    })
+
+    const prompts: Array<{ action: string; data: { requestId: string; hostId: number; hostname: string } }> = []
+    const onPrompt = (payload: unknown) => prompts.push(payload as typeof prompts[number])
+    emitter.on('show-spending-password-modal', onPrompt)
+    try {
+      await deleteBtnReady.trigger('click')
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0].action).toBe('hosts-view-delete-host')
+      expect(prompts[0].data.hostId).toBe(3)
+
+      emitter.emit('confirm-spending-password-with-action', {
+        action: prompts[0].action,
+        originalData: prompts[0].data,
+        password: 'spending-password-123'
+      })
+      await flushPromises()
+
+      expect(deleteSpy).toHaveBeenCalledWith(prompts[0].data.requestId, 3, 'spending-password-123')
+    } finally {
+      emitter.off('show-spending-password-modal', onPrompt)
+    }
+  })
+})
+
+describe('AddEditHostModal.vue host detail, sshUser requirement & ITN JCLI retirement', () => {
   it('shows saved SSH fingerprint in host detail view and supports mismatch warning resolution', async () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
@@ -159,6 +290,7 @@ describe('AddEditHostModal.vue host detail fingerprint display & resolution', ()
     emitter.emit('edit-host', pinnedHost)
     await flushPromises()
 
+    expect(wrapper.find('#jcli-input').exists()).toBe(false)
     const fpInput = wrapper.find('[data-testid="saved-ssh-fingerprint-input"]')
     expect(fpInput.exists()).toBe(true)
     expect((fpInput.element as HTMLInputElement).value).toBe(pinnedHost.sshFingerprint)
@@ -172,6 +304,54 @@ describe('AddEditHostModal.vue host detail fingerprint display & resolution', ()
     expect(modalWarning.exists()).toBe(true)
     expect(modalWarning.text()).toContain(mismatchedHost.sshFingerprint!)
     expect(modalWarning.text()).toContain(mismatchedHost.sshMismatchFingerprint!)
+  })
+
+  it('pre-fills runtime sshUser from store.localUser on local hosts and requires non-blank sshUser', async () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    store.localUser = 'jormanager-user'
+    const addSpy = vi.spyOn(store, 'addHost').mockImplementation(() => {})
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(AddEditHostModal, {
+      global: {
+        stubs: {
+          'font-awesome-icon': true,
+          BModal: {
+            props: ['modelValue', 'title'],
+            template: '<div v-if="modelValue" data-testid="bmodal-stub"><h5>{{ title }}</h5><slot /></div>'
+          }
+        }
+      }
+    })
+    wrappers.push(wrapper)
+
+    // Edit a local host with blank sshUser -> auto-prefills store.localUser
+    emitter.emit('edit-host', {
+      id: 9,
+      type: 'local',
+      hostname: '',
+      sshUser: '',
+      sshPort: 22,
+      sshPemPath: '',
+      cardanoCliPath: '/usr/local/bin/cardano-cli',
+      cardanoNodePath: '/usr/local/bin/cardano-node',
+      nodeHomePath: '/opt/cardano'
+    } satisfies Host)
+    await flushPromises()
+
+    const userInput = wrapper.find('#ssh-user-input')
+    expect(userInput.attributes('required')).toBeDefined()
+    expect((userInput.element as HTMLInputElement).value).toBe('jormanager-user')
+    expect((wrapper.find('#hostname-input').element as HTMLInputElement).value).toBe('localhost')
+
+    await wrapper.find('form').trigger('submit')
+    expect(addSpy).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'local',
+      hostname: 'localhost',
+      sshUser: 'jormanager-user'
+    }))
   })
 
   it('edits the clicked row item rather than raw unsorted index when hosts are sorted', async () => {
@@ -196,5 +376,33 @@ describe('AddEditHostModal.vue host detail fingerprint display & resolution', ()
     } finally {
       emitter.off('edit-host', onEdit)
     }
+  })
+})
+
+describe('LeiosKeyPanel.vue sudo readiness badges', () => {
+  it('surfaces persisted passwordlessSudo readiness from the node target host', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [pinnedHost, degradedLocalHost]
+    store.nodes = [
+      { id: 11, name: 'core-remote', hostId: 1, color: '#38bdf8', type: 'core', poolId: 'pool1abc' },
+      { id: 12, name: 'core-local', hostId: 3, color: '#10b981', type: 'core', poolId: 'pool1def' }
+    ]
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const remotePanel = mount(LeiosKeyPanel, {
+      props: { nodeId: 11 },
+      global: { stubs: { 'font-awesome-icon': true } }
+    })
+    wrappers.push(remotePanel)
+    expect(remotePanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('NOPASSWD Sudo Ready')
+
+    const localPanel = mount(LeiosKeyPanel, {
+      props: { nodeId: 12 },
+      global: { stubs: { 'font-awesome-icon': true } }
+    })
+    wrappers.push(localPanel)
+    expect(localPanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('Sudo Password Required')
   })
 })

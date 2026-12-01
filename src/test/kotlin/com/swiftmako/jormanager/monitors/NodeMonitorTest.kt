@@ -555,7 +555,6 @@ class NodeMonitorTest {
             sshUser = "westbam",
             sshPemPath = "/tmp/key.pem",
             nodeHomePath = "/srv/cardano",
-            jcliPath = null,
         )
 
     private fun node(

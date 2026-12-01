@@ -16,7 +16,7 @@ describe('governance submission', () => {
     const store = useJorManagerStore()
     store.connected = true
     store.nodes = [{ id: 1, name: 'Pool', type: 'core', poolId: 'pool1', color: '#000', status: 'Running',
-      host: { type: 'local', hostname: 'localhost', sshUser: '', sshPort: 22, sshPemPath: '', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', nodeHomePath: '/node', jcliPath: null } }]
+      host: { type: 'local', hostname: 'localhost', sshUser: 'cardano', sshPort: 22, sshPemPath: '', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', nodeHomePath: '/node' } }]
     store.walletItems = [{ id: 2, name: 'Fees', type: 'payment', hasPaymentKeys: true, paymentAddress: 'addr_fees', paymentAddrLovelace: '10000000', stakingAddrLovelace: '0', nativeAssetMap: {} }]
     const submit = vi.spyOn(store, 'submitGovernance').mockResolvedValue({ requestId: 'id', txId: 'tx', networkKey: 'network', era: 'conway', fee: '1', deposit: '0', refund: '0', state: 'submission_uncertain' })
     const prompt = vi.fn()
@@ -53,7 +53,7 @@ describe('governance submission', () => {
     setActivePinia(pinia)
     const store = useJorManagerStore()
     store.connected = true
-    const host: Host = { type: 'local', hostname: 'localhost', sshUser: '', sshPort: 22, sshPemPath: '', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', nodeHomePath: '/node', jcliPath: null }
+    const host: Host = { type: 'local', hostname: 'localhost', sshUser: 'cardano', sshPort: 22, sshPemPath: '', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', nodeHomePath: '/node' }
     store.nodes = [
       { id: 1, name: 'ActivePool', type: 'core', poolId: 'pool1', color: '#000', status: 'Running', host },
       { id: 2, name: 'ChildPool', type: 'pool', poolId: 'pool2', color: '#111', status: 'Running', host },

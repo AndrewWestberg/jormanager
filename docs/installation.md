@@ -203,6 +203,8 @@ Configure remote SSH into the servers using passwordless SSH keys. While it's be
 
 > **SSH Host Key Pinning (TOFU):** JorManager pins each remote host's SSH server key SHA-256 fingerprint on first successful connection (Trust On First Use). Newly added or upgraded hosts show `Pending TOFU` until their first connection succeeds. If a remote host's SSH key later changes (for example after a server rebuild), JorManager blocks SSH commands and displays a security warning banner on the **Hosts** page where you can inspect both fingerprints and accept or reset the pinned key using your spending password.
 
+> **Host Preflight Telemetry & Sudo Readiness:** JorManager polls configured local and remote hosts every 60 seconds (skipping any remote host with an unresolved SSH key mismatch) and records OS release, `systemd` init status, non-interactive `sudo -n` readiness, `cardano-node` / `cardano-cli` versions, node home directory presence, and connection latency on the **Hosts** diagnostics panel. Privileged operations (`systemd` / `rsyslog` provisioning and Leios key installation) use `sudo -n --` automatically when passwordless sudo is configured, or pipe an operator-supplied sudo password over standard input without shell interpolation. Unused hosts can be deleted from **Hosts** after spending-password confirmation once all referencing nodes and active Leios installation previews are removed.
+
 
 ## Install JorManager
 

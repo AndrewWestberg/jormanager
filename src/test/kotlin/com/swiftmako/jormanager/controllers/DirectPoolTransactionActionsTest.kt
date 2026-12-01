@@ -205,7 +205,6 @@ class DirectPoolTransactionActionsTest {
                 hostname = "host",
                 sshUser = "user",
                 nodeHomePath = "/nodes",
-                jcliPath = null,
             )
         val pool =
             Node(
@@ -458,7 +457,6 @@ class DirectPoolTransactionActionsTest {
                 hostname = "host",
                 sshUser = "user",
                 nodeHomePath = "/nodes",
-                jcliPath = null,
             )
         val pool =
             Node(

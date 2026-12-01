@@ -60,7 +60,6 @@ class BlockControllerFilteringTest {
                 hostname = "localhost",
                 sshUser = "user",
                 nodeHomePath = "/nodes",
-                jcliPath = null,
             )
         val activePool =
             Node(

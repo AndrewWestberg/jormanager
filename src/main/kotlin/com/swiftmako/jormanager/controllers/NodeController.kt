@@ -782,10 +782,9 @@ class NodeController
                         if (targetHostId == observer.hostId) {
                             observerHost
                         } else {
-                            hostRepository.findByIdOrNull(targetHostId)?.takeIf { h -> !h.jcliPath.isNullOrBlank() } ?: observerHost
+                            hostRepository.findByIdOrNull(targetHostId) ?: observerHost
                         }
-                    val jcli = requireNotNull(itnHost.jcliPath) { "jcli is required for the ITN witness" }
-                    require(jcli.matches(Regex("[A-Za-z0-9_./-]+")) && !jcli.startsWith("-")) { "Invalid jcli path" }
+                    val jcli = "jcli"
                     require(!owner.isNullOrBlank()) { "ITN public key is required" }
                     val conn =
                         if (itnHost === observerHost || itnHost.id == observerHost.id) {

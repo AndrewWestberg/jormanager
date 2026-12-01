@@ -1,0 +1,20 @@
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="051-host-preflight-telemetry" author="jormanager">
+        <addColumn tableName="hosts">
+            <column name="reachable" type="boolean"/>
+            <column name="os_release" type="varchar(255)"/>
+            <column name="systemd_active" type="boolean"/>
+            <column name="systemd_version" type="varchar(128)"/>
+            <column name="passwordless_sudo" type="boolean"/>
+            <column name="cardano_node_version" type="varchar(255)"/>
+            <column name="cardano_cli_version" type="varchar(255)"/>
+            <column name="node_home_exists" type="boolean"/>
+            <column name="ssh_latency_ms" type="bigint"/>
+            <column name="last_checked_at" type="bigint"/>
+            <column name="preflight_error" type="varchar(512)"/>
+        </addColumn>
+        <sql>ALTER TABLE hosts DROP COLUMN IF EXISTS jcli_path;</sql>
+    </changeSet>
+</databaseChangeLog>

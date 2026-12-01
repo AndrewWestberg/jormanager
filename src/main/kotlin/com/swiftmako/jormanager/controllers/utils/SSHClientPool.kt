@@ -251,6 +251,9 @@ class SSHClientPool(
         }
 
         @Synchronized
+        internal fun activePoolCount(): Int = poolMap.size
+
+        @Synchronized
         fun shutdown() {
             poolMap.forEach { (_, sshClientPool) ->
                 sshClientPool.dispose()

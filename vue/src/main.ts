@@ -63,7 +63,14 @@ import {
   faNetworkWired,
   faArrowLeft,
   faArrowRight,
-  faLock
+  faLock,
+  faLaptop,
+  faPlay,
+  faBan,
+  faStethoscope,
+  faTerminal,
+  faMicrochip,
+  faFolder
 } from '@fortawesome/free-solid-svg-icons'
 
 // ApexCharts 8
@@ -125,7 +132,14 @@ library.add(
   faNetworkWired,
   faArrowLeft,
   faArrowRight,
-  faLock
+  faLock,
+  faLaptop,
+  faPlay,
+  faBan,
+  faStethoscope,
+  faTerminal,
+  faMicrochip,
+  faFolder
 )
 
 // Create app

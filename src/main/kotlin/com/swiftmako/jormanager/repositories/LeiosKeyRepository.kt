@@ -17,6 +17,8 @@ interface KeyInstallationRepository : JpaRepository<KeyInstallation, Long> {
         nodeId: Long,
         hostId: Long
     ): List<KeyInstallation>
+
+    fun countByHostId(hostId: Long): Long
 }
 
 interface PoolKeyObservationRepository : JpaRepository<PoolKeyObservation, Long> {

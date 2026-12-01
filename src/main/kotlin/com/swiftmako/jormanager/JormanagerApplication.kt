@@ -213,7 +213,18 @@ fun runInstallation() {
     println("application.properties successfully created!")
     println()
 
-    val host = Host(0, "local", "", "", "", "", 22, "", "", "")
+    val host =
+        Host(
+            id = 0,
+            type = "local",
+            cardanoCliPath = "",
+            cardanoNodePath = "",
+            hostname = "",
+            sshUser = "",
+            sshPort = 22,
+            sshPemPath = "",
+            nodeHomePath = "",
+        )
     val defaultNode =
         Node(
             id = 0,
