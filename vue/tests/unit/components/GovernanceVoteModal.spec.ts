@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createBootstrap } from 'bootstrap-vue-next'
 import GovernanceVoteModal from '@/components/GovernanceVoteModal.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { emitter } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import type { Host } from '@/types'
 
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks() })
@@ -14,13 +14,12 @@ describe('governance submission', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = true
     store.nodes = [{ id: 1, name: 'Pool', type: 'core', poolId: 'pool1', color: '#000', status: 'Running',
       host: { type: 'local', hostname: 'localhost', sshUser: 'cardano', sshPort: 22, sshPemPath: '', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', nodeHomePath: '/node' } }]
     store.walletItems = [{ id: 2, name: 'Fees', type: 'payment', hasPaymentKeys: true, paymentAddress: 'addr_fees', paymentAddrLovelace: '10000000', stakingAddrLovelace: '0', nativeAssetMap: {} }]
     const submit = vi.spyOn(store, 'submitGovernance').mockResolvedValue({ requestId: 'id', txId: 'tx', networkKey: 'network', era: 'conway', fee: '1', deposit: '0', refund: '0', state: 'submission_uncertain' })
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     const wrapper = mount(GovernanceVoteModal, { props: { modelValue: true }, attachTo: document.body, global: { plugins: [pinia, createBootstrap()], stubs: { FontAwesomeIcon: true } } })
     await flushPromises()
     const modal = document.querySelector('.modal') as HTMLElement
@@ -36,15 +35,25 @@ describe('governance submission', () => {
     await flushPromises()
     const button = Array.from(modal.querySelectorAll('button')).find(button => button.textContent?.includes('Submit Vote'))!
     button.click()
-    const pending = prompt.mock.lastCall![0]
-    expect(submit).not.toHaveBeenCalled()
-    emitter.emit('confirm-spending-password-with-action', { action: pending.action, password: 'secret', originalData: pending.data })
     await flushPromises()
-    expect(submit).toHaveBeenCalledWith(pending.data.requestId, expect.objectContaining({ rationale: 'Because', feesAccountId: 2 }), 'secret')
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Submit Governance Vote')
+    expect(modalStore.targetLabel).toContain('gov_action1')
+    expect(modalStore.summaryValue).toContain('Fees - ₳10.000000')
+    expect(submit).not.toHaveBeenCalled()
+
+    const succeeded = await modalStore.submitPassword('secret')
+    await flushPromises()
+    expect(succeeded).toBe(false)
+    expect(modalStore.errorKind).toBe('uncertain')
+    const firstRequestId = submit.mock.calls[0][0]
+    expect(submit).toHaveBeenCalledWith(firstRequestId, expect.objectContaining({ rationale: 'Because', feesAccountId: 2 }), 'secret')
     expect(modal.textContent).toContain('submission_uncertain')
-    button.click()
-    expect(prompt.mock.lastCall![0].data.requestId).toBe(pending.data.requestId)
-    emitter.off('show-spending-password-modal', prompt)
+
+    // Retrying reuses the same requestId
+    await modalStore.submitPassword('secret')
+    await flushPromises()
+    expect(submit.mock.calls[1][0]).toBe(firstRequestId)
     wrapper.unmount()
   })
 

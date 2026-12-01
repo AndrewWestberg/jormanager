@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import Nodes from '@/views/Nodes.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { emitter } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import type { DisplayNode, NodeStatEvent } from '@/types'
 
 function makeStatEvent(overrides: Partial<NodeStatEvent> & Pick<NodeStatEvent, 'nodeName' | 'timestamp'>): NodeStatEvent {
@@ -35,9 +35,10 @@ type NodeState = {
   handleSaveColor: () => void
   openRelaysModal: (nodeId: number) => void
   openMetadataModal: (nodeId: number) => void
-  handleSaveMetadata: () => void
+  handleSaveMetadata: () => Promise<void>
   openRetireModal: (nodeId: number) => void
-  requestRetirement: () => void
+  requestRetirement: () => Promise<void>
+  rotateKesKey: (nodeName: string) => Promise<void>
   addPool: (parentId: number) => void
   poolParentId: number | null
   showAddNodeWizard: boolean
@@ -46,6 +47,7 @@ type NodeState = {
 function setup() {
   setActivePinia(createPinia())
   const store = useJorManagerStore()
+  const modalStore = useSpendingPasswordModalStore()
   store.connected = true
   // The fixture only supplies fields the view reads.
   store.nodes = [{ id: 1, name: 'pool', type: 'core', hostId: 2 }] as unknown as typeof store.nodes
@@ -54,30 +56,24 @@ function setup() {
   vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
   const wrapper = shallowMount(Nodes, { global: { stubs: ['font-awesome-icon'], directives: { 'b-tooltip': {} } } })
   wrappers.push(wrapper)
-  return { store, state: wrapper.vm as unknown as NodeState }
+  return { store, modalStore, state: wrapper.vm as unknown as NodeState }
 }
 
 describe('direct pool actions', () => {
   it('saves node color directly without prompting for spending password', () => {
-    const { store, state } = setup()
+    const { store, modalStore, state } = setup()
     const updateColor = vi.spyOn(store, 'updateNodeColor').mockImplementation(() => {})
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
-    try {
-      state.openColorModal(1, '#112233')
-      expect(state.showColorModal).toBe(true)
-      state.editColorForm.color = '#abcdef'
-      state.handleSaveColor()
-      expect(updateColor).toHaveBeenCalledWith({ id: 1, color: '#abcdef' })
-      expect(state.showColorModal).toBe(false)
-      expect(prompt).not.toHaveBeenCalled()
-    } finally {
-      emitter.off('show-spending-password-modal', prompt)
-    }
+    state.openColorModal(1, '#112233')
+    expect(state.showColorModal).toBe(true)
+    state.editColorForm.color = '#abcdef'
+    state.handleSaveColor()
+    expect(updateColor).toHaveBeenCalledWith({ id: 1, color: '#abcdef' })
+    expect(state.showColorModal).toBe(false)
+    expect(modalStore.isVisible).toBe(false)
   })
 
   it('pre-populates relays modal from node relays and refreshes nodes after pool update succeeds', async () => {
-    const { store, state } = setup()
+    const { store, modalStore, state } = setup()
     store.nodes = [{
       id: 1,
       name: 'pool',
@@ -92,36 +88,30 @@ describe('direct pool actions', () => {
     ])
 
     const requestNodes = vi.spyOn(store, 'requestNodes').mockImplementation(() => {})
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
-    try {
-      state.openMetadataModal(1)
-      store.editorMetadata = {
-        nodeId: 1,
-        metadata: { ticker: 'POOL', name: 'Pool', description: 'desc', homepage: 'https://pool.test' },
-        extendedMetadata: { info: { location: 'here', social: { twitterHandle: 'pool' } } }
-      }
-      await flushPromises()
-      state.poolChangeFeeAccount = 7
-      state.handleSaveMetadata()
-      const pending = prompt.mock.calls[0][0]
-      vi.spyOn(store, 'socketRequest').mockResolvedValue({
-        requestId: pending.data.requestId,
-        nodeId: 1,
-        action: 'update',
-        state: 'submitted',
-        txId: 'tx123'
-      })
-      emitter.emit('confirm-spending-password-with-action', {
-        action: pending.action,
-        originalData: pending.data,
-        password: 'secret'
-      })
-      await flushPromises()
-      expect(requestNodes).toHaveBeenCalled()
-    } finally {
-      emitter.off('show-spending-password-modal', prompt)
+    state.openMetadataModal(1)
+    store.editorMetadata = {
+      nodeId: 1,
+      metadata: { ticker: 'POOL', name: 'Pool', description: 'desc', homepage: 'https://pool.test' },
+      extendedMetadata: { info: { location: 'here', social: { twitterHandle: 'pool' } } }
     }
+    await flushPromises()
+    state.poolChangeFeeAccount = 7
+    void state.handleSaveMetadata()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Update Pool Metadata')
+    expect(modalStore.targetLabel).toBe('pool')
+    expect(modalStore.summaryValue).toContain('Ticker POOL ("Pool")')
+
+    vi.spyOn(store, 'socketRequest').mockImplementation(async (_dest, _type, payload) => ({
+      requestId: payload.requestId as string,
+      nodeId: 1,
+      action: 'update',
+      state: 'submitted',
+      txId: 'tx123'
+    }) as never)
+    await expect(modalStore.submitPassword('secret')).resolves.toBe(true)
+    await flushPromises()
+    expect(requestNodes).toHaveBeenCalled()
   })
 
   it('excludes deleted and relay nodes from hasCoreNodes', () => {
@@ -138,48 +128,85 @@ describe('direct pool actions', () => {
     ] as unknown as typeof store.nodes
     expect(state.hasCoreNodes).toBe(true)
   })
+
   it('submits editable metadata after one password and retains its id after failure', async () => {
-    const { store, state } = setup()
+    const { store, modalStore, state } = setup()
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('connection lost'))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     state.openMetadataModal(1)
     store.editorMetadata = { nodeId: 1, metadata: { ticker: 'POOL', name: 'Pool', description: 'desc', homepage: 'https://pool.test' }, extendedMetadata: { info: { location: 'here', social: { twitterHandle: 'pool' } } } }
     await flushPromises()
     state.poolChangeFeeAccount = 7
-    state.handleSaveMetadata()
-    const first = prompt.mock.calls[0][0]
-    expect(first.data.metadata.extended.info.social.twitter).toBe('pool')
-    expect(first.data.changes).toEqual({})
-    emitter.emit('confirm-spending-password-with-action', { action: first.action, originalData: first.data, password: 'secret' })
+    void state.handleSaveMetadata()
+    expect(modalStore.isVisible).toBe(true)
+
+    await expect(modalStore.submitPassword('secret')).resolves.toBe(false)
     await flushPromises()
     expect(socket).toHaveBeenCalledTimes(1)
     expect(socket.mock.calls[0][0]).toBe('/jormanager/leios/registration/submit')
-    expect(socket.mock.calls[0][2]).toMatchObject({ spendingPassword: 'secret' })
-    state.handleSaveMetadata()
-    expect(prompt.mock.calls[1][0].data.requestId).toBe(first.data.requestId)
+    const firstPayload = socket.mock.calls[0][2] as {
+      requestId: string
+      changes: Record<string, unknown>
+      metadata: { extended: { info: { social: { twitter: string } } } }
+      spendingPassword: string
+    }
+    expect(firstPayload.metadata.extended.info.social.twitter).toBe('pool')
+    expect(firstPayload.changes).toEqual({})
+    expect(firstPayload.spendingPassword).toBe('secret')
+    expect(modalStore.errorKind).toBe('uncertain')
+
+    await modalStore.submitPassword('secret')
+    await flushPromises()
+    expect((socket.mock.calls[1][2] as { requestId: string }).requestId).toBe(firstPayload.requestId)
+
+    modalStore.cancel()
     state.editMetadataForm.name = 'Changed'
-    state.handleSaveMetadata()
-    expect(prompt.mock.calls[2][0].data.requestId).not.toBe(first.data.requestId)
-    emitter.off('show-spending-password-modal', prompt)
+    void state.handleSaveMetadata()
+    await modalStore.submitPassword('secret')
+    await flushPromises()
+    expect((socket.mock.calls[2][2] as { requestId: string }).requestId).not.toBe(firstPayload.requestId)
   })
 
-  it('dispatches retirement without wallet coverage readiness', async () => {
-    const { store, state } = setup()
+  it('dispatches retirement without wallet coverage readiness and shows target & epoch summary', async () => {
+    const { store, modalStore, state } = setup()
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('Rejected'))
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     state.openRetireModal(1)
     state.retirePoolForm.retireFeesAccount = 7
     state.retirePoolForm.retireEpoch = '9007199254740993'
-    state.requestRetirement()
-    const request = prompt.mock.calls[0][0]
-    expect(request.data.retireEpoch).toBe('9007199254740993')
+    void state.requestRetirement()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Retire Stake Pool')
+    expect(modalStore.summaryValue).toContain('9007199254740993')
+
     store.networkInvalidations.test = 1
-    emitter.emit('confirm-spending-password-with-action', { action: request.action, originalData: request.data, password: 'secret' })
+    await expect(modalStore.submitPassword('secret')).resolves.toBe(false)
     await flushPromises()
-    expect(socket).toHaveBeenCalledWith('/jormanager/pool/retirement/submit', 'pool_retirement_submit', expect.objectContaining({ nodeId: 1, spendingPassword: 'secret' }))
-    emitter.off('show-spending-password-modal', prompt)
+    expect(socket).toHaveBeenCalledWith(
+      '/jormanager/pool/retirement/submit',
+      'pool_retirement_submit',
+      expect.objectContaining({ nodeId: 1, retireEpoch: '9007199254740993', spendingPassword: 'secret' })
+    )
+  })
+
+  it('authorizes KES rotation with target host context and inline retry', async () => {
+    const { store, modalStore, state } = setup()
+    store.hosts = [{ id: 2, hostname: 'bp1.stakepool.io' }] as unknown as typeof store.hosts
+    const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+    void state.rotateKesKey('pool')
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Rotate KES Keys')
+    expect(modalStore.targetLabel).toBe('pool @ bp1.stakepool.io')
+    expect(modalStore.summaryValue).toContain('KES keypair')
+
+    const failedAttempt = modalStore.submitPassword('wrong-pass')
+    store.handleMessage({ type: 'rotatekes', exception: { message: 'Invalid spending password!' } })
+    await expect(failedAttempt).resolves.toBe(false)
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.errorKind).toBe('password')
+
+    const retryAttempt = modalStore.submitPassword('valid-pass')
+    store.handleMessage({ type: 'rotatekes', data: 'Rotated' })
+    await expect(retryAttempt).resolves.toBe(true)
+    expect(send).toHaveBeenLastCalledWith('/jormanager/rotatekes', { id: 1, spendingPassword: 'valid-pass' })
   })
 
   it('opens the add node wizard for a child pool without draft setup context', () => {
