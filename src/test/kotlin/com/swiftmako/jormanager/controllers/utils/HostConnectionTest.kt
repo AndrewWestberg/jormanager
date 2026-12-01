@@ -155,7 +155,7 @@ class HostConnectionTest {
 //            Moshi
 //                .Builder()
 //                .add(BigIntegerAdapter)
-//                .add(JodaDateTimeAdapter())
+//                .add(OffsetDateTime::class.java, OffsetDateTimeAdapter())
 //                .build()
 //        val queryTipAdapter = moshi.adapter(QueryTip::class.java)
 //        val protocolParamsAdapter = moshi.adapter(ProtocolParameters::class.java)

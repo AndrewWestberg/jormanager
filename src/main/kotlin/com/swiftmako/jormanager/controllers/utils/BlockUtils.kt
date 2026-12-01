@@ -8,8 +8,12 @@ import com.swiftmako.jormanager.nodeclient.protocols.chainsync.MsgRollForwardAda
 import com.swiftmako.jormanager.utils.CardanoNetworkEpochs
 import com.swiftmako.jormanager.utils.Blake2b
 import com.swiftmako.jormanager.utils.CardanoLeaderElection
-import org.joda.time.DateTime
-import org.joda.time.format.DateTimeFormat
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicReference
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
@@ -18,9 +22,6 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.beans.factory.config.ConfigurableBeanFactory
 import org.springframework.context.annotation.Scope
 import org.springframework.stereotype.Component
-import java.math.BigDecimal
-import java.math.RoundingMode
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.getOrSet
 import kotlin.experimental.xor
 import kotlin.math.abs
@@ -35,7 +36,7 @@ class BlockUtils
     ) {
         final val log: Logger = LoggerFactory.getLogger("BlockUtils")
 
-        private val dateTimeFormat = DateTimeFormat.forPattern("yyyy-MM-dd'T'hh:mm:ss.SSS a z")
+        private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'hh:mm:ss.SSS a z")
 
         init {
             SodiumLibrary.setLibraryPath(libsodiumPath)
@@ -88,7 +89,7 @@ class BlockUtils
             shelley: GenesisShelley,
             absoluteSlot: Long
         ): String {
-            val networkStartTime = DateTime(byron.startTime * 1000L)
+            val networkStartTime = Instant.ofEpochSecond(byron.startTime)
             val shelleyTransitionEpoch = getShelleyTransitionEpoch(byron, shelley)
             val byronEpochLength = 10L * byron.protocolConsts.k
 
@@ -98,7 +99,9 @@ class BlockUtils
             val byronSecs = (byron.blockVersionData.slotDuration * byronSlots) / 1000L
             val shelleySecs = shelleySlots * shelley.slotLength
 
-            return dateTimeFormat.print(networkStartTime.plusSeconds((byronSecs + shelleySecs).toInt()))
+            return dateTimeFormat.format(
+                networkStartTime.plusSeconds(byronSecs + shelleySecs).atZone(ZoneId.systemDefault())
+            )
         }
 
         fun getFirstSlotOfEpoch(

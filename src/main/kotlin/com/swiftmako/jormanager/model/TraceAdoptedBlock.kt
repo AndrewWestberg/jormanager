@@ -3,12 +3,11 @@ package com.swiftmako.jormanager.model
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import com.swiftmako.jormanager.utils.toLocalTimeString
-import org.joda.time.DateTime
-import org.joda.time.DateTimeZone
+import java.time.OffsetDateTime
 
 @JsonClass(generateAdapter = true)
 data class TraceAdoptedBlock(
-    @param:Json(name = "at") val at: DateTime,
+    @param:Json(name = "at") val at: OffsetDateTime,
     @param:Json(name = "env") val env: String,
     @param:Json(name = "data") val data: AdoptedBlockVal,
     @param:Json(name = "host") val host: String
