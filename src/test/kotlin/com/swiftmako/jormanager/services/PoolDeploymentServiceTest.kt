@@ -37,7 +37,6 @@ class PoolDeploymentServiceTest {
             hostname = "example",
             sshUser = "operator",
             nodeHomePath = "/nodes",
-            jcliPath = null,
         )
 
     private val parentNode =

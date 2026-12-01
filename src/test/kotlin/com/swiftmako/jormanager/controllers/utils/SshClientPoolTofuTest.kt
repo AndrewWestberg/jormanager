@@ -56,7 +56,6 @@ class SshClientPoolTofuTest {
             sshPort = 2222,
             sshPemPath = "/home/cardano/.ssh/id_ed25519",
             nodeHomePath = "/opt/cardano",
-            jcliPath = null
         )
 
     @AfterEach

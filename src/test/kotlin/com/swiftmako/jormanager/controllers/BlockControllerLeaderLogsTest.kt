@@ -287,7 +287,6 @@ class BlockControllerLeaderLogsTest {
             hostname = "synthetic-host",
             sshUser = "unused",
             nodeHomePath = "/unused",
-            jcliPath = null,
         )
         val node = Node(
             id = 1,

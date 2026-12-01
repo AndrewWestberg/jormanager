@@ -6,8 +6,11 @@ import { generateUUID, lovelaceToAda } from '@/utils/filters'
 import JSONBIG from 'json-bigint'
 import type {
   Host,
+  HostDefaultsData,
+  HostDeleteResult,
   HostKeyMismatchAlert,
   HostFingerprintResult,
+  HostPreflightResult,
   Node,
   DisplayNode,
   Block,
@@ -75,6 +78,7 @@ interface JorManagerState {
   appVersion: string
   mp: boolean
   minUTxOValue: number
+  localUser: string
 
   // Toast notifications
   toastError: Toast | null
@@ -143,6 +147,7 @@ export const useJorManagerStore = defineStore('jormanager', {
     appVersion: '---',
     mp: false,
     minUTxOValue: 1000000,
+    localUser: '',
 
     // Toast notifications
     toastError: null,
@@ -431,6 +436,7 @@ export const useJorManagerStore = defineStore('jormanager', {
       this.nodeIndexStatus = {}
       this.nodeIndexRequests = {}
       this.requestHosts()
+      this.requestHostDefaults()
       this.requestNodes()
     },
 
@@ -440,6 +446,8 @@ export const useJorManagerStore = defineStore('jormanager', {
         case 'pool_retirement_submit':
         case 'createnode':
         case 'host_fingerprint_updated':
+        case 'host_preflight':
+        case 'host_deleted':
         case 'leios_key_prepared':
         case 'leios_key_imported':
         case 'leios_key_installation':
@@ -459,6 +467,26 @@ export const useJorManagerStore = defineStore('jormanager', {
               this.toastSuccess = { title: 'SSH Host Key Updated', message: result.message }
             } else if (message.exception) {
               this.toastError = { title: 'SSH Host Key Error', message: message.exception.message }
+            }
+          }
+          if (message.type === 'host_preflight') {
+            const result = message.data as HostPreflightResult | undefined
+            if (result?.message) {
+              if (result.message.toLowerCase().includes('unreachable')) {
+                this.toastWarn = { title: 'Host Preflight', message: result.message }
+              } else {
+                this.toastSuccess = { title: 'Host Preflight', message: result.message }
+              }
+            } else if (message.exception) {
+              this.toastError = { title: 'Host Preflight Error', message: message.exception.message }
+            }
+          }
+          if (message.type === 'host_deleted') {
+            const result = message.data as HostDeleteResult | undefined
+            if (result?.message) {
+              this.toastSuccess = { title: 'Host Deleted', message: result.message }
+            } else if (message.exception) {
+              this.toastError = { title: 'Delete Host Error', message: message.exception.message }
             }
           }
           const data = message.data as { requestId: string; nodeId?: unknown; hostId?: unknown; action?: unknown; keyId?: unknown; networkKey?: string; target?: Record<string, unknown> } | undefined
@@ -524,6 +552,13 @@ export const useJorManagerStore = defineStore('jormanager', {
             this.hosts = message.data as Host[]
           }
           break
+        case 'host_defaults': {
+          const defaults = message.data as HostDefaultsData | undefined
+          if (typeof defaults?.localUser === 'string' && defaults.localUser.trim()) {
+            this.localUser = defaults.localUser.trim()
+          }
+          break
+        }
         case 'host_key_mismatch': {
           const alert = message.data as HostKeyMismatchAlert | undefined
           if (alert) {
@@ -724,6 +759,9 @@ export const useJorManagerStore = defineStore('jormanager', {
       this.appVersion = data.version
       this.mp = data.mp
       this.minUTxOValue = data.minUTxOValue
+      if (typeof data.localUser === 'string' && data.localUser.trim()) {
+        this.localUser = data.localUser.trim()
+      }
     },
 
     setBlocks(blocks: Block[]) {
@@ -1037,12 +1075,36 @@ export const useJorManagerStore = defineStore('jormanager', {
       this.sendMessage('/jormanager/hosts')
     },
 
+    requestHostDefaults() {
+      this.sendMessage('/jormanager/host/defaults')
+    },
+
     requestNodes() {
       this.sendMessage('/jormanager/nodes')
     },
 
     addHost(host: Host) {
       this.sendMessage('/jormanager/addhost', host)
+    },
+
+    runHostPreflight(requestId: string, hostId?: number | null): Promise<HostPreflightResult> {
+      const payload: Record<string, unknown> = { requestId }
+      if (hostId != null) {
+        payload.hostId = hostId
+      }
+      return this.socketRequest<HostPreflightResult>(
+        '/jormanager/host/preflight',
+        'host_preflight',
+        payload
+      )
+    },
+
+    deleteHost(requestId: string, hostId: number, spendingPassword: string): Promise<HostDeleteResult> {
+      return this.socketRequest<HostDeleteResult>(
+        '/jormanager/host/delete',
+        'host_deleted',
+        { requestId, hostId, spendingPassword }
+      )
     },
 
     updateHostFingerprint(

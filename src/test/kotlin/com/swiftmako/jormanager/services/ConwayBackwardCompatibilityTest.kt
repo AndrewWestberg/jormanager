@@ -128,7 +128,7 @@ class ConwayBackwardCompatibilityTest {
         val walletUtils = mockk<WalletUtils>()
         val eras = mockk<CardanoRepository>()
         val snapshots = mockk<ProtocolParametersRepository>()
-        val host = Host(1L, "local", "/bin/cardano-cli", "/bin/cardano-node", "host", "user", nodeHomePath = "/nodes", jcliPath = null)
+        val host = Host(1L, "local", "/bin/cardano-cli", "/bin/cardano-node", "host", "user", nodeHomePath = "/nodes")
         val observer =
             Node(
                 id = 1L,
@@ -364,7 +364,7 @@ class ConwayBackwardCompatibilityTest {
 
     @Test
     fun `HostConnection commandWriteSecret allows nested tmp pool directory and rejects traversal`() {
-        val localHost = Host(1L, "local", "/bin/cardano-cli", "/bin/cardano-node", "localhost", "user", nodeHomePath = "/nodes", jcliPath = null)
+        val localHost = Host(1L, "local", "/bin/cardano-cli", "/bin/cardano-node", "localhost", "user", nodeHomePath = "/nodes")
         val connection = HostConnection(localHost)
         val dir = Files.createTempDirectory("jormanager-pool-test-")
         val secretFile = dir.resolve("cold.skey")

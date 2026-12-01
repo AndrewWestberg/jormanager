@@ -8,13 +8,12 @@ vi.mock('sockjs-client', () => ({ default: vi.fn() }))
 function makeHost(overrides: Partial<Host> & Pick<Host, 'hostname'>): Host {
   return {
     type: 'local',
-    sshUser: '',
+    sshUser: 'cardano',
     sshPort: 22,
     sshPemPath: '',
     cardanoCliPath: '/usr/local/bin/cardano-cli',
     cardanoNodePath: '/usr/local/bin/cardano-node',
     nodeHomePath: '/opt/cardano',
-    jcliPath: null,
     ...overrides
   }
 }
@@ -654,5 +653,69 @@ describe('Conway compatibility & defensive websocket handling', () => {
 
     expect(store.nodes).toHaveLength(2)
     expect(send).not.toHaveBeenCalledWith('/jormanager/node/chainstatus', expect.anything())
+  })
+
+  it('populates localUser from host_defaults and version messages and resolves runHostPreflight & deleteHost requests', async () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    store.stompClient = { connected: true } as typeof store.stompClient
+    const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    store.handleMessage({
+      type: 'host_defaults',
+      data: { localUser: 'jormanager' }
+    })
+    expect(store.localUser).toBe('jormanager')
+
+    store.handleMessage({
+      type: 'version',
+      data: { version: '11.5.0', mp: true, minUTxOValue: 1000000, localUser: 'cardano-svc' }
+    })
+    expect(store.localUser).toBe('cardano-svc')
+
+    const preflightReqId = '00000000-0000-4000-8000-000000000010'
+    const preflightPromise = store.runHostPreflight(preflightReqId, 7)
+    expect(send).toHaveBeenCalledWith('/jormanager/host/preflight', {
+      requestId: preflightReqId,
+      hostId: 7
+    })
+    store.handleMessage({
+      type: 'host_preflight',
+      data: {
+        requestId: preflightReqId,
+        hostId: 7,
+        checkedCount: 1,
+        skippedCount: 0,
+        message: 'Preflight completed for relay1.stakepool.io.'
+      }
+    })
+    await expect(preflightPromise).resolves.toMatchObject({
+      requestId: preflightReqId,
+      hostId: 7,
+      checkedCount: 1
+    })
+    expect(store.toastSuccess?.title).toBe('Host Preflight')
+
+    const deleteReqId = '00000000-0000-4000-8000-000000000011'
+    const deletePromise = store.deleteHost(deleteReqId, 7, 'spending-secret')
+    expect(send).toHaveBeenCalledWith('/jormanager/host/delete', {
+      requestId: deleteReqId,
+      hostId: 7,
+      spendingPassword: 'spending-secret'
+    })
+    store.handleMessage({
+      type: 'host_deleted',
+      data: {
+        requestId: deleteReqId,
+        hostId: 7,
+        message: 'Deleted host relay1.stakepool.io.'
+      }
+    })
+    await expect(deletePromise).resolves.toMatchObject({
+      requestId: deleteReqId,
+      hostId: 7
+    })
+    expect(store.toastSuccess?.title).toBe('Host Deleted')
   })
 })

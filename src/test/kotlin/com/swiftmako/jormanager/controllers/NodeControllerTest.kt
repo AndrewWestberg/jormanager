@@ -106,7 +106,6 @@ class NodeControllerTest {
             hostname = "brainy",
             sshUser = "westbam",
             nodeHomePath = "/home/westbam/haskell",
-            jcliPath = "/home/westbam/.cargo/bin/jcli",
         )
 
     private fun createRequest(
@@ -392,7 +391,6 @@ class NodeControllerTest {
                 hostname = "observer-host",
                 sshUser = "operator",
                 nodeHomePath = "/srv/observer",
-                jcliPath = null,
             )
         val baseNode =
             Node(
@@ -514,7 +512,6 @@ class NodeControllerTest {
                 hostname = "observer-host",
                 sshUser = "operator",
                 nodeHomePath = "/srv/observer",
-                jcliPath = null,
             )
         val coreNode =
             Node(
@@ -1305,7 +1302,6 @@ class NodeControllerTest {
                 hostname = "localhost",
                 sshUser = "user",
                 nodeHomePath = "/nodes",
-                jcliPath = null,
             )
         // defaultNode intentionally points to non-existent genesis IDs (901/902) to prove rotateKes reads node's genesis!
         val defaultNode =
@@ -1546,7 +1542,6 @@ class NodeControllerTest {
                                 hostname = "brainy",
                                 sshUser = "westbam",
                                 nodeHomePath = "/home/westbam/haskell",
-                                jcliPath = "/home/westbam/.cargo/bin/jcli"
                             )
                     },
                 fileRepository = mockk(relaxed = true),

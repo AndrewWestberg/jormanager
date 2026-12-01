@@ -38,7 +38,6 @@ class LeiosObservationServiceTest {
         hostname = "core.example",
         sshUser = "operator",
         nodeHomePath = "/nodes",
-        jcliPath = null,
     )
     private val coreNode = Node(
         id = 2,

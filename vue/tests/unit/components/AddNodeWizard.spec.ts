@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AddNodeWizard from '@/components/AddNodeWizard.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
@@ -128,6 +128,62 @@ describe('node file selection', () => {
     expect(payload).not.toHaveProperty('keyId')
     expect(wrapper.emitted('hide-add-node-wizard')).toHaveLength(1)
     emitter.off('show-spending-password-modal', prompt)
+    wrapper.unmount()
+  })
+
+  it('displays persisted target host sudo readiness badges on the review step', async () => {
+    const store = useJorManagerStore()
+    store.hosts = [
+      {
+        id: 1,
+        type: 'remote',
+        hostname: 'relay1.pool.io',
+        sshUser: 'cardano',
+        sshPort: 22,
+        sshPemPath: '/home/cardano/.ssh/id_ed25519',
+        cardanoCliPath: '/usr/local/bin/cardano-cli',
+        cardanoNodePath: '/usr/local/bin/cardano-node',
+        nodeHomePath: '/opt/cardano',
+        reachable: true,
+        systemdActive: true,
+        passwordlessSudo: true
+      },
+      {
+        id: 2,
+        type: 'local',
+        hostname: 'localhost',
+        sshUser: 'cardano',
+        sshPort: 22,
+        sshPemPath: '',
+        cardanoCliPath: '/usr/local/bin/cardano-cli',
+        cardanoNodePath: '/usr/local/bin/cardano-node',
+        nodeHomePath: '/opt/cardano',
+        reachable: true,
+        systemdActive: true,
+        passwordlessSudo: false
+      }
+    ]
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+
+    const wrapper = mount(AddNodeWizard, {
+      global: {
+        stubs: {
+          'font-awesome-icon': true,
+          StepWizard: {
+            template: '<div><slot name="review" /></div>'
+          }
+        }
+      }
+    })
+    const state = wrapper.vm as unknown as WizardState
+    state.formNode.host = 1
+    await nextTick()
+    expect(wrapper.find('[data-testid="wizard-sudo-status-badge"]').text()).toBe('NOPASSWD Sudo Ready')
+
+    state.formNode.host = 2
+    await nextTick()
+    expect(wrapper.find('[data-testid="wizard-sudo-status-badge"]').text()).toBe('Sudo Password Required')
     wrapper.unmount()
   })
 })

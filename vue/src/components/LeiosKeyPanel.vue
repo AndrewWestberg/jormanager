@@ -276,12 +276,69 @@
       v-if="!isNonDijkstraEra"
       class="jm-sub-panel mb-3"
     >
+      <div
+        v-if="targetHost"
+        class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2"
+        data-testid="leios-host-preflight-readiness"
+      >
+        <span class="small text-secondary">
+          Target host: <code class="jm-mono">{{ targetHost.hostname }}</code>
+        </span>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+          <span
+            v-if="targetHost.reachable === true"
+            class="jm-pill jm-pill-emerald"
+          >
+            Reachable
+          </span>
+          <span
+            v-else-if="targetHost.reachable === false"
+            class="jm-pill jm-pill-rose"
+          >
+            Unreachable
+          </span>
+          <span
+            v-if="targetHost.systemdActive === true"
+            class="jm-pill jm-pill-emerald"
+          >
+            systemd Active
+          </span>
+          <span
+            v-else-if="targetHost.systemdActive === false"
+            class="jm-pill jm-pill-amber"
+          >
+            systemd Inactive
+          </span>
+          <span
+            v-if="targetHost.passwordlessSudo === true"
+            class="jm-pill jm-pill-emerald"
+            data-testid="leios-sudo-status-badge"
+          >
+            NOPASSWD Sudo Ready
+          </span>
+          <span
+            v-else-if="targetHost.passwordlessSudo === false"
+            class="jm-pill jm-pill-amber"
+            data-testid="leios-sudo-status-badge"
+          >
+            Sudo Password Required
+          </span>
+          <span
+            v-else
+            class="jm-pill jm-pill-slate"
+            data-testid="leios-sudo-status-badge"
+          >
+            Sudo Unverified
+          </span>
+        </div>
+      </div>
       <label class="form-label d-block mb-1">
         Sudo password for installation (if needed)
         <input
           v-model="sudoPassword"
           class="form-control mt-1"
           type="password"
+          :placeholder="targetHost?.passwordlessSudo === true ? 'Optional — NOPASSWD sudo verified' : (targetHost?.passwordlessSudo === false ? 'Enter sudo password (required on this host)' : '')"
           autocomplete="off"
         >
       </label>
@@ -393,6 +450,11 @@ const emitter = useEventBus()
 const node = computed(() => store.nodes.find(item => item.id === props.nodeId) as
   | (typeof store.nodes[number] & { hostId: number; poolId?: string | null })
   | undefined)
+const targetHost = computed(() =>
+  (node.value?.hostId != null ? store.hosts.find(item => item.id === node.value?.hostId) : null) ??
+  node.value?.host ??
+  null
+)
 
 type KeyView = {
   keyId: number | null

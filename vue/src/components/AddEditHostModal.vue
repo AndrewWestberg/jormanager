@@ -63,10 +63,16 @@
                 <BFormInput
                   id="ssh-user-input"
                   v-model="formHost.sshUser"
-                  placeholder="e.g. ec2-user"
+                  :placeholder="isFormRemote ? 'e.g. ec2-user' : (localUser || 'e.g. cardano')"
                   class="jm-mono"
-                  :required="isFormRemote"
+                  required
                 />
+                <small
+                  v-if="!isFormRemote"
+                  class="text-secondary d-block mt-1"
+                >
+                  Systemd node services run under this local account.
+                </small>
               </BFormGroup>
             </div>
             <div
@@ -357,19 +363,6 @@
                 />
               </BFormGroup>
             </div>
-            <div class="col-12">
-              <BFormGroup
-                label="ITN JCLI Path (Optional)"
-                label-for="jcli-input"
-              >
-                <BFormInput
-                  id="jcli-input"
-                  v-model="formHost.jcliPath"
-                  placeholder="e.g. /home/<username>/.cargo/bin/jcli"
-                  class="jm-mono"
-                />
-              </BFormGroup>
-            </div>
           </div>
         </div>
       </BForm>
@@ -406,7 +399,7 @@ interface ModalFingerprintActionPayload {
 const MODAL_FINGERPRINT_CONFIRM_ACTION = 'modal-host-fingerprint-action'
 
 const store = useJorManagerStore()
-const { hosts, toastSuccess } = storeToRefs(store)
+const { hosts, localUser, toastSuccess } = storeToRefs(store)
 const emitter = useEventBus()
 
 const editHostFormRef = ref<InstanceType<typeof BForm> | null>(null)
@@ -426,7 +419,6 @@ interface HostForm {
   cardanoCliPath: string
   cardanoNodePath: string
   nodeHomePath: string
-  jcliPath: string | null
   sshFingerprint?: string | null
   sshMismatchFingerprint?: string | null
 }
@@ -440,7 +432,6 @@ const defaultFormHost: HostForm = {
   cardanoCliPath: '',
   cardanoNodePath: '',
   nodeHomePath: '',
-  jcliPath: null,
   sshFingerprint: null,
   sshMismatchFingerprint: null
 }
@@ -448,7 +439,7 @@ const defaultFormHost: HostForm = {
 const formHost = ref<HostForm>({ ...defaultFormHost })
 
 const isFormRemote = computed(() => formHost.value.type === 'remote')
-const userFormLabel = computed(() => isFormRemote.value ? 'SSH User' : 'User')
+const userFormLabel = computed(() => isFormRemote.value ? 'SSH User' : 'Runtime User')
 
 const liveHost = computed(() => {
   if (formHost.value.id == null) return null
@@ -493,14 +484,31 @@ function reportFormValidity() {
   }
 }
 
+function applyLocalHostDefaults() {
+  if (formHost.value.type !== 'local') return
+  if (!formHost.value.hostname.trim()) {
+    formHost.value.hostname = 'localhost'
+  }
+  if (!formHost.value.sshUser.trim() && localUser.value.trim()) {
+    formHost.value.sshUser = localUser.value.trim()
+  }
+}
+
 function clickAddHost() {
   clearFormHost()
+  if (!localUser.value && store.connected) {
+    store.requestHostDefaults()
+  }
   isVisible.value = true
 }
 
 function clickEditHost(host: Host) {
   clearFormHost()
+  if (!localUser.value && store.connected) {
+    store.requestHostDefaults()
+  }
   formHost.value = cloneDeep(host) as HostForm
+  applyLocalHostDefaults()
   isVisible.value = true
 }
 
@@ -568,17 +576,51 @@ async function handleConfirmedModalFingerprint(event: unknown) {
 function handleValidateAndSave(event?: Event) {
   if (event) event.preventDefault()
 
+  formHost.value.hostname = formHost.value.hostname.trim()
+  formHost.value.sshUser = formHost.value.sshUser.trim()
+  formHost.value.sshPemPath = isFormRemote.value ? formHost.value.sshPemPath.trim() : ''
+  formHost.value.cardanoCliPath = formHost.value.cardanoCliPath.trim()
+  formHost.value.cardanoNodePath = formHost.value.cardanoNodePath.trim()
+  formHost.value.nodeHomePath = formHost.value.nodeHomePath.trim()
+
   if (!checkFormValidity()) {
     reportFormValidity()
     return
   }
-  store.addHost(formHost.value as Host)
+  if (!formHost.value.hostname || !formHost.value.sshUser) {
+    store.toastError = {
+      title: 'Host Validation Error',
+      message: isFormRemote.value
+        ? 'Hostname and SSH user are required.'
+        : 'Hostname and local runtime user are required.'
+    }
+    return
+  }
+  store.addHost({
+    ...formHost.value,
+    sshPort: isFormRemote.value ? Number(formHost.value.sshPort) || 22 : 22
+  } as Host)
 }
 
 function handleSubmitAddHost(event: BvTriggerableEvent | Event) {
   event.preventDefault()
   handleValidateAndSave()
 }
+
+watch(() => formHost.value.type, (nextType) => {
+  if (nextType === 'local') {
+    if (!localUser.value && store.connected) {
+      store.requestHostDefaults()
+    }
+    applyLocalHostDefaults()
+  }
+})
+
+watch(localUser, () => {
+  if (isVisible.value) {
+    applyLocalHostDefaults()
+  }
+})
 
 watch(toastSuccess, (toast) => {
   if (toast?.title === 'Host Saved') {

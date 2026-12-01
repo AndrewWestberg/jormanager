@@ -14,8 +14,7 @@ const localHost = {
   sshPemPath: '',
   cardanoCliPath: '/usr/bin/cardano-cli',
   cardanoNodePath: '/usr/bin/cardano-node',
-  nodeHomePath: '/srv/cardano',
-  jcliPath: null
+  nodeHomePath: '/srv/cardano'
 }
 
 const remoteHost = {
@@ -27,8 +26,7 @@ const remoteHost = {
   sshPemPath: '',
   cardanoCliPath: '/usr/bin/cardano-cli',
   cardanoNodePath: '/usr/bin/cardano-node',
-  nodeHomePath: '/srv/cardano',
-  jcliPath: null
+  nodeHomePath: '/srv/cardano'
 }
 
 describe('tracing utils', () => {

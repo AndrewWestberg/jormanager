@@ -33,7 +33,7 @@ class LeiosInstallationServiceTest {
     private val eras = mockk<CardanoRepository>()
     private val jdbc = mockk<JdbcTemplate>()
     private val service = LeiosInstallationService(nodes, hosts, keys, files, installations, wallet, eras, jdbc, ObjectMapper())
-    private val host = Host(id = 1, type = "remote", cardanoCliPath = "/bin/cardano-cli", cardanoNodePath = "/bin/cardano-node", hostname = "example", sshUser = "operator", nodeHomePath = "/nodes", jcliPath = null)
+    private val host = Host(id = 1, type = "remote", cardanoCliPath = "/bin/cardano-cli", cardanoNodePath = "/bin/cardano-node", hostname = "example", sshUser = "operator", nodeHomePath = "/nodes")
     private val node = Node(id = 2, hostId = 1, color = "", type = "core", processorThreads = 1, name = "core", listen = "127.0.0.1", port = 3001, promPort = 12798, genesisByronFileId = 1, genesisShelleyFileId = 2, genesisAlonzoFileId = 3, genesisConwayFileId = 4, configFileId = 5, poolId = "pool", isDefault = false)
     private val publicKey = ByteArray(96) { 1 }
     private val key = LeiosVotingKey(id = 7, networkKey = "network", poolId = "pool", publicKey = publicKey, proof = ByteArray(48), signingFileId = 8, preparedAt = Instant.now(), validationProvenance = "fixture")

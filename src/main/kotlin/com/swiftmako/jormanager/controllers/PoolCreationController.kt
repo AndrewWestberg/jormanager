@@ -199,9 +199,6 @@ class PoolCreationService(
             ?.takeIf { it.isNotEmpty() }
         if (importedSecret != null) {
             require(!importedPublic.isNullOrBlank()) { "ITN public key is required" }
-            val itnHost = if (!targetHost.jcliPath.isNullOrBlank()) targetHost else observerHost
-            val jcli = requireNotNull(itnHost.jcliPath) { "jcli is required for the ITN witness" }
-            checkSafePath(jcli)
         }
     }
 

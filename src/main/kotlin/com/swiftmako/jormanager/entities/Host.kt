@@ -33,12 +33,32 @@ data class Host(
     val sshPemPath: String = "",
     @Column(name = "node_home_path")
     val nodeHomePath: String,
-    @Column(name = "jcli_path")
-    val jcliPath: String?,
     @Column(name = "ssh_fingerprint")
     val sshFingerprint: String? = null,
     @Column(name = "ssh_mismatch_fingerprint")
-    val sshMismatchFingerprint: String? = null
+    val sshMismatchFingerprint: String? = null,
+    @Column(name = "reachable")
+    val reachable: Boolean? = null,
+    @Column(name = "os_release")
+    val osRelease: String? = null,
+    @Column(name = "systemd_active")
+    val systemdActive: Boolean? = null,
+    @Column(name = "systemd_version")
+    val systemdVersion: String? = null,
+    @Column(name = "passwordless_sudo")
+    val passwordlessSudo: Boolean? = null,
+    @Column(name = "cardano_node_version")
+    val cardanoNodeVersion: String? = null,
+    @Column(name = "cardano_cli_version")
+    val cardanoCliVersion: String? = null,
+    @Column(name = "node_home_exists")
+    val nodeHomeExists: Boolean? = null,
+    @Column(name = "ssh_latency_ms")
+    val sshLatencyMs: Long? = null,
+    @Column(name = "last_checked_at")
+    val lastCheckedAt: Long? = null,
+    @Column(name = "preflight_error")
+    val preflightError: String? = null
 ) {
     @get:JsonIgnore
     @get:Transient

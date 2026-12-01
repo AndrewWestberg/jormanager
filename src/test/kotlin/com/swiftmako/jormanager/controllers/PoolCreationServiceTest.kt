@@ -56,7 +56,6 @@ class PoolCreationServiceTest {
             hostname = "localhost",
             sshUser = "operator",
             nodeHomePath = "/nodes",
-            jcliPath = null,
         )
 
     private val observer =

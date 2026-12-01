@@ -10,9 +10,37 @@ export interface Host {
   cardanoCliPath: string
   cardanoNodePath: string
   nodeHomePath: string
-  jcliPath: string | null
   sshFingerprint?: string | null
   sshMismatchFingerprint?: string | null
+  reachable?: boolean | null
+  osRelease?: string | null
+  systemdActive?: boolean | null
+  systemdVersion?: string | null
+  passwordlessSudo?: boolean | null
+  cardanoNodeVersion?: string | null
+  cardanoCliVersion?: string | null
+  nodeHomeExists?: boolean | null
+  sshLatencyMs?: number | null
+  lastCheckedAt?: number | null
+  preflightError?: string | null
+}
+
+export interface HostDefaultsData {
+  localUser: string
+}
+
+export interface HostPreflightResult {
+  requestId: string
+  hostId?: number | null
+  checkedCount: number
+  skippedCount: number
+  message: string
+}
+
+export interface HostDeleteResult {
+  requestId: string
+  hostId: number
+  message: string
 }
 
 export interface HostKeyMismatchAlert {
@@ -205,6 +233,7 @@ export interface AppVersionData {
   version: string
   mp: boolean
   minUTxOValue: number
+  localUser?: string
 }
 
 export interface TxFeeData {
