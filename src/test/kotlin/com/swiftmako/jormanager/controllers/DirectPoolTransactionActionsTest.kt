@@ -329,6 +329,7 @@ class DirectPoolTransactionActionsTest {
             WalletTransactionBuilder.CliBody(
                 textEnvelope = """{"type":"TxBodyConway","description":"","cborHex":"81a1021a00029810"}""",
                 txId = "d".repeat(64),
+                fee = BigInteger.valueOf(170_000L),
             )
         every { relays.findByNodeId(1L) } returns listOf(oldRelay)
         every { relays.saveAll(capture(savedRelaysSlot)) } answers { savedRelaysSlot.captured.toList() }
@@ -403,6 +404,7 @@ class DirectPoolTransactionActionsTest {
 
             val result = controller.execute(input)
             assertThat(result.state).isEqualTo("submitted")
+            assertThat(result.fee).isEqualTo("170000")
             assertThat(savedNodeSlot.captured.poolPledge).isEqualTo(BigInteger.valueOf(500_000_000L))
             assertThat(savedNodeSlot.captured.poolCost).isEqualTo(BigInteger.valueOf(345_000_000L))
             assertThat(savedNodeSlot.captured.poolMargin).isEqualTo("0.03")
@@ -557,6 +559,7 @@ class DirectPoolTransactionActionsTest {
             WalletTransactionBuilder.CliBody(
                 textEnvelope = """{"type":"TxBodyConway","description":"","cborHex":"81a1021a00029810"}""",
                 txId = "e".repeat(64),
+                fee = BigInteger.valueOf(170_000L),
             )
 
         val regController =
@@ -636,6 +639,7 @@ class DirectPoolTransactionActionsTest {
                     ),
                 )
             assertThat(updateResult.state).isEqualTo("submitted")
+            assertThat(updateResult.fee).isEqualTo("170000")
             assertThat(updateResult.deposit).isEqualTo("0")
 
             val retireResult =
@@ -649,6 +653,7 @@ class DirectPoolTransactionActionsTest {
                     ),
                 )
             assertThat(retireResult.state).isEqualTo("submitted")
+            assertThat(retireResult.fee).isEqualTo("170000")
             assertThat(retireResult.era).isEqualTo("conway")
         } finally {
             unmockkConstructor(HostConnection::class)
