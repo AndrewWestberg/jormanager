@@ -1,13 +1,7 @@
 package com.swiftmako.jormanager.controllers
 
-import tools.jackson.databind.DeserializationFeature
-import tools.jackson.databind.ObjectMapper
-import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
-import com.swiftmako.jormanager.entities.Host
-import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
-import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -16,27 +10,28 @@ import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
-import com.swiftmako.jormanager.utils.CborSpans
-import java.math.BigInteger
 import java.util.UUID
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.messaging.handler.annotation.MessageMapping
 import org.springframework.messaging.handler.annotation.SendTo
 import org.springframework.stereotype.Controller
+import tools.jackson.databind.ObjectMapper
 
 @Controller
 class PoolRetirementController(
     private val json: ObjectMapper,
     private val nodes: NodeRepository,
-    private val hosts: HostRepository,
+    hosts: HostRepository,
     private val files: FileRepository,
-    private val wallets: WalletRepository,
+    wallets: WalletRepository,
     private val eras: CardanoRepository,
     private val walletUtils: WalletUtils,
-    private val builder: WalletTransactionBuilder,
-    private val parameters: ProtocolParametersRepository,
+    builder: WalletTransactionBuilder,
+    parameters: ProtocolParametersRepository,
     private val ledger: LedgerDao,
 ) {
+    private val cli = AdminCliTransactionSupport(json, nodes, hosts, files, wallets, eras, parameters, walletUtils, builder, ledger)
+
     data class SubmitRequest(
         val requestId: String,
         val nodeId: Long,
@@ -59,73 +54,24 @@ class PoolRetirementController(
         val state: String
     )
 
-    private data class Target(
-        val observer: Node,
-        val pool: Node,
-        val host: Host,
-        val connection: HostConnection,
-        val era: String,
-        val network: List<String>,
-        val magic: String,
-        val socket: String
-    )
-
-    private fun target(poolId: Long): Target {
-        val observer = requireNotNull(nodes.findDefault()) { "Observer not found" }
-        val pool = requireNotNull(nodes.findByIdOrNull(poolId)) { "Pool not found" }
-        require(!pool.isDeleted && !pool.poolId.isNullOrBlank()) { "Target is not a managed pool" }
-        require(eras.networkKey(pool) == eras.networkKey(observer)) { "Pool and observer are on different networks" }
-        val host = requireNotNull(hosts.findByIdOrNull(observer.hostId)) { "Observer host not found" }
-        val genesis = json.readTree(requireNotNull(files.findByIdOrNull(observer.genesisShelleyFileId)).content)
-        val network = when (genesis.path("networkId").asString().lowercase()) {
-            "testnet" -> {
-                val magic = genesis.path("networkMagic").asString()
-                require(magic.matches(Regex("[0-9]+"))) { "Invalid testnet network magic" }
-                listOf("--testnet-magic", magic)
-            }
-            "mainnet" -> listOf("--mainnet")
-            else -> throw IllegalArgumentException("Network ID unavailable")
-        }
-        val magic = network.joinToString(" ")
-        val socket = "--socket-path ${host.nodeHomePath}/${observer.name}/db/socket"
-        val era = eras.getEra(host, observer, magic, socket)
-        return Target(observer, pool, host, HostConnection(host, observer), era, network, magic, socket)
-    }
-
-    private fun cmd(
-        t: Target,
-        args: List<String>
-    ): String = t.connection.commandArgs(args).trim()
-
-    private fun query(
-        t: Target,
-        vararg args: String
-    ): String =
-        cmd(
-            t,
-            listOf(t.host.cardanoCliPath, t.era, "query") + args + t.network +
-                listOf("--socket-path", "${t.host.nodeHomePath}/${t.observer.name}/db/socket", "--output-json")
-        )
-
     fun execute(input: SubmitRequest): Result {
         require(walletUtils.isValidSpendingPassword(input.spendingPassword)) { "Invalid spending password" }
         UUID.fromString(input.requestId)
         require(input.retireEpoch.matches(Regex("0|[1-9][0-9]*"))) { "Invalid retirement epoch" }
         val epoch = input.retireEpoch.toLong()
         val observer = requireNotNull(nodes.findDefault()) { "Observer not found" }
-        val pool = requireNotNull(nodes.findByIdOrNull(input.nodeId)) { "Pool not found" }
-        require(!pool.isDeleted && !pool.poolId.isNullOrBlank()) { "Target is not a managed pool" }
+        val initialPool = requireNotNull(nodes.findByIdOrNull(input.nodeId)) { "Pool not found" }
+        require(!initialPool.isDeleted && !initialPool.poolId.isNullOrBlank()) { "Target is not a managed pool" }
         val network = eras.networkKey(observer)
-        require(eras.networkKey(pool) == network) { "Pool and observer are on different networks" }
+        require(eras.networkKey(initialPool) == network) { "Pool and observer are on different networks" }
         return ledger.withSubmissionLock(network) {
-            val t = target(input.nodeId)
+            val t = cli.resolveTarget(poolId = input.nodeId, requireObserverNotDeleted = false, strictGenesis = true)
             require(eras.networkKey(t.observer) == network) { "Observer network changed" }
-            val payer = requireNotNull(wallets.findByIdOrNull(input.feePayerAccountId)) { "Fee payer not found" }
-            require(!payer.deleted && payer.paymentSkey != null) { "Fee payer cannot sign" }
-            val params = parameters.query(t.host, t.observer, t.connection, t.era, t.magic, t.socket)
-            val tip = json.readTree(query(t, "tip"))
-            val current = tip.path("epoch").takeIf { it.isIntegralNumber && it.canConvertToLong() }?.asLong()
-                ?: throw IllegalStateException("Current epoch unavailable")
+            val pool = t.requiredPool
+            val payer = cli.resolveFeePayer(input.feePayerAccountId, requirePayerNotDeleted = true)
+            val params = cli.queryProtocolParameters(t)
+            val tip = json.readTree(cli.query(t, "tip"))
+            val current = cli.parseTipEpoch(tip)
             val maximum = json
                 .readTree(params)
                 .path("poolRetireMaxEpoch")
@@ -133,32 +79,17 @@ class PoolRetirementController(
                 ?.asLong()
                 ?: throw IllegalStateException("Retirement limit unavailable")
             require(epoch > current && epoch - current <= maximum) { "Retirement epoch outside current permitted interval" }
-            val slot = tip.path("slot")
-            require(
-                slot.isIntegralNumber && slot.canConvertToLong() && slot.asLong() >= 0 &&
-                    tip.path("era").asString().equals(t.era, true) && tip.path("hash").asString().matches(Regex("[0-9a-fA-F]{64}"))
-            ) { "Current slot unavailable" }
-            val poolState = json
-                .reader()
-                .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-                .readTree(query(t, "pool-state", "--stake-pool-id", requireNotNull(t.pool.poolId)))
-            com.swiftmako.jormanager.services.PoolStateParser.parseRegistered(
-                poolState = poolState,
-                expectedPoolId = requireNotNull(t.pool.poolId),
-                missingDepositMessage = "Pool registration or deposit unavailable",
-            )
-            val utxos = walletUtils.getUtxos(t.host, t.connection, t.magic, t.socket, t.era, payer.paymentAddr)
-            require(utxos.isNotEmpty()) { "Available fee payer inputs unavailable" }
+            val validUntil = cli.parseValidatedTipExpiry(t, tip)
+            cli.queryRegisteredPoolState(t, missingDepositMessage = "Pool registration or deposit unavailable")
+            val utxos = cli.queryFeePayerUtxos(t, payer)
             val prefix = "/tmp/jormanager-pool-${UUID.randomUUID()}"
             val key = "$prefix.vkey"
             val cert = "$prefix.cert"
             val body = "$prefix.body"
             val protocolPath = "$prefix.protocol.json"
-            val signed = "$prefix.signed"
-            val paths = mutableListOf(key, cert, body, protocolPath, signed)
             try {
-                t.connection.commandWriteFile(key, requireNotNull(files.findByIdOrNull(t.pool.coreVKeyId)).content)
-                cmd(
+                t.connection.commandWriteFile(key, requireNotNull(files.findByIdOrNull(pool.coreVKeyId)).content)
+                cli.cmd(
                     t,
                     listOf(
                         t.host.cardanoCliPath,
@@ -170,64 +101,36 @@ class PoolRetirementController(
                         "--epoch",
                         input.retireEpoch,
                         "--out-file",
-                        cert
-                    )
+                        cert,
+                    ),
                 )
-                val validUntil = Math.addExact(slot.asLong(), 21600L)
-                val inputs = builder.selectAdminInputs(utxos, payer.paymentAddr, params, validUntil, 2, 128)
-                t.connection.commandWriteFile(protocolPath, params)
-                val built = builder.build(
-                    t.host,
-                    t.connection,
-                    t.era,
-                    inputs,
-                    emptyList(),
-                    payer.paymentAddr,
-                    extraArgs = listOf("--certificate-file", cert),
+                val built = cli.buildAdminTransaction(
+                    target = t,
+                    payer = payer,
+                    utxos = utxos,
                     protocolParameters = params,
                     protocolPath = protocolPath,
-                    witnessCount = 2,
                     bodyPath = body,
                     validUntil = validUntil,
-                    referenceScriptSize = walletUtils.queryReferenceScriptSize(t.host, t.connection, t.magic, t.socket, t.era, inputs)
+                    witnessCount = 2,
+                    extraPayloadBytes = 128,
+                    extraArgs = listOf("--certificate-file", cert),
                 )
-                val fee = CborSpans
-                    .parse(
-                        json
-                            .readTree(built.textEnvelope)
-                            .path("cborHex")
-                            .asString()
-                            .hexToByteArray()
-                    ).array()
-                    .first()
-                    .entries()
-                    .firstOrNull { it.first.integer() == BigInteger.TWO }
-                    ?.second
-                    ?.integer()
-                    ?: error("Transaction fee unavailable")
-                val keys = listOf(requireNotNull(payer.paymentSkey), requireNotNull(files.findByIdOrNull(t.pool.coreSKeyId)))
-                val keyPaths = keys.mapIndexed { index, file ->
-                    val path = "$prefix.$index.skey"
-                    paths += path
-                    t.connection.commandWriteSecret(path, walletUtils.getSKeyContent(file, input.spendingPassword))
-                    path
+                val keys = listOf(requireNotNull(payer.paymentSkey), requireNotNull(files.findByIdOrNull(pool.coreSKeyId)))
+                cli.signAndSubmit(
+                    target = t,
+                    built = built,
+                    protocolParameters = params,
+                    bodyPath = body,
+                    signedPath = "$prefix.signed",
+                    keyPathPrefix = "$prefix.",
+                    signingKeys = keys,
+                    spendingPassword = input.spendingPassword,
+                ) { submitted ->
+                    Result(input.requestId, submitted.txId, eras.networkKey(t.observer), t.era, input.nodeId, submitted.fee.toString(), "0", "0", "submitted")
                 }
-                val args = mutableListOf(t.host.cardanoCliPath, t.era, "transaction", "sign", "--tx-body-file", body)
-                keyPaths.forEach { args += listOf("--signing-key-file", it) }
-                args += t.network
-                args += listOf("--out-file", signed)
-                cmd(t, args)
-                val envelope = t.connection.commandReadFile(signed)
-                builder.validateSignedEnvelopeSize(envelope, params)
-                cmd(
-                    t,
-                    listOf(t.host.cardanoCliPath, t.era, "transaction", "submit", "--tx-file", signed) + t.network +
-                        listOf("--socket-path", "${t.host.nodeHomePath}/${t.observer.name}/db/socket")
-                )
-                ledger.recordSubmitted(t.host, t.observer, t.era, built.txId, envelope)
-                Result(input.requestId, built.txId, eras.networkKey(t.observer), t.era, input.nodeId, fee.toString(), "0", "0", "submitted")
             } finally {
-                cmd(t, listOf("rm", "-f") + paths)
+                cli.cleanup(t, listOf(key, cert, body, protocolPath))
             }
         }
     }
