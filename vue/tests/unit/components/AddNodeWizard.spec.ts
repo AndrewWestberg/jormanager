@@ -242,4 +242,47 @@ describe('node file selection', () => {
     })
     wrapper.unmount()
   })
+
+  it('disables finish submission while offline and restores submission on reconnect without losing inputs', async () => {
+    const store = useJorManagerStore()
+    store.connected = true
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+    const prompt = vi.fn()
+    emitter.on('show-spending-password-modal', prompt)
+    const wrapper = shallowMount(AddNodeWizard, { global: { stubs: ['font-awesome-icon'] } })
+    const state = wrapper.vm as unknown as WizardState
+    Object.assign(state.formNode, {
+      host: 1,
+      name: 'relay',
+      type: 'relay',
+      listen: '0.0.0.0',
+      port: 3001,
+      processorThreads: 2,
+      genesisByron: 1,
+      genesisShelley: 2,
+      genesisAlonzo: 3,
+      genesisConway: 4,
+      config: 6,
+      topology: 7
+    })
+
+    store.connected = false
+    await nextTick()
+    const stepWizard = wrapper.findComponent({ name: 'StepWizard' })
+    expect(stepWizard.props('finishDisabled')).toBe(true)
+
+    await state.onComplete()
+    expect(prompt).not.toHaveBeenCalled()
+    expect(state.formNode.name).toBe('relay')
+
+    store.connected = true
+    await nextTick()
+    expect(stepWizard.props('finishDisabled')).toBe(false)
+    await state.onComplete()
+    expect(prompt).toHaveBeenCalledTimes(1)
+
+    emitter.off('show-spending-password-modal', prompt)
+    wrapper.unmount()
+  })
 })

@@ -92,7 +92,7 @@
           <BButton
             v-else
             variant="success"
-            :disabled="busy"
+            :disabled="busy || finishDisabled"
             @click="handleFinish"
           >
             <font-awesome-icon
@@ -126,12 +126,14 @@ const props = withDefaults(defineProps<{
   nextText?: string
   finishText?: string
   busy?: boolean
+  finishDisabled?: boolean
 }>(), {
   cancelText: 'Cancel',
   backText: 'Back',
   nextText: 'Next',
   finishText: 'Confirm',
-  busy: false
+  busy: false,
+  finishDisabled: false
 })
 
 const emit = defineEmits<{
@@ -193,7 +195,7 @@ async function goToStep(targetIndex: number) {
 }
 
 async function handleFinish() {
-  if (props.busy) return
+  if (props.busy || props.finishDisabled) return
   if (!(await runStepValidator(currentIndex.value))) return
   emit('complete')
 }

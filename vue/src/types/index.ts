@@ -1,5 +1,7 @@
 // Type definitions for JorManager store
 
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'offline'
+
 export interface Host {
   id?: number
   type: 'local' | 'remote'
