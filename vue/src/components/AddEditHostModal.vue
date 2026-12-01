@@ -384,21 +384,16 @@ import {
   type BvTriggerableEvent
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
 import { generateUUID } from '@/utils/filters'
 import type { Host } from '@/types'
-
-interface ModalFingerprintActionPayload {
-  requestId: string
-  hostId: number
-  action: 'reset' | 'accept' | 'update'
-  fingerprint?: string | null
-}
 
 const MODAL_FINGERPRINT_CONFIRM_ACTION = 'modal-host-fingerprint-action'
 
 const store = useJorManagerStore()
 const { hosts, localUser, toastSuccess } = storeToRefs(store)
+const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
 const editHostFormRef = ref<InstanceType<typeof BForm> | null>(null)
@@ -525,51 +520,53 @@ async function copySavedFingerprint() {
   }
 }
 
-function requestModalFingerprintAction(
+function modalFingerprintActionLabel(action: 'reset' | 'accept' | 'update'): string {
+  switch (action) {
+    case 'accept': return 'Accept SSH Host Key'
+    case 'update': return 'Pin SSH Host Key'
+    case 'reset': return 'Reset SSH Host Key'
+  }
+}
+
+async function requestModalFingerprintAction(
   action: 'reset' | 'accept' | 'update',
   fingerprint?: string | null
 ) {
   if (formHost.value.id == null) return
-  const payload: ModalFingerprintActionPayload = {
-    requestId: generateUUID(),
-    hostId: formHost.value.id,
-    action,
-    fingerprint
-  }
-  emitter.emit('show-spending-password-modal', {
+  const hostId = formHost.value.id
+  const requestId = generateUUID()
+  const currentFp = activeSavedFingerprint.value || activeMismatchFingerprint.value || 'SHA256 fingerprint'
+  const summaryValue = action === 'reset'
+    ? `Clear ${currentFp} (re-pin via TOFU on next connect)`
+    : (fingerprint || 'SHA256 fingerprint')
+  await modalStore.requestConfirmation({
     action: MODAL_FINGERPRINT_CONFIRM_ACTION,
-    data: payload
-  })
-}
-
-async function handleConfirmedModalFingerprint(event: unknown) {
-  const confirmed = event as {
-    action: string
-    password: string
-    originalData?: ModalFingerprintActionPayload
-  }
-  if (confirmed?.action !== MODAL_FINGERPRINT_CONFIRM_ACTION || !confirmed.originalData) return
-  const { requestId, hostId, action, fingerprint } = confirmed.originalData
-  isUpdatingFingerprint.value = true
-  try {
-    const result = await store.updateHostFingerprint(requestId, {
-      hostId,
-      action,
-      fingerprint,
-      spendingPassword: confirmed.password
-    })
-    formHost.value.sshFingerprint = result.sshFingerprint
-    formHost.value.sshMismatchFingerprint = null
-    if (action === 'update') {
-      manualFingerprint.value = ''
-      showManualFingerprint.value = false
+    actionLabel: modalFingerprintActionLabel(action),
+    targetLabel: `${formHost.value.hostname}:${formHost.value.sshPort}`,
+    summaryLabel: 'SSH Fingerprint',
+    summaryValue,
+    summaryTone: 'amber',
+    onAuthorize: async (password) => {
+      isUpdatingFingerprint.value = true
+      try {
+        const result = await store.updateHostFingerprint(requestId, {
+          hostId,
+          action,
+          fingerprint,
+          spendingPassword: password
+        })
+        formHost.value.sshFingerprint = result.sshFingerprint
+        formHost.value.sshMismatchFingerprint = null
+        if (action === 'update') {
+          manualFingerprint.value = ''
+          showManualFingerprint.value = false
+        }
+        store.requestHosts()
+      } finally {
+        isUpdatingFingerprint.value = false
+      }
     }
-    store.requestHosts()
-  } catch {
-    // Error toast is already shown by store.handleMessage
-  } finally {
-    isUpdatingFingerprint.value = false
-  }
+  })
 }
 
 function handleValidateAndSave(event?: Event) {
@@ -637,13 +634,12 @@ onMounted(() => {
   emitter.on('add-host', () => {
     clickAddHost()
   })
-  emitter.on('confirm-spending-password-with-action', handleConfirmedModalFingerprint)
 })
 
 onUnmounted(() => {
+  modalStore.cancelIfAction(MODAL_FINGERPRINT_CONFIRM_ACTION)
   emitter.off('edit-host')
   emitter.off('add-host')
-  emitter.off('confirm-spending-password-with-action', handleConfirmedModalFingerprint)
 })
 </script>
 

@@ -156,6 +156,38 @@ const pendingRequests = new Map<string, {
   timer: number
 }>()
 
+interface LegacyPendingRequest {
+  resolve: (data: string) => void
+  reject: (error: Error) => void
+  timer: number
+  deletingId?: number | null
+}
+
+const pendingLegacyRequests = new WeakMap<object, Map<string, LegacyPendingRequest>>()
+
+function getLegacyMap(key: object): Map<string, LegacyPendingRequest> {
+  let mapRef = pendingLegacyRequests.get(key)
+  if (!mapRef) {
+    mapRef = new Map()
+    pendingLegacyRequests.set(key, mapRef)
+  }
+  return mapRef
+}
+
+function toSafeActionPromise<T>(inner: Promise<T>): Promise<T> {
+  inner.catch(() => {})
+  return {
+    [Symbol.toStringTag]: 'Promise',
+    then: inner.then.bind(inner),
+    catch: inner.catch.bind(inner),
+    finally: inner.finally.bind(inner)
+  }
+}
+
+function settledRejection<T>(error: Error): Promise<T> {
+  return toSafeActionPromise(Promise.reject<T>(error))
+}
+
 type LeiosStatusValue = {
   requestId: string
   target: { nodeId: number; hostId: number; networkKey?: string | null }
@@ -594,6 +626,12 @@ export const useJorManagerStore = defineStore('jormanager', {
           pending.reject(new Error('Disconnected; the operation outcome may be uncertain'))
         }
         pendingRequests.clear()
+        const legacyMap = getLegacyMap(this.$state)
+        for (const pending of legacyMap.values()) {
+          clearTimeout(pending.timer)
+          pending.reject(new Error('Disconnected; the operation outcome may be uncertain'))
+        }
+        legacyMap.clear()
         this.invalidateAllNetworkObservations()
         this.nodeIndexStatus = {}
         this.nodeIndexRequests = {}
@@ -917,10 +955,14 @@ export const useJorManagerStore = defineStore('jormanager', {
           if (isSend) this.walletSubmitting = false
           else this.stakingSubmitting = false
           if (message.data) {
-            this.toastSuccess = { title: isSend ? 'Ada Sent' : 'Update Staking Address', message: String(message.data) }
+            const reply = String(message.data)
+            this.toastSuccess = { title: isSend ? 'Ada Sent' : 'Update Staking Address', message: reply }
             this.fetchWalletItems()
+            this.settleLegacyRequest(message.type, { data: reply })
           } else {
-            this.toastError = { title: isSend ? 'Submit Transaction Error' : 'Update Staking Address Error', message: message.exception?.message || 'Operation failed' }
+            const errMessage = message.exception?.message || 'Operation failed'
+            this.toastError = { title: isSend ? 'Submit Transaction Error' : 'Update Staking Address Error', message: errMessage }
+            this.settleLegacyRequest(message.type, { error: errMessage, code: message.exception?.code })
           }
           break
         }
@@ -943,22 +985,36 @@ export const useJorManagerStore = defineStore('jormanager', {
           }
           break
         }
-        case 'createwalletentry':
+        case 'createwalletentry': {
           if (message.data) {
-            this.toastSuccess = { title: 'Success', message: message.data as string }
+            const reply = String(message.data)
+            this.toastSuccess = { title: 'Success', message: reply }
             this.fetchWalletItems()
+            this.settleLegacyRequest('createwalletentry', { data: reply })
           } else {
-            this.toastError = { title: 'WalletEntry Save Error', message: message.exception!.message }
+            const errMessage = message.exception?.message || 'Operation failed'
+            this.toastError = { title: 'WalletEntry Save Error', message: errMessage }
+            this.settleLegacyRequest('createwalletentry', { error: errMessage, code: message.exception?.code })
           }
           break
-        case 'deletewalletentry':
+        }
+        case 'deletewalletentry': {
+          const pendingDelete = getLegacyMap(this.$state).get('deletewalletentry')
           if (message.data) {
-            this.toastSuccess = { title: 'Success', message: message.data as string }
+            if (pendingDelete?.deletingId != null) {
+              this.walletItems = this.walletItems.filter(item => item.id !== pendingDelete.deletingId)
+            }
+            const reply = String(message.data)
+            this.toastSuccess = { title: 'Success', message: reply }
             this.fetchWalletItems()
+            this.settleLegacyRequest('deletewalletentry', { data: reply })
           } else {
-            this.toastError = { title: 'Delete WalletEntry Error', message: message.exception!.message }
+            const errMessage = message.exception?.message || 'Operation failed'
+            this.toastError = { title: 'Delete WalletEntry Error', message: errMessage }
+            this.settleLegacyRequest('deletewalletentry', { error: errMessage, code: message.exception?.code })
           }
           break
+        }
         case 'restartnode':
           if (message.data) {
             this.toastSuccess = { title: 'Node Restart...', message: message.data as string }
@@ -966,20 +1022,30 @@ export const useJorManagerStore = defineStore('jormanager', {
             this.toastError = { title: 'Restart Node Error', message: message.exception!.message }
           }
           break
-        case 'rotatekes':
+        case 'rotatekes': {
           if (message.data) {
-            this.toastSuccess = { title: 'Rotate KES...', message: message.data as string }
+            const reply = String(message.data)
+            this.toastSuccess = { title: 'Rotate KES...', message: reply }
+            this.settleLegacyRequest('rotatekes', { data: reply })
           } else {
-            this.toastError = { title: 'Rotate KES Error', message: message.exception!.message }
+            const errMessage = message.exception?.message || 'Operation failed'
+            this.toastError = { title: 'Rotate KES Error', message: errMessage }
+            this.settleLegacyRequest('rotatekes', { error: errMessage, code: message.exception?.code })
           }
           break
-        case 'backup':
+        }
+        case 'backup': {
           if (message.data) {
-            window.open(`${this.backupDownloadUrl}?token=${message.data}`, '_jm_download')
+            const token = String(message.data)
+            window.open(`${this.backupDownloadUrl}?token=${token}`, '_jm_download')
+            this.settleLegacyRequest('backup', { data: token })
           } else {
-            this.toastError = { title: 'Download Backup Error', message: message.exception!.message }
+            const errMessage = message.exception?.message || 'Operation failed'
+            this.toastError = { title: 'Download Backup Error', message: errMessage }
+            this.settleLegacyRequest('backup', { error: errMessage, code: message.exception?.code })
           }
           break
+        }
         case 'updatenodecolor':
           if (message.data) {
             this.toastSuccess = { title: 'Update Color...', message: message.data as string }
@@ -987,13 +1053,18 @@ export const useJorManagerStore = defineStore('jormanager', {
             this.toastError = { title: 'Update Color Error', message: message.exception!.message }
           }
           break
-        case 'leaderlogs':
+        case 'leaderlogs': {
           if (message.data) {
-            this.toastSuccess = { title: 'Leader Logs', message: message.data as string }
+            const reply = String(message.data)
+            this.toastSuccess = { title: 'Leader Logs', message: reply }
+            this.settleLegacyRequest('leaderlogs', { data: reply })
           } else {
-            this.toastError = { title: 'Leader Logs Error', message: message.exception!.message }
+            const errMessage = message.exception?.message || 'Operation failed'
+            this.toastError = { title: 'Leader Logs Error', message: errMessage }
+            this.settleLegacyRequest('leaderlogs', { error: errMessage, code: message.exception?.code })
           }
           break
+        }
         case 'getmetadata':
           if (message.data) {
             this.editorMetadata = message.data
@@ -1355,16 +1426,86 @@ export const useJorManagerStore = defineStore('jormanager', {
       })
     },
 
-    submitTransaction(request: unknown) {
-      if (!this.connected || this.walletSubmitting) return
-      this.walletSubmitting = true
-      this.sendMessage('/jormanager/submittransaction', request)
+    settleLegacyRequest(type: string, outcome: { data?: string; error?: string; code?: string }) {
+      const legacyMap = getLegacyMap(this.$state)
+      const pending = legacyMap.get(type)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      legacyMap.delete(type)
+      if (outcome.data !== undefined) {
+        pending.resolve(outcome.data)
+      } else {
+        const error = new Error(outcome.error || 'Operation failed') as Error & { code?: string }
+        error.code = outcome.code
+        pending.reject(error)
+      }
     },
 
-    updateStakingAddress(request: unknown) {
-      if (!this.connected || this.stakingSubmitting) return
+    legacyStompRequest(
+      endpoint: string,
+      responseType: string,
+      payload?: unknown,
+      options?: { deletingId?: number | null; onCleanup?: () => void }
+    ): Promise<string> {
+      if (!this.connected && !this.stompClient?.connected) {
+        options?.onCleanup?.()
+        return settledRejection(new Error('Not connected to the server'))
+      }
+      const legacyMap = getLegacyMap(this.$state)
+      if (legacyMap.has(responseType)) {
+        return settledRejection(new Error('Request is already in flight'))
+      }
+      const promise = new Promise<string>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          legacyMap.delete(responseType)
+          options?.onCleanup?.()
+          reject(new Error('No response received; the operation outcome may be uncertain'))
+        }, 60000)
+        legacyMap.set(responseType, {
+          resolve,
+          reject,
+          timer,
+          deletingId: options?.deletingId ?? null
+        })
+        try {
+          const previousToast = this.toastError
+          this.sendMessage(endpoint, payload)
+          if (
+            this.toastError !== previousToast &&
+            this.toastError?.title === 'Communication Error!' &&
+            this.toastError?.message === 'stompClient not connected!'
+          ) {
+            clearTimeout(timer)
+            legacyMap.delete(responseType)
+            options?.onCleanup?.()
+            reject(new Error('Not connected to the server'))
+          }
+        } catch (error) {
+          clearTimeout(timer)
+          legacyMap.delete(responseType)
+          options?.onCleanup?.()
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+      })
+      return toSafeActionPromise(promise)
+    },
+
+    submitTransaction(request: unknown): Promise<string> {
+      if (!this.connected) return settledRejection(new Error('Not connected to the server'))
+      if (this.walletSubmitting) return settledRejection(new Error('Request is already in flight'))
+      this.walletSubmitting = true
+      return this.legacyStompRequest('/jormanager/submittransaction', 'submittransaction', request, {
+        onCleanup: () => { this.walletSubmitting = false }
+      })
+    },
+
+    updateStakingAddress(request: unknown): Promise<string> {
+      if (!this.connected) return settledRejection(new Error('Not connected to the server'))
+      if (this.stakingSubmitting) return settledRejection(new Error('Request is already in flight'))
       this.stakingSubmitting = true
-      this.sendMessage('/jormanager/updatestakingaddress', request)
+      return this.legacyStompRequest('/jormanager/updatestakingaddress', 'updatestakingaddress', request, {
+        onCleanup: () => { this.stakingSubmitting = false }
+      })
     },
 
     submitGovernance(requestId: string, request: unknown, spendingPassword: string): Promise<TransactionResult> {
@@ -1451,29 +1592,33 @@ export const useJorManagerStore = defineStore('jormanager', {
       this.sendMessage('/jormanager/createnode', formNode)
     },
 
-    createWalletEntry(formWallet: unknown) {
-      this.sendMessage('/jormanager/createwalletentry', formWallet)
+    createWalletEntry(formWallet: unknown): Promise<string> {
+      return this.legacyStompRequest('/jormanager/createwalletentry', 'createwalletentry', formWallet)
     },
 
     requestBlocks() {
       this.sendMessage('/jormanager/blocks')
     },
 
-    requestLeaderLogs(formLeaderLogs: unknown) {
-      this.sendMessage('/jormanager/leaderlogs', formLeaderLogs)
+    requestLeaderLogs(formLeaderLogs: unknown): Promise<string> {
+      return this.legacyStompRequest('/jormanager/leaderlogs', 'leaderlogs', formLeaderLogs)
     },
 
     requestMetadata(nodeId: number) {
       this.sendMessage('/jormanager/getmetadata', String(nodeId))
     },
 
-    deleteWalletItem(deleteRequest: unknown) {
-      if (!this.stompClient?.connected) {
-        this.sendMessage('/jormanager/deletewalletentry', deleteRequest)
-        return
-      }
-      this.walletItems = []
-      this.sendMessage('/jormanager/deletewalletentry', deleteRequest)
+    deleteWalletItem(deleteRequest: unknown): Promise<string> {
+      const deletingId =
+        typeof deleteRequest === 'object' &&
+        deleteRequest !== null &&
+        'id' in deleteRequest &&
+        typeof (deleteRequest as { id?: unknown }).id === 'number'
+          ? (deleteRequest as { id: number }).id
+          : null
+      return this.legacyStompRequest('/jormanager/deletewalletentry', 'deletewalletentry', deleteRequest, {
+        deletingId
+      })
     },
 
     fetchWalletItems() {
@@ -1488,15 +1633,19 @@ export const useJorManagerStore = defineStore('jormanager', {
       }
     },
 
-    rotateKesByName(rotateRequest: { name: string; spendingPassword: string }) {
+    rotateKesByName(rotateRequest: { name: string; spendingPassword: string }): Promise<string> {
       const node = this.nodes.find((n) => n.name === rotateRequest.name)
-      if (node) {
-        this.sendMessage('/jormanager/rotatekes', { id: node.id, spendingPassword: rotateRequest.spendingPassword })
+      if (!node) {
+        return settledRejection(new Error(`Node not found: ${rotateRequest.name}`))
       }
+      return this.legacyStompRequest('/jormanager/rotatekes', 'rotatekes', {
+        id: node.id,
+        spendingPassword: rotateRequest.spendingPassword
+      })
     },
 
-    downloadBackup(spendingPassword: string) {
-      this.sendMessage('/jormanager/backup', spendingPassword)
+    downloadBackup(spendingPassword: string): Promise<string> {
+      return this.legacyStompRequest('/jormanager/backup', 'backup', spendingPassword)
     },
 
     updateNodeColor(updateColorForm: unknown) {

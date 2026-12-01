@@ -193,13 +193,14 @@
         <div class="d-flex justify-content-between align-items-center pt-3 border-top">
           <BButton
             variant="secondary"
+            :disabled="submitting"
             @click="handleBack"
           >
             Back
           </BButton>
           <BButton
             variant="primary"
-            :disabled="!connected"
+            :disabled="submitting || !connected"
             @click="handleNext"
           >
             Create Wallet Entry
@@ -211,7 +212,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import bs58 from 'bs58check'
 import {
@@ -222,7 +223,7 @@ import {
   BFormInvalidFeedback
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useEventBus } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 
 const emit = defineEmits<{
   (e: 'hide-wallet-entry-wizard'): void
@@ -230,10 +231,10 @@ const emit = defineEmits<{
 
 const store = useJorManagerStore()
 const { connected } = storeToRefs(store)
-const emitter = useEventBus()
+const modalStore = useSpendingPasswordModalStore()
 
 const currentStep = ref(0)
-const pendingAction = ref<string | null>(null)
+const submitting = ref(false)
 
 const entryTypeOptions = [
   { value: 'address' as const, label: 'Simple Address', description: 'Watch-only destination address for monitoring or receiving funds.' },
@@ -312,6 +313,58 @@ function handleFileUpload(event: Event, field: string) {
   fileContents.value[field] = file
 }
 
+function walletActionLabel(type: 'address' | 'payment' | 'stake' | 'pledge' | null): string {
+  switch (type) {
+    case 'stake': return 'Create Stake Wallet'
+    case 'payment': return 'Create Payment Wallet'
+    case 'pledge': return 'Create Pledge Wallet'
+    case 'address': return 'Create Watch-Only Entry'
+    default: return 'Create Wallet Entry'
+  }
+}
+
+function stagedKeyFileNames(): string[] {
+  const names: string[] = []
+  if (formWallet.value.generateKeys || formWallet.value.type === 'address') return names
+  if (formWallet.value.type === 'payment' || formWallet.value.type === 'stake') {
+    if (fileContents.value.paymentSKey) names.push(fileContents.value.paymentSKey.name || 'payment.skey')
+    if (fileContents.value.paymentVKey) names.push(fileContents.value.paymentVKey.name || 'payment.vkey')
+  }
+  if (formWallet.value.type === 'stake' || formWallet.value.type === 'pledge') {
+    if (fileContents.value.stakingSKey) names.push(fileContents.value.stakingSKey.name || 'staking.skey')
+    if (fileContents.value.stakingVKey) names.push(fileContents.value.stakingVKey.name || 'staking.vkey')
+  }
+  return names
+}
+
+function buildWalletSummary(stagedFiles: string[]): string {
+  if (formWallet.value.type === 'address') {
+    const addr = formWallet.value.paymentAddr
+    const shortAddr = addr.length > 24 ? `${addr.slice(0, 14)}…${addr.slice(-8)}` : addr
+    return `Watch-only address (${shortAddr})`
+  }
+  if (formWallet.value.generateKeys) {
+    return formWallet.value.type === 'stake'
+      ? 'Auto-generate payment & staking keypairs'
+      : 'Auto-generate payment keypair'
+  }
+  return `${stagedFiles.length} key file${stagedFiles.length === 1 ? '' : 's'}: ${stagedFiles.join(', ')}`
+}
+
+function clearStagedKeyMaterial() {
+  formWallet.value.spendingPassword = null
+  formWallet.value.paymentSKey = null
+  formWallet.value.paymentVKey = null
+  formWallet.value.stakingSKey = null
+  formWallet.value.stakingVKey = null
+  fileContents.value = {
+    paymentSKey: null,
+    paymentVKey: null,
+    stakingSKey: null,
+    stakingVKey: null
+  }
+}
+
 async function handleNext() {
   if (!store.connected) {
     return
@@ -353,28 +406,33 @@ async function handleNext() {
       formWallet.value.stakingVKey = null
     }
 
-    pendingAction.value = 'create-wallet'
-    emitter.emit('show-spending-password-modal', { action: 'create-wallet' })
+    const stagedFiles = stagedKeyFileNames()
+    await modalStore.requestConfirmation({
+      action: 'create-wallet',
+      actionLabel: walletActionLabel(formWallet.value.type),
+      targetLabel: formWallet.value.name,
+      summaryLabel: formWallet.value.type === 'address' ? 'Destination' : 'Staged Keys',
+      summaryValue: buildWalletSummary(stagedFiles),
+      summaryTone: 'emerald',
+      preserveNote: stagedFiles.length > 0 ? 'Your staged key files remain intact.' : '',
+      onAuthorize: async (password) => {
+        submitting.value = true
+        try {
+          await store.createWalletEntry({
+            ...formWallet.value,
+            spendingPassword: password
+          })
+          clearStagedKeyMaterial()
+          emit('hide-wallet-entry-wizard')
+        } finally {
+          submitting.value = false
+        }
+      }
+    })
   }
 }
 
 function handleBack() {
-  emit('hide-wallet-entry-wizard')
-}
-
-function onSpendingPasswordConfirmed(data: { action: string; password: string; originalData: unknown }) {
-  if (data.action !== 'create-wallet') return
-  if (!store.connected) {
-    formWallet.value.spendingPassword = null
-    store.toastError = {
-      title: 'Connection Offline',
-      message: 'Cannot create a wallet entry while disconnected from the server. Wait for reconnection and try again.'
-    }
-    return
-  }
-  formWallet.value.spendingPassword = data.password
-  store.createWalletEntry(formWallet.value)
-  formWallet.value.spendingPassword = null
   emit('hide-wallet-entry-wizard')
 }
 
@@ -384,12 +442,9 @@ watch(() => formWallet.value.type, (type) => {
   }
 })
 
-onMounted(() => {
-  emitter.on('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
-})
-
 onUnmounted(() => {
-  emitter.off('confirm-spending-password-with-action', onSpendingPasswordConfirmed)
+  modalStore.cancelIfAction('create-wallet')
+  clearStagedKeyMaterial()
 })
 </script>
 

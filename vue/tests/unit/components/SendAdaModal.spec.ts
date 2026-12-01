@@ -8,6 +8,7 @@ import { fas } from '@fortawesome/free-solid-svg-icons'
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome'
 import SendAdaModal from '@/components/SendAdaModal.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { emitter } from '@/composables/useEventBus'
 
 library.add(fas)
@@ -17,13 +18,12 @@ async function setup(claim = false) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useJorManagerStore()
+  const modalStore = useSpendingPasswordModalStore()
   store.connected = true
   const source = { id: 1, name: 'Source', type: 'payment', paymentAddress: 'addr_source', paymentAddr: 'addr_source', hasPaymentKeys: true, stakingAddr: null, paymentAddrUtxoCount: 1, paymentAddrLovelace: '9007199254740999', stakingAddrRegistered: false, stakingAddrLovelace: '5000000', nativeAssetMap: { 'abcd.61': '9007199254740999' } }
   const destination = { ...source, id: 2, name: 'Destination', paymentAddress: 'addr_destination', paymentAddr: 'addr_destination', paymentAddrLovelace: '5000000', stakingAddrLovelace: '7000000', nativeAssetMap: {} }
   store.walletItems = [source, destination] as typeof store.walletItems
   const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
-  const prompt = vi.fn()
-  emitter.on('show-spending-password-modal', prompt)
   const wrapper = mount(SendAdaModal, { attachTo: document.body, global: { plugins: [pinia, createBootstrap()], components: { FontAwesomeIcon } } })
   emitter.emit('show-send-ada-modal', claim ? { walletItems: [source, destination], isClaim: true, isMultiClaim: true } : { walletItem: source, isClaim: false })
   await flushPromises()
@@ -39,12 +39,9 @@ async function setup(claim = false) {
   }
   const fee = (overrides: Record<string, unknown> = {}) => store.handleMessage({ type: 'calculatefee', data: { uuid: store.requestFeesUUID, txFee: '170000', tokenKeepFee: '0', tokenLocked: '0', tokenFees: ['0'], ...overrides } })
   const button = () => Array.from(modal.querySelectorAll('button')).find(item => item.textContent?.trim() === 'Send')!
-  const confirmPassword = () => {
-    const { action, data } = prompt.mock.lastCall![0]
-    emitter.emit('confirm-spending-password-with-action', { action, password: 'secret', originalData: data })
-  }
-  const cleanup = () => { emitter.off('show-spending-password-modal', prompt); wrapper.unmount() }
-  return { store, source, destination, send, prompt, modal, select, input, fee, button, confirmPassword, cleanup }
+  const confirmPassword = (password = 'secret') => modalStore.submitPassword(password)
+  const cleanup = () => { wrapper.unmount() }
+  return { store, modalStore, source, destination, send, modal, select, input, fee, button, confirmPassword, cleanup }
 }
 
 async function entry(ctx: { modal: HTMLElement; select: (index: number, value: string) => void; input: (element: HTMLInputElement, value: string) => void }, type: 'amount' | 'percent', value: string) {
@@ -57,7 +54,7 @@ async function entry(ctx: { modal: HTMLElement; select: (index: number, value: s
 }
 
 describe('send form fees', () => {
-  it('gates a fixed exact amount on a matching fee and dispatches once', async () => {
+  it('gates a fixed exact amount on a matching fee and dispatches once with inline retry support', async () => {
     const c = await setup()
     const submit = vi.spyOn(c.store, 'submitTransaction')
     await entry(c, 'amount', '10')
@@ -71,16 +68,29 @@ describe('send form fees', () => {
     expect(c.modal.textContent).toContain('TxFee: ₳0.170000')
     c.button().click()
     await nextTick()
-    c.confirmPassword()
-    c.confirmPassword()
-    await flushPromises()
+    expect(c.modalStore.isVisible).toBe(true)
+    expect(c.modalStore.actionLabel).toBe('Send Transaction')
+    expect(c.modalStore.targetLabel).toBe('Source → Destination')
+    expect(c.modalStore.summaryValue).toBe('₳10.000000 • Fee ₳0.170000')
+    const firstSubmit = c.confirmPassword()
+    void c.confirmPassword()
+    await nextTick()
     expect(submit).toHaveBeenCalledTimes(1)
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({
       spendingPassword: 'secret', selectionMode: 'STANDARD', txFee: '170000',
       toAccounts: [expect.objectContaining({ amount: '10000000' })]
     }))
-    c.store.handleMessage({ type: 'submittransaction', exception: { message: 'submission failed' } })
-    expect(c.store.toastError?.message).toBe('submission failed')
+    c.store.handleMessage({ type: 'submittransaction', exception: { message: 'Invalid spending password!' } })
+    await expect(firstSubmit).resolves.toBe(false)
+    expect(c.store.toastError?.message).toBe('Invalid spending password!')
+    expect(c.modalStore.isVisible).toBe(true)
+    expect(c.modalStore.errorKind).toBe('password')
+
+    const retrySubmit = c.confirmPassword('correct-secret')
+    c.store.handleMessage({ type: 'submittransaction', data: 'Submitted' })
+    await expect(retrySubmit).resolves.toBe(true)
+    expect(submit).toHaveBeenCalledTimes(2)
+    expect(c.modalStore.isVisible).toBe(false)
     c.cleanup()
   })
 
@@ -93,8 +103,10 @@ describe('send form fees', () => {
     expect(c.modal.textContent).toContain('Remaining:')
     c.button().click()
     await nextTick()
-    c.confirmPassword()
+    const pending = c.confirmPassword()
     expect(c.send).toHaveBeenCalledWith('/jormanager/submittransaction', expect.objectContaining({ toAccounts: [expect.objectContaining({ amount: '9007199251070999' })] }))
+    c.store.handleMessage({ type: 'submittransaction', data: 'Submitted' })
+    await pending
     c.cleanup()
   })
 
@@ -106,8 +118,11 @@ describe('send form fees', () => {
     await nextTick()
     c.button().click()
     await nextTick()
-    c.confirmPassword()
+    expect(c.modalStore.summaryValue).toContain('1 token output • Fee ₳0.170000')
+    const pending = c.confirmPassword()
     expect(c.send).toHaveBeenCalledWith('/jormanager/submittransaction', expect.objectContaining({ toAccounts: [expect.objectContaining({ amount: '9007199254740999' })] }))
+    c.store.handleMessage({ type: 'submittransaction', data: 'Submitted' })
+    await pending
     c.cleanup()
   })
 
@@ -120,10 +135,14 @@ describe('send form fees', () => {
     expect(c.modal.textContent).toContain('Fee payer')
     c.button().click()
     await nextTick()
-    c.confirmPassword()
+    expect(c.modalStore.actionLabel).toBe('Claim Staking Rewards (Multi)')
+    expect(c.modalStore.targetLabel).toBe('2 stake accounts → Destination')
+    const pending = c.confirmPassword()
     expect(c.send).toHaveBeenCalledWith('/jormanager/submittransaction', expect.objectContaining({
       isClaim: true, selectionMode: 'STANDARD', fromIds: [1, 2], toAccounts: [expect.objectContaining({ amount: '12000000' })]
     }))
+    c.store.handleMessage({ type: 'submittransaction', data: 'Submitted' })
+    await pending
     c.cleanup()
   })
 
@@ -134,7 +153,8 @@ describe('send form fees', () => {
     await nextTick()
     expect(c.modal.querySelector('[data-testid="tx-plan-summary"]')?.textContent).toContain('1 input')
     c.button().click()
-    expect(c.prompt).toHaveBeenCalledOnce()
+    await nextTick()
+    expect(c.modalStore.isVisible).toBe(true)
 
     ;(c.modal.querySelector('input[value="DEFRAGMENT"]') as HTMLInputElement).click()
     await flushPromises()
@@ -144,7 +164,7 @@ describe('send form fees', () => {
       toAccounts: [expect.objectContaining({ account: 1, percent: 100 })]
     }))
     c.fee({ selectionMode: 'DEFRAGMENT' })
-    c.confirmPassword()
+    await expect(c.confirmPassword()).resolves.toBe(false)
     expect(c.send).not.toHaveBeenCalledWith('/jormanager/submittransaction', expect.anything())
 
     ;(c.modal.querySelector('input[value="STANDARD"]') as HTMLInputElement).click()

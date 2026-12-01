@@ -6,30 +6,34 @@ import { library } from '@fortawesome/fontawesome-svg-core'
 import { fas } from '@fortawesome/free-solid-svg-icons'
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome'
 import Wallet from '@/views/Wallet.vue'
+import SpendingPasswordConfirmModal from '@/components/SpendingPasswordConfirmModal.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { emitter } from '@/composables/useEventBus'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 
 library.add(fas)
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks() })
+
+function makeKeyFile(name: string, content: string): File {
+  return new File([content], name, { type: 'application/json' })
+}
 
 describe('wallet', () => {
   it('shows one exact balance and sends registration through the password prompt', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = true
     const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
-    const prompt = vi.fn()
-    emitter.on('show-spending-password-modal', prompt)
     const wrapper = mount(Wallet, { attachTo: document.body, global: { plugins: [pinia, createBootstrap()], components: { FontAwesomeIcon }, directives: { 'b-tooltip': vBTooltip } } })
-    store.handleMessage({ type: 'wallet', data: [{ id: 1, name: 'Stake', type: 'stake', paymentAddress: 'addr', paymentAddr: 'addr', stakingAddr: 'stake', hasPaymentKeys: true, paymentAddrLovelace: '9007199254740993', stakingAddrLovelace: '1000000', stakingAddrRegistered: false, nativeAssetMap: {} }] })
+    store.handleMessage({ type: 'wallet', data: [{ id: 1, name: 'Stake', type: 'stake', paymentAddress: 'addr', paymentAddr: 'addr', stakingAddr: 'stake1u805z8cn8zxxxx', hasPaymentKeys: true, paymentAddrLovelace: '9007199254740993', stakingAddrLovelace: '1000000', stakingAddrRegistered: false, nativeAssetMap: {} }] })
     await flushPromises()
     expect(wrapper.text()).toContain('₳9007199254.740993')
     expect(wrapper.text()).toContain('Balance')
     expect(wrapper.text()).not.toContain('On-chain balance')
     expect(wrapper.text()).not.toContain('Available to spend')
     expect(wrapper.text()).not.toContain('Delegate')
-    wrapper.find('[data-icon="unlink"]').trigger('click')
+    await wrapper.find('[data-icon="unlink"]').trigger('click')
     await flushPromises()
     const modal = document.querySelector('#modal-staking-address')!
     const select = modal.querySelector('select')!
@@ -38,13 +42,178 @@ describe('wallet', () => {
     await flushPromises()
     Array.from(modal.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Submit')!.click()
     await flushPromises()
-    expect(prompt).toHaveBeenCalledWith({ action: 'submit-wallet-stake' })
-    emitter.emit('confirm-spending-password-with-action', { action: 'submit-wallet-stake', password: 'secret', originalData: null })
+
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Register Staking Address')
+    expect(modalStore.targetLabel).toContain('Stake')
+    expect(modalStore.summaryValue).toContain('2 ADA deposit + tx fee')
+
+    const pendingStake = modalStore.submitPassword('secret')
     expect(send).toHaveBeenCalledWith('/jormanager/updatestakingaddress', { id: 1, stakingFeesAccount: 1, isRegistration: true, spendingPassword: 'secret' })
     store.handleMessage({ type: 'updatestakingaddress', exception: { message: 'Rejected' } })
+    await expect(pendingStake).resolves.toBe(false)
     expect(store.toastError?.message).toBe('Rejected')
     expect(store.stakingSubmitting).toBe(false)
-    emitter.off('show-spending-password-modal', prompt)
+    expect(modalStore.isVisible).toBe(true)
+    modalStore.cancel()
+    wrapper.unmount()
+  })
+
+  it('keeps wallet entries visible on failed delete instead of rendering empty state and removes entry after valid retry', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
+    store.connected = true
+    const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Wallet, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        components: { FontAwesomeIcon },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    const passwordModal = mount(SpendingPasswordConfirmModal, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        components: { FontAwesomeIcon }
+      }
+    })
+
+    store.handleMessage({
+      type: 'wallet',
+      data: [
+        {
+          id: 11,
+          name: 'tickr_owner',
+          type: 'stake',
+          paymentAddress: 'addr_test1qztickr',
+          paymentAddr: 'addr_test1qztickr',
+          stakingAddr: 'stake_test1uztickr',
+          hasPaymentKeys: true,
+          paymentAddrLovelace: '25000000',
+          stakingAddrLovelace: '0',
+          stakingAddrRegistered: true,
+          nativeAssetMap: {}
+        }
+      ]
+    })
+    await flushPromises()
+
+    await wrapper.find('button[aria-label="Delete this Entry"]').trigger('click')
+    await flushPromises()
+
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Delete Wallet Entry')
+    expect(modalStore.targetLabel).toBe('tickr_owner')
+    expect(modalStore.summaryValue).toContain('₳25.000000')
+
+    // Wrong password rejects inline; walletItems MUST remain intact (never flashing "No wallet entries yet")
+    const failedDelete = modalStore.submitPassword('wrong-password')
+    expect(store.walletItems).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('No wallet entries yet')
+    store.handleMessage({ type: 'deletewalletentry', exception: { message: 'Invalid spending password!' } })
+    await expect(failedDelete).resolves.toBe(false)
+
+    expect(store.walletItems).toHaveLength(1)
+    expect(wrapper.text()).toContain('tickr_owner')
+    expect(wrapper.text()).not.toContain('No wallet entries yet')
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.errorMessage).toContain('Invalid spending password! Your wallet entries remain intact.')
+
+    // Immediate retry with valid password succeeds
+    const validDelete = modalStore.submitPassword('correct-password')
+    expect(send).toHaveBeenCalledWith('/jormanager/deletewalletentry', {
+      id: 11,
+      spendingPassword: 'correct-password'
+    })
+    store.handleMessage({ type: 'deletewalletentry', data: 'Deleted' })
+    await expect(validDelete).resolves.toBe(true)
+    expect(store.walletItems).toHaveLength(0)
+    expect(modalStore.isVisible).toBe(false)
+
+    passwordModal.unmount()
+    wrapper.unmount()
+  })
+
+  it('keeps AddWalletEntryWizard mounted with staged key files intact on wrong password and closes only after createwalletentry succeeds', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
+    store.connected = true
+    const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Wallet, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        components: { FontAwesomeIcon },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    await flushPromises()
+
+    const createBtn = wrapper.findAll('button').find(btn => btn.text().includes('+ Create Entry'))!
+    await createBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#add_wallet').exists()).toBe(true)
+
+    await wrapper.get('#name-input').setValue('tickr_owner')
+    await wrapper.get('input[name="wallet-entry-type"][value="stake"]').setValue(true)
+    await flushPromises()
+
+    const setFile = (selector: string, file: File) => {
+      const el = wrapper.get(selector).element as HTMLInputElement
+      Object.defineProperty(el, 'files', { value: [file], configurable: true })
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    setFile('#payment-skey-file', makeKeyFile('payment.skey', 'pay-skey-cbor'))
+    setFile('#payment-vkey-file', makeKeyFile('payment.vkey', 'pay-vkey-cbor'))
+    setFile('#staking-skey-file', makeKeyFile('staking.skey', 'stake-skey-cbor'))
+    setFile('#staking-vkey-file', makeKeyFile('staking.vkey', 'stake-vkey-cbor'))
+    await flushPromises()
+
+    const submitWizardBtn = wrapper.findAll('#add_wallet button').find(btn => btn.text().includes('Create Wallet Entry'))!
+    await submitWizardBtn.trigger('click')
+    await flushPromises()
+
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Create Stake Wallet')
+    expect(modalStore.targetLabel).toBe('tickr_owner')
+    expect(modalStore.summaryLabel).toBe('Staged Keys')
+    expect(modalStore.summaryValue).toBe('4 key files: payment.skey, payment.vkey, staking.skey, staking.vkey')
+
+    // Wrong password keeps wizard mounted and staged key contents intact
+    const failedCreate = modalStore.submitPassword('typo-pass')
+    store.handleMessage({ type: 'createwalletentry', exception: { message: 'Invalid spending password!' } })
+    await expect(failedCreate).resolves.toBe(false)
+    await flushPromises()
+
+    expect(wrapper.find('#add_wallet').exists()).toBe(true)
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.errorMessage).toBe('Invalid spending password! Your staged key files remain intact.')
+
+    // Immediate retry dispatches full staged key material and closes wizard upon server confirmation
+    const validCreate = modalStore.submitPassword('master-pass')
+    expect(send).toHaveBeenLastCalledWith('/jormanager/createwalletentry', expect.objectContaining({
+      name: 'tickr_owner',
+      type: 'stake',
+      paymentSKey: 'pay-skey-cbor',
+      paymentVKey: 'pay-vkey-cbor',
+      stakingSKey: 'stake-skey-cbor',
+      stakingVKey: 'stake-vkey-cbor',
+      spendingPassword: 'master-pass'
+    }))
+    store.handleMessage({ type: 'createwalletentry', data: 'Wallet created!' })
+    await expect(validCreate).resolves.toBe(true)
+    await flushPromises()
+
+    expect(wrapper.find('#add_wallet').exists()).toBe(false)
+    expect(modalStore.isVisible).toBe(false)
     wrapper.unmount()
   })
 

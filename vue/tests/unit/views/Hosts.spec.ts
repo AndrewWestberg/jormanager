@@ -6,6 +6,7 @@ import Hosts from '@/views/Hosts.vue'
 import AddEditHostModal from '@/components/AddEditHostModal.vue'
 import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
+import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { emitter } from '@/composables/useEventBus'
 import type { Host, Node } from '@/types'
 
@@ -74,6 +75,7 @@ const degradedLocalHost: Host = {
 function mountHostsView(hosts: Host[], nodes: Node[] = []) {
   setActivePinia(createPinia())
   const store = useJorManagerStore()
+  const modalStore = useSpendingPasswordModalStore()
   store.connected = true
   store.hosts = hosts
   store.nodes = nodes
@@ -90,7 +92,7 @@ function mountHostsView(hosts: Host[], nodes: Node[] = []) {
     }
   })
   wrappers.push(wrapper)
-  return { store, wrapper }
+  return { store, modalStore, wrapper }
 }
 
 describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
@@ -103,7 +105,7 @@ describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
   })
 
   it('displays prominent security warning with stored and received fingerprints and dispatches authorized accept & reset', async () => {
-    const { store, wrapper } = mountHostsView([pinnedHost, mismatchedHost])
+    const { store, modalStore, wrapper } = mountHostsView([pinnedHost, mismatchedHost])
     const banner = wrapper.find('[data-testid="host-key-mismatch-banner"]')
     expect(banner.exists()).toBe(true)
     expect(banner.text()).toContain('SSH Host Key Mismatch Detected')
@@ -111,62 +113,61 @@ describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
     expect(banner.text()).toContain(mismatchedHost.sshFingerprint!)
     expect(banner.text()).toContain(mismatchedHost.sshMismatchFingerprint!)
 
-    const updateSpy = vi.spyOn(store, 'updateHostFingerprint').mockResolvedValue({
-      requestId: '00000000-0000-4000-8000-000000000001',
-      hostId: 2,
-      action: 'accept',
-      sshFingerprint: mismatchedHost.sshMismatchFingerprint!,
-      message: 'Updated trusted SSH host key fingerprint'
-    })
-
-    interface PasswordPromptEvent {
-      action: string
-      data: {
-        requestId: string
-        hostId: number
-        action: 'reset' | 'accept'
-        fingerprint?: string | null
-      }
-    }
-    const passwordPrompts: PasswordPromptEvent[] = []
-    const onPrompt = (payload: unknown) => passwordPrompts.push(payload as PasswordPromptEvent)
-    emitter.on('show-spending-password-modal', onPrompt)
-    try {
-      await wrapper.find('[data-testid="accept-mismatch-btn"]').trigger('click')
-      expect(passwordPrompts).toHaveLength(1)
-      expect(passwordPrompts[0].data).toMatchObject({
+    const updateSpy = vi
+      .spyOn(store, 'updateHostFingerprint')
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid spending password!'), { code: 'UNAUTHORIZED' }))
+      .mockResolvedValue({
+        requestId: '00000000-0000-4000-8000-000000000001',
         hostId: 2,
         action: 'accept',
-        fingerprint: mismatchedHost.sshMismatchFingerprint
+        sshFingerprint: mismatchedHost.sshMismatchFingerprint!,
+        message: 'Updated trusted SSH host key fingerprint'
       })
 
-      emitter.emit('confirm-spending-password-with-action', {
-        action: passwordPrompts[0].action,
-        originalData: passwordPrompts[0].data,
-        password: 'operator-spending-password'
-      })
-      await flushPromises()
+    await wrapper.find('[data-testid="accept-mismatch-btn"]').trigger('click')
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Accept SSH Host Key')
+    expect(modalStore.targetLabel).toBe('bp1.stakepool.io:22')
+    expect(modalStore.summaryValue).toBe(mismatchedHost.sshMismatchFingerprint)
 
-      expect(updateSpy).toHaveBeenCalledWith(
-        passwordPrompts[0].data.requestId,
-        {
-          hostId: 2,
-          action: 'accept',
-          fingerprint: mismatchedHost.sshMismatchFingerprint,
-          spendingPassword: 'operator-spending-password'
-        }
-      )
+    // Wrong password keeps modal open with inline error
+    const firstAttempt = await modalStore.submitPassword('wrong-password')
+    expect(firstAttempt).toBe(false)
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.errorKind).toBe('password')
+    expect(modalStore.errorMessage).toContain('Invalid spending password!')
 
-      // Also verify Reset Fingerprint prompt & confirmation
-      await wrapper.find('[data-testid="reset-mismatch-btn"]').trigger('click')
-      expect(passwordPrompts).toHaveLength(2)
-      expect(passwordPrompts[1].data).toMatchObject({
+    // Retry with valid password succeeds
+    const secondAttempt = await modalStore.submitPassword('operator-spending-password')
+    expect(secondAttempt).toBe(true)
+    await flushPromises()
+
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      {
         hostId: 2,
-        action: 'reset'
-      })
-    } finally {
-      emitter.off('show-spending-password-modal', onPrompt)
-    }
+        action: 'accept',
+        fingerprint: mismatchedHost.sshMismatchFingerprint,
+        spendingPassword: 'operator-spending-password'
+      }
+    )
+
+    // Also verify Reset Fingerprint prompt & confirmation
+    await wrapper.find('[data-testid="reset-mismatch-btn"]').trigger('click')
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Reset SSH Host Key')
+    expect(modalStore.targetLabel).toBe('bp1.stakepool.io:22')
+    expect(modalStore.summaryValue).toContain('SHA256:')
+    await modalStore.submitPassword('operator-spending-password')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      {
+        hostId: 2,
+        action: 'reset',
+        spendingPassword: 'operator-spending-password'
+      }
+    )
   })
 })
 
@@ -237,32 +238,24 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
     const deleteBtnReady = wrapper.find('[data-testid="delete-host-btn"]')
     expect((deleteBtnReady.element as HTMLButtonElement).disabled).toBe(false)
 
+    const modalStore = useSpendingPasswordModalStore()
     const deleteSpy = vi.spyOn(store, 'deleteHost').mockResolvedValue({
       requestId: '00000000-0000-4000-8000-000000000077',
       hostId: 3,
       message: 'Deleted host localhost.'
     })
 
-    const prompts: Array<{ action: string; data: { requestId: string; hostId: number; hostname: string } }> = []
-    const onPrompt = (payload: unknown) => prompts.push(payload as typeof prompts[number])
-    emitter.on('show-spending-password-modal', onPrompt)
-    try {
-      await deleteBtnReady.trigger('click')
-      expect(prompts).toHaveLength(1)
-      expect(prompts[0].action).toBe('hosts-view-delete-host')
-      expect(prompts[0].data.hostId).toBe(3)
+    await deleteBtnReady.trigger('click')
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.action).toBe('hosts-view-delete-host')
+    expect(modalStore.actionLabel).toBe('Delete Host')
+    expect(modalStore.targetLabel).toBe('localhost')
 
-      emitter.emit('confirm-spending-password-with-action', {
-        action: prompts[0].action,
-        originalData: prompts[0].data,
-        password: 'spending-password-123'
-      })
-      await flushPromises()
+    await expect(modalStore.submitPassword('spending-password-123')).resolves.toBe(true)
+    await flushPromises()
 
-      expect(deleteSpy).toHaveBeenCalledWith(prompts[0].data.requestId, 3, 'spending-password-123')
-    } finally {
-      emitter.off('show-spending-password-modal', onPrompt)
-    }
+    expect(deleteSpy).toHaveBeenCalledWith(expect.any(String), 3, 'spending-password-123')
   })
 })
 
@@ -270,9 +263,17 @@ describe('AddEditHostModal.vue host detail, sshUser requirement & ITN JCLI retir
   it('shows saved SSH fingerprint in host detail view and supports mismatch warning resolution', async () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
     store.connected = true
     store.hosts = [pinnedHost, mismatchedHost]
     vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+    const updateSpy = vi.spyOn(store, 'updateHostFingerprint').mockResolvedValue({
+      requestId: '00000000-0000-4000-8000-000000000002',
+      hostId: 2,
+      action: 'accept',
+      sshFingerprint: mismatchedHost.sshMismatchFingerprint!,
+      message: 'Updated trusted SSH host key fingerprint'
+    })
 
     const wrapper = mount(AddEditHostModal, {
       global: {
@@ -305,6 +306,24 @@ describe('AddEditHostModal.vue host detail, sshUser requirement & ITN JCLI retir
     expect(modalWarning.exists()).toBe(true)
     expect(modalWarning.text()).toContain(mismatchedHost.sshFingerprint!)
     expect(modalWarning.text()).toContain(mismatchedHost.sshMismatchFingerprint!)
+
+    await wrapper.find('[data-testid="modal-accept-key-btn"]').trigger('click')
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Accept SSH Host Key')
+    expect(modalStore.targetLabel).toBe('bp1.stakepool.io:22')
+    expect(modalStore.summaryValue).toBe(mismatchedHost.sshMismatchFingerprint)
+
+    await modalStore.submitPassword('modal-pass')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      {
+        hostId: 2,
+        action: 'accept',
+        fingerprint: mismatchedHost.sshMismatchFingerprint,
+        spendingPassword: 'modal-pass'
+      }
+    )
   })
 
   it('pre-fills runtime sshUser from store.localUser on local hosts and requires non-blank sshUser', async () => {
