@@ -1,6 +1,5 @@
 package com.swiftmako.jormanager.monitors
 
-import com.swiftmako.jormanager.ktx.ignoreExceptions
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -12,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -86,8 +86,16 @@ internal class CoroutineMonitorLifecycle(
 
                 is MonitorShutdownMode.DrainAndCancelChildren -> {
                     delay(mode.drainMillis)
-                    ignoreExceptions {
-                        job.cancelChildren()
+                    try {
+                        while (true) {
+                            val children = job.children.toList()
+                            if (children.isEmpty()) break
+                            job.cancelChildren()
+                            children.joinAll()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
                     }
                 }
             }
