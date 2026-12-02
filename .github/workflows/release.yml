@@ -16,7 +16,7 @@ jobs:
   build:
     name: Build, Lint, Test & Stage Release
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -91,6 +91,22 @@ jobs:
         working-directory: vue
         run: bunx --bun --no-install vite build
 
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('vue/bun.lock') }}
+
+      - name: Install Playwright Chromium
+        working-directory: vue
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        working-directory: vue
+        env:
+          PLAYWRIGHT_SKIP_BUILD: '1'
+        run: bun run test:e2e
+
       - name: Set up Java 21
         uses: actions/setup-java@v6
         with:
@@ -155,6 +171,17 @@ jobs:
             build/reports/tests/
             build/reports/vue-tests/
             build/reports/problems/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload Playwright E2E report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-playwright-report-${{ github.run_id }}
+          path: |
+            vue/playwright-report/
+            vue/test-results/
           retention-days: 7
           if-no-files-found: ignore
 

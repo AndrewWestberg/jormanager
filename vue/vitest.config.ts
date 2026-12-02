@@ -8,7 +8,15 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     pool: 'threads',
-    include: ['tests/unit/**/*.spec.ts'],
+    include: ['tests/unit/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+    exclude: [
+      'node_modules/**',
+      'dist/**',
+      'tests/e2e/**',
+      'playwright-report/**',
+      'test-results/**',
+      'blob-report/**'
+    ],
     reporters: ['default', 'junit', 'json'],
     outputFile: {
       junit: fileURLToPath(new URL('../build/reports/vue-tests/junit.xml', import.meta.url)),
