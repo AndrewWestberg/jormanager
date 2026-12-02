@@ -1,4 +1,5 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import org.gradle.api.artifacts.dsl.LockMode
 import org.gradle.api.tasks.bundling.AbstractArchiveTask
@@ -198,22 +199,108 @@ abstract class TestVueTask
         @get:PathSensitive(PathSensitivity.RELATIVE)
         abstract val vueTestSources: ConfigurableFileCollection
 
-        @get:OutputFile
-        abstract val resultStamp: RegularFileProperty
+        @get:Internal
+        abstract val vueDirectory: DirectoryProperty
+
+        @get:OutputDirectory
+        abstract val reportsDir: DirectoryProperty
 
         init {
             group = "verification"
             description = "Runs Vue.js frontend unit tests"
         }
 
+        private fun isSupportedBunVersion(candidate: File): Boolean {
+            val output = ByteArrayOutputStream()
+            val result =
+                execOperations.exec {
+                    commandLine(candidate.absolutePath, "--version")
+                    standardOutput = output
+                    errorOutput = ByteArrayOutputStream()
+                    isIgnoreExitValue = true
+                }
+            if (result.exitValue != 0) {
+                return false
+            }
+            val parts =
+                output
+                    .toString(Charsets.UTF_8)
+                    .trim()
+                    .split(".")
+            val major = parts.getOrNull(0)?.toIntOrNull() ?: return false
+            val minor = parts.getOrNull(1)?.toIntOrNull() ?: return false
+            return major > 1 || (major == 1 && minor >= 4)
+        }
+
+        private fun resolveBunExecutable(): File {
+            val isWindows =
+                System
+                    .getProperty("os.name", "")
+                    .lowercase(Locale.ROOT)
+                    .contains("win")
+            val binaryNames = if (isWindows) listOf("bun.exe", "bun.cmd", "bun") else listOf("bun")
+            val searchDirs = mutableListOf<File>()
+            System
+                .getenv("BUN_INSTALL")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { searchDirs.add(File(it, "bin")) }
+            System
+                .getenv("PATH")
+                ?.split(File.pathSeparator)
+                ?.filter { it.isNotBlank() }
+                ?.forEach { searchDirs.add(File(it)) }
+            System
+                .getProperty("user.home")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { searchDirs.add(File(it, ".bun/bin")) }
+
+            val seenPaths = mutableSetOf<String>()
+            for (dir in searchDirs) {
+                for (name in binaryNames) {
+                    val candidate = File(dir, name)
+                    if (seenPaths.add(candidate.absolutePath) && candidate.isFile && candidate.canExecute()) {
+                        if (isSupportedBunVersion(candidate)) {
+                            return candidate
+                        }
+                    }
+                }
+            }
+            throw GradleException(
+                "Bun >= 1.4.0 is required to run Vue unit tests and was not found on PATH, BUN_INSTALL/bin, or ~/.bun/bin.",
+            )
+        }
+
         @TaskAction
         fun testVue() {
-            execOperations.exec {
-                commandLine("/bin/bash", "./vue/test.sh")
+            val vueDir = vueDirectory.get().asFile
+            val reportDirectory = reportsDir.get().asFile
+            reportDirectory.mkdirs()
+
+            val bunExecutable = resolveBunExecutable()
+            val bunBinDir = bunExecutable.parentFile.absolutePath
+            val currentPath = System.getenv("PATH").orEmpty()
+            val updatedPath =
+                if (currentPath.isEmpty()) {
+                    bunBinDir
+                } else {
+                    "$bunBinDir${File.pathSeparator}$currentPath"
+                }
+
+            if (!File(vueDir, "node_modules").isDirectory) {
+                execOperations.exec {
+                    workingDir = vueDir
+                    environment("PATH", updatedPath)
+                    commandLine(bunExecutable.absolutePath, "install", "--frozen-lockfile")
+                }
             }
-            val stampFile = resultStamp.get().asFile
-            stampFile.parentFile.mkdirs()
-            stampFile.writeText("passed\n")
+
+            execOperations.exec {
+                workingDir = vueDir
+                environment("PATH", updatedPath)
+                commandLine(bunExecutable.absolutePath, "run", "test")
+            }
+
+            File(reportDirectory, "result.stamp").writeText("passed\n")
         }
     }
 
@@ -221,15 +308,17 @@ val testVue =
     tasks.register<TestVueTask>("testVue") {
         vueTestSources.from(
             fileTree("vue/src"),
-            fileTree("vue/tests"),
+            fileTree("vue/tests/unit"),
+            fileTree("vue") {
+                include("tsconfig*.json")
+            },
             "vue/package.json",
             "vue/bun.lock",
             "vue/bunfig.toml",
-            "vue/tsconfig.json",
             "vue/vitest.config.ts",
-            "vue/test.sh",
         )
-        resultStamp.set(layout.buildDirectory.file("reports/vue-tests/result.stamp"))
+        vueDirectory.set(layout.projectDirectory.dir("vue"))
+        reportsDir.set(layout.buildDirectory.dir("reports/vue-tests"))
     }
 
 abstract class InstallGitHooksTask
