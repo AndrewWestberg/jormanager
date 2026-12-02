@@ -44,6 +44,10 @@ configurations.configureEach {
             useVersion(Versions.GUAVA)
             because("Remediate GHSA-5mg8-w23w-74h3, GHSA-7g45-4rm6-3mm3, and GHSA-xxph-c9ww-hj94")
         }
+        if (requested.group == "org.bouncycastle" && requested.name.endsWith("-jdk18on")) {
+            useVersion(Versions.BOUNCY_CASTLE)
+            because("Keep Bouncy Castle jdk18on modules aligned and remediate CVE-2026-103605..CVE-2026-103617")
+        }
     }
 }
 
@@ -52,7 +56,7 @@ configurations.matching { it.name.startsWith("ktlint") }.configureEach {
     resolutionStrategy.eachDependency {
         if (requested.group == "org.jetbrains.kotlin" && requested.name == "kotlin-compiler-embeddable") {
             useVersion("2.2.0")
-            because("Prevent Spring/Kotlin BOM from overriding ktlint's bundled kotlin-compiler-embeddable with Kotlin 2.4 (KT-87267)")
+            because("Prevent Spring/Kotlin BOM from overriding ktlint's bundled kotlin-compiler-embeddable with Kotlin 2.4+ (KT-87267)")
         }
     }
 }
