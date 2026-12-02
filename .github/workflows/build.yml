@@ -57,7 +57,7 @@ jobs:
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -99,6 +99,22 @@ jobs:
         working-directory: vue
         run: bunx --bun --no-install vite build
 
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('vue/bun.lock') }}
+
+      - name: Install Playwright Chromium
+        working-directory: vue
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        working-directory: vue
+        env:
+          PLAYWRIGHT_SKIP_BUILD: '1'
+        run: bun run test:e2e
+
       - name: Upload frontend build
         uses: actions/upload-artifact@v7
         with:
@@ -113,6 +129,17 @@ jobs:
         with:
           name: frontend-reports
           path: build/reports/vue-tests/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload Playwright E2E report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-playwright-report
+          path: |
+            vue/playwright-report/
+            vue/test-results/
           retention-days: 7
           if-no-files-found: ignore
 

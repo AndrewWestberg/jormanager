@@ -61,6 +61,14 @@ Frontend and backend checks are decoupled in both Gradle and GitHub Actions CI (
   ```bash
   cd vue && bunx --bun --no-install vite build
   ```
+- **Install Playwright Chromium browser for E2E tests** (run once after `bun install`, or after `@playwright/test` upgrades; omit `--with-deps` on macOS/Windows):
+  ```bash
+  cd vue && bunx playwright install --with-deps chromium
+  ```
+- **Run Playwright browser E2E tests** (builds and serves `vue/dist/` via `vite preview` on `127.0.0.1:4173` by default, or set `PLAYWRIGHT_SKIP_BUILD=1` when `vue/dist/` is already freshly built; writes HTML report to `vue/playwright-report/` and failure traces/screenshots to `vue/test-results/`):
+  ```bash
+  cd vue && bun run test:e2e
+  ```
 
 Optional Gradle wrappers `./gradlew testVue` and `./gradlew buildVue` remain available for manual use and write outputs to `build/reports/vue-tests/` and `vue/dist/` respectively without modifying `src/main/resources/static`.
 

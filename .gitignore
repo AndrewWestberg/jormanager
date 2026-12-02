@@ -40,6 +40,9 @@ dist-newstyle
 .osv-cache/
 node_modules/
 dist/
+playwright-report/
+test-results/
+blob-report/
 *.class
 *.jar
 !gradle/wrapper/gradle-wrapper.jar
