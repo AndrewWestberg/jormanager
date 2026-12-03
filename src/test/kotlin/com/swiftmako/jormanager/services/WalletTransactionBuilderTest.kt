@@ -33,7 +33,7 @@ class WalletTransactionBuilderTest {
     private inner class Fixture {
         val host = mockk<Host>()
         val connection = mockk<HostConnection>()
-        val builder = WalletTransactionBuilder(ObjectMapper(), mockk())
+        val builder = WalletTransactionBuilder(ObjectMapper())
         val builds = mutableListOf<List<String>>()
         val commands = mutableListOf<List<String>>()
         var minimum = 1_000_000L
@@ -121,7 +121,7 @@ class WalletTransactionBuilderTest {
 
     @Test
     fun signedEnvelopeOverCurrentSizeLimitIsRejected() {
-        val builder = WalletTransactionBuilder(ObjectMapper(), mockk())
+        val builder = WalletTransactionBuilder(ObjectMapper())
         val params = """{"maxTxSize":4}"""
         assertThrows<IllegalArgumentException> {
             builder.validateSignedEnvelopeSize("""{"cborHex":"${"00".repeat(5)}"}""", params)

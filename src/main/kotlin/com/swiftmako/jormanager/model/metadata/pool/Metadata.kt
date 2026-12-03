@@ -1,18 +1,16 @@
 package com.swiftmako.jormanager.model.metadata.pool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class Metadata(
-    @param:Json(name = "name")
+    @param:JsonProperty("name")
     val name: String,
-    @param:Json(name = "description")
+    @param:JsonProperty("description")
     val description: String,
-    @param:Json(name = "ticker")
+    @param:JsonProperty("ticker")
     val ticker: String,
-    @param:Json(name = "homepage")
+    @param:JsonProperty("homepage")
     val homepage: String,
-    @param:Json(name = "extended")
-    val extended: String
+    @param:JsonProperty("extended")
+    val extended: String,
 )

@@ -1,11 +1,10 @@
 package com.swiftmako.jormanager.controllers.utils
 
 import com.google.common.truth.Truth.assertThat
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
 import com.swiftmako.jormanager.model.StakeAddressInfo
 import com.swiftmako.jormanager.spring.config.Configuration
 import org.junit.jupiter.api.Test
+import tools.jackson.core.type.TypeReference
 
 class StakeAddressInfoTest {
     @Test
@@ -20,10 +19,11 @@ class StakeAddressInfoTest {
             |    }
             |]
             """.trimMargin()
-        val type = Types.newParameterizedType(List::class.java, StakeAddressInfo::class.java)
-        val adapter = Configuration().getMoshi().adapter<List<StakeAddressInfo>>(type)
-        val stakeAddressInfos = adapter.fromJson(json)
+        val stakeAddressInfos =
+            Configuration()
+                .getJsonMapper()
+                .readValue(json, object : TypeReference<List<StakeAddressInfo>>() {})
 
-        assertThat(stakeAddressInfos?.size).isEqualTo(1)
+        assertThat(stakeAddressInfos.size).isEqualTo(1)
     }
 }

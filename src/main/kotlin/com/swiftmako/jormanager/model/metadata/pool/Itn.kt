@@ -1,12 +1,12 @@
 package com.swiftmako.jormanager.model.metadata.pool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class Itn(
-    @param:Json(name = "owner")
+    @param:JsonProperty("owner")
     val owner: String? = null,
-    @param:Json(name = "witness")
-    val witness: String? = null
+    @param:JsonProperty("witness")
+    val witness: String? = null,
 )

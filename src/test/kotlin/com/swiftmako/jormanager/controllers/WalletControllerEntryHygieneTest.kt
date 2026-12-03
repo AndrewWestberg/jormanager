@@ -28,11 +28,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.springframework.messaging.simp.SimpMessagingTemplate
-import tools.jackson.databind.ObjectMapper
 
 class WalletControllerEntryHygieneTest {
     private val config = Configuration()
-    private val moshi = config.getMoshi()
+    private val jsonMapper = config.getJsonMapper()
 
     @ParameterizedTest
     @CsvSource(
@@ -161,15 +160,12 @@ class WalletControllerEntryHygieneTest {
                     fileRepository = fileRepository,
                     nodeRepository = nodeRepository,
                     hostRepository = hostRepository,
-                    queryTipAdapter = config.getQueryTipAdapter(moshi),
-                    shelleyGenesisAdapter = config.getShelleyGenesisAdapter(moshi),
-                    protocolParamsAdapter = config.getProtocolParametersAdapter(moshi),
                     webSocketTemplate = mockk<SimpMessagingTemplate>(relaxed = true),
                     cardanoRepository = cardanoRepository,
                     protocolSnapshots = protocolSnapshots,
                     ledgerDao = mockk<LedgerDao>(relaxed = true),
                     transactionBuilder = mockk<WalletTransactionBuilder>(relaxed = true),
-                    json = ObjectMapper(),
+                    json = jsonMapper,
                 )
 
             val response =
@@ -308,15 +304,12 @@ class WalletControllerEntryHygieneTest {
                     fileRepository = fileRepository,
                     nodeRepository = nodeRepository,
                     hostRepository = hostRepository,
-                    queryTipAdapter = config.getQueryTipAdapter(moshi),
-                    shelleyGenesisAdapter = config.getShelleyGenesisAdapter(moshi),
-                    protocolParamsAdapter = config.getProtocolParametersAdapter(moshi),
                     webSocketTemplate = mockk<SimpMessagingTemplate>(relaxed = true),
                     cardanoRepository = cardanoRepository,
                     protocolSnapshots = mockk<ProtocolParametersRepository>(relaxed = true),
                     ledgerDao = mockk<LedgerDao>(relaxed = true),
                     transactionBuilder = mockk<WalletTransactionBuilder>(relaxed = true),
-                    json = ObjectMapper(),
+                    json = jsonMapper,
                 )
 
             val response =

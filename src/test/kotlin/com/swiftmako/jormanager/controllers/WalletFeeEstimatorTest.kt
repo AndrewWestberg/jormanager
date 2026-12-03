@@ -1,10 +1,10 @@
 package com.swiftmako.jormanager.controllers
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.*
 import com.swiftmako.jormanager.entities.File
+import com.swiftmako.jormanager.jackson.JorManagerJackson
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.*
 import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures as F
@@ -17,11 +17,10 @@ import java.util.Optional
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.springframework.messaging.simp.SimpMessagingTemplate
-import tools.jackson.module.kotlin.jacksonObjectMapper
 
 class WalletFeeEstimatorTest {
     private val policy = "22".repeat(28)
-    private val json = jacksonObjectMapper()
+    private val json = JorManagerJackson.createJsonMapper()
     private val params = """{"maxTxSize":16384,"maxValueSize":5000}"""
 
     private fun n(value: Long) = BigInteger.valueOf(value)
@@ -39,16 +38,20 @@ class WalletFeeEstimatorTest {
         val cardano = mockk<CardanoRepository>()
         val protocols = mockk<ProtocolParametersRepository>()
         val messages = mockk<SimpMessagingTemplate>()
-        val genesis = mockk<JsonAdapter<GenesisShelley>>()
-        val tip = mockk<JsonAdapter<QueryTip>>()
         val node = mockk<Node>(relaxed = true)
         val host = mockk<Host>(relaxed = true)
         val key = File(1, "key", "{}")
+        val shelley =
+            File(
+                2,
+                "shelley",
+                """{"activeSlotsCoeff":0.05,"networkId":"mainnet","networkMagic":1,"slotLength":1,"epochLength":432000,"slotsPerKESPeriod":129600,"systemStart":"2017-09-23T21:44:51Z","maxKESEvolutions":62}""",
+            )
         val payer = WalletEntry(1, "payer", "payment", "source", paymentSkey = key, stakingAddr = "stake1")
         val stake = WalletEntry(2, "stake", "payment", "other", paymentSkey = key, stakingAddr = "stake2")
         every { node.id } returns 1L
         every { node.hostId } returns 1L
-        every { node.genesisShelleyFileId } returns 1L
+        every { node.genesisShelleyFileId } returns 2L
         every { node.name } returns "node"
         every { host.id } returns 1L
         every { host.nodeHomePath } returns "/node"
@@ -56,13 +59,9 @@ class WalletFeeEstimatorTest {
         every { nodes.findDefault() } returns node
         every { hosts.findById(1L) } returns Optional.of(host)
         every { files.findById(1L) } returns Optional.of(key)
+        every { files.findById(2L) } returns Optional.of(shelley)
         every { accounts.findById(1L) } returns Optional.of(payer)
         every { accounts.findById(2L) } returns Optional.of(stake)
-        every { genesis.fromJson(any<String>()) } returns mockk<GenesisShelley> {
-            every { networkId } returns "mainnet"
-            every { networkMagic } returns 1L
-        }
-        every { tip.fromJson(any<String>()) } returns QueryTip("babbage", hash = "aa".repeat(32), slot = 100)
         every { cardano.getEra(any(), any(), any(), any()) } returns "babbage"
         every { protocols.query(any(), any(), any(), any(), any(), any()) } returns params
         val token = NativeAsset("01", policy, n(9))
@@ -78,11 +77,8 @@ class WalletFeeEstimatorTest {
         }
         val response = slot<Any>()
         every { messages.convertAndSend(any<String>(), capture(response)) } just Runs
-        val protocolAdapter = mockk<JsonAdapter<ProtocolParameters>> {
-            every { fromJson(params) } returns null
-        }
-        val builder = WalletTransactionBuilder(json, protocolAdapter)
-        val controller = WalletController(wallets, accounts, files, nodes, hosts, tip, genesis, protocolAdapter, messages, cardano, protocols, mockk(), builder, json)
+        val builder = WalletTransactionBuilder(json)
+        val controller = WalletController(wallets, accounts, files, nodes, hosts, messages, cardano, protocols, mockk(), builder, json)
         val destinations = if (asset) {
             listOf(
                 ToAccountFeeRequest("$policy.01", -1, "destination", n(4)),
@@ -137,7 +133,7 @@ class WalletFeeEstimatorTest {
                         envelope = """{"cborHex":"$hex"}"""
                         ""
                     }
-                    "tip" in args -> "{}"
+                    "tip" in args -> """{"era":"babbage","hash":"${"aa".repeat(32)}","slot":100}"""
                     else -> ""
                 }
             }
@@ -216,12 +212,10 @@ class WalletFeeEstimatorTest {
         val cardano = mockk<CardanoRepository>()
         val protocols = mockk<ProtocolParametersRepository>()
         val messages = mockk<SimpMessagingTemplate>()
-        val genesis = mockk<JsonAdapter<GenesisShelley>>()
-        val tip = mockk<JsonAdapter<QueryTip>>()
         val node = mockk<Node>(relaxed = true) {
             every { id } returns 1L
             every { hostId } returns 1L
-            every { genesisShelleyFileId } returns 1L
+            every { genesisShelleyFileId } returns 2L
             every { name } returns "node"
         }
         val host = mockk<Host>(relaxed = true) {
@@ -230,6 +224,12 @@ class WalletFeeEstimatorTest {
             every { cardanoCliPath } returns "cli"
         }
         val key = File(1, "key", "{}")
+        val shelley =
+            File(
+                2,
+                "shelley",
+                """{"activeSlotsCoeff":0.05,"networkId":"mainnet","networkMagic":1,"slotLength":1,"epochLength":432000,"slotsPerKESPeriod":129600,"systemStart":"2017-09-23T21:44:51Z","maxKESEvolutions":62}""",
+            )
         val claimA = WalletEntry(10, "claimA", "stake", "claim-pay-a", stakingAddr = "stake-shared")
         val claimB = WalletEntry(11, "claimB", "pledge", "claim-pay-b", stakingAddr = "stake-shared")
         val claimC = WalletEntry(12, "claimC", "stake", "claim-pay-c", stakingAddr = "stake-unique")
@@ -239,16 +239,12 @@ class WalletFeeEstimatorTest {
         every { nodes.findDefault() } returns node
         every { hosts.findById(1L) } returns Optional.of(host)
         every { files.findById(1L) } returns Optional.of(key)
+        every { files.findById(2L) } returns Optional.of(shelley)
         every { accounts.findById(10L) } returns Optional.of(claimA)
         every { accounts.findById(11L) } returns Optional.of(claimB)
         every { accounts.findById(12L) } returns Optional.of(claimC)
         every { accounts.findById(20L) } returns Optional.of(lowCandidate)
         every { accounts.findById(21L) } returns Optional.of(payerCandidate)
-        every { genesis.fromJson(any<String>()) } returns mockk<GenesisShelley> {
-            every { networkId } returns "mainnet"
-            every { networkMagic } returns 1L
-        }
-        every { tip.fromJson(any<String>()) } returns QueryTip("babbage", hash = "aa".repeat(32), slot = 100)
         every { cardano.getEra(any(), any(), any(), any()) } returns "babbage"
         every { protocols.query(any(), any(), any(), any(), any(), any()) } returns params
         val lowInput = Utxo("11".repeat(32), 0, n(500_000L), emptyList())
@@ -264,11 +260,8 @@ class WalletFeeEstimatorTest {
 
         val response = slot<Any>()
         every { messages.convertAndSend(any<String>(), capture(response)) } just Runs
-        val protocolAdapter = mockk<JsonAdapter<ProtocolParameters>> {
-            every { fromJson(params) } returns null
-        }
-        val builder = WalletTransactionBuilder(json, protocolAdapter)
-        val controller = WalletController(wallets, accounts, files, nodes, hosts, tip, genesis, protocolAdapter, messages, cardano, protocols, mockk(), builder, json)
+        val builder = WalletTransactionBuilder(json)
+        val controller = WalletController(wallets, accounts, files, nodes, hosts, messages, cardano, protocols, mockk(), builder, json)
 
         val destinations = listOf(
             ToAccountFeeRequest("ada", 20, "", n(1_000_000L)),
@@ -316,7 +309,7 @@ class WalletFeeEstimatorTest {
                         envelope = """{"cborHex":"$hex"}"""
                         ""
                     }
-                    "tip" in args -> "{}"
+                    "tip" in args -> """{"era":"babbage","hash":"${"aa".repeat(32)}","slot":100}"""
                     else -> ""
                 }
             }

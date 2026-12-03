@@ -1,12 +1,10 @@
 package com.swiftmako.jormanager.model.metadata
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class MetadataPostInfo(
-    @param:Json(name = "fields")
+    @param:JsonProperty("fields")
     val fields: Fields,
-    @param:Json(name = "url")
-    val url: String
+    @param:JsonProperty("url")
+    val url: String,
 )

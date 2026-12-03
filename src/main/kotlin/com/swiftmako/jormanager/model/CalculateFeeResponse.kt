@@ -1,33 +1,31 @@
 package com.swiftmako.jormanager.model
 
+import com.fasterxml.jackson.annotation.JsonProperty
+import java.math.BigInteger
 import tools.jackson.databind.annotation.JsonSerialize
 import tools.jackson.databind.ser.std.ToStringSerializer
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
-import java.math.BigInteger
 
-@JsonClass(generateAdapter = true)
 data class CalculateFeeResponse(
-    @param:Json(name = "txFee")
+    @param:JsonProperty("txFee")
     @get:JsonSerialize(using = ToStringSerializer::class)
     val txFee: BigInteger,
-    @param:Json(name = "tokenFees")
+    @param:JsonProperty("tokenFees")
     @get:JsonSerialize(contentUsing = ToStringSerializer::class)
     val tokenFees: List<BigInteger>,
-    @param:Json(name = "tokenKeepFee")
+    @param:JsonProperty("tokenKeepFee")
     @get:JsonSerialize(using = ToStringSerializer::class)
     val tokenKeepFee: BigInteger,
-    @param:Json(name = "tokenLocked")
+    @param:JsonProperty("tokenLocked")
     @get:JsonSerialize(using = ToStringSerializer::class)
     val tokenLocked: BigInteger,
-    @param:Json(name = "uuid")
+    @param:JsonProperty("uuid")
     val uuid: String,
-    @param:Json(name = "selectionMode")
+    @param:JsonProperty("selectionMode")
     val selectionMode: String = "STANDARD",
-    @param:Json(name = "inputCount")
+    @param:JsonProperty("inputCount")
     val inputCount: Int = 0,
-    @param:Json(name = "outputCount")
+    @param:JsonProperty("outputCount")
     val outputCount: Int = 0,
-    @param:Json(name = "estimatedTxSize")
+    @param:JsonProperty("estimatedTxSize")
     val estimatedTxSize: Int = 0,
 )

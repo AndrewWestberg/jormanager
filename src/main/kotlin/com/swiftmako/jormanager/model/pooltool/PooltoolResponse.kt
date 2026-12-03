@@ -1,10 +1,8 @@
 package com.swiftmako.jormanager.model.pooltool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class PooltoolResponse(
-    @param:Json(name = "success")
+    @param:JsonProperty("success")
     val success: Boolean,
 )

@@ -7,7 +7,6 @@ import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.model.Config
 import com.swiftmako.jormanager.model.GenesisShelley
-import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.spring.config.Configuration
 import io.mockk.every
 import io.mockk.mockk
@@ -20,12 +19,13 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 
 class CardanoRepositoryTest {
-    private val moshi = Configuration().getMoshi()
+    private val configuration = Configuration()
+    private val jsonMapper = configuration.getJsonMapper()
+    private val lenientJsonMapper = configuration.getLenientJsonMapper()
     private val files = mockk<FileRepository>()
     private val repository = CardanoRepository(
-        moshi.adapter(QueryTip::class.java),
-        moshi.adapter(GenesisShelley::class.java),
-        moshi.adapter(Config::class.java),
+        jsonMapper,
+        lenientJsonMapper,
         files,
     )
 
@@ -160,10 +160,9 @@ class CardanoRepositoryTest {
 
     @Test
     fun `networkKey caches file digests when unchanged and invalidates when node files or discriminator change`() {
-        val shelleySpy = spyk(moshi.adapter(GenesisShelley::class.java))
-        val configSpy = spyk(moshi.adapter(Config::class.java))
+        val shelleySpy = spyk(jsonMapper)
+        val configSpy = spyk(lenientJsonMapper)
         val cachedRepo = CardanoRepository(
-            moshi.adapter(QueryTip::class.java),
             shelleySpy,
             configSpy,
             files,
@@ -212,21 +211,21 @@ class CardanoRepositoryTest {
         repeat(10) {
             assertThat(cachedRepo.networkKey(node)).isEqualTo(key1)
         }
-        verify(exactly = 1) { shelleySpy.fromJson(any<String>()) }
-        verify(exactly = 1) { configSpy.fromJson(any<String>()) }
+        verify(exactly = 1) { shelleySpy.readValue(any<String>(), GenesisShelley::class.java) }
+        verify(exactly = 1) { configSpy.readValue(any<String>(), Config::class.java) }
 
         // Discriminator change invalidates cached networkKey without re-parsing unchanged Shelley genesis
         val keyDisc = cachedRepo.networkKey(node.copy(networkKeyDiscriminator = "fork-1"))
         assertThat(keyDisc).isNotEqualTo(key1)
-        verify(exactly = 1) { shelleySpy.fromJson(any<String>()) }
-        verify(exactly = 2) { configSpy.fromJson(any<String>()) }
+        verify(exactly = 1) { shelleySpy.readValue(any<String>(), GenesisShelley::class.java) }
+        verify(exactly = 2) { configSpy.readValue(any<String>(), Config::class.java) }
 
         // Shelley content change invalidates both genesis digest and networkKey
         shelleyContent = shelleyContent.replace("\"networkMagic\":164", "\"networkMagic\":165")
         val keyShelleyChanged = cachedRepo.networkKey(node)
         assertThat(keyShelleyChanged).isNotEqualTo(key1)
-        verify(exactly = 2) { shelleySpy.fromJson(any<String>()) }
-        verify(exactly = 3) { configSpy.fromJson(any<String>()) }
+        verify(exactly = 2) { shelleySpy.readValue(any<String>(), GenesisShelley::class.java) }
+        verify(exactly = 3) { configSpy.readValue(any<String>(), Config::class.java) }
 
         // Config content change invalidates networkKey
         configContent = configContent.replace(hashA, hashB)

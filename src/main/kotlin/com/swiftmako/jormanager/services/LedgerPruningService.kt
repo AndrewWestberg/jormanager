@@ -1,6 +1,5 @@
 package com.swiftmako.jormanager.services
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
@@ -19,6 +18,7 @@ import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.stereotype.Service
+import tools.jackson.databind.json.JsonMapper
 
 @Service
 class LedgerPruningService(
@@ -26,7 +26,7 @@ class LedgerPruningService(
     private val nodeRepository: NodeRepository,
     private val fileRepository: FileRepository,
     private val cardanoRepository: CardanoRepository,
-    private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
+    private val jsonMapper: JsonMapper,
     @param:Value("\${jormanager.ledger.prune.inactivity-minutes:$DEFAULT_INACTIVITY_MINUTES}")
     private val inactivityMinutes: Long = DEFAULT_INACTIVITY_MINUTES,
     @param:Value("\${jormanager.ledger.prune.batch-size:${LedgerRepository.DEFAULT_PRUNE_BATCH_SIZE}}")
@@ -170,7 +170,8 @@ class LedgerPruningService(
                 val key = cardanoRepository.networkKey(node)
                 if (key in result) continue
                 val genesisFile = fileRepository.findByIdOrNull(node.genesisShelleyFileId) ?: continue
-                val genesis = shelleyGenesisAdapter.fromJson(genesisFile.content) ?: continue
+                val genesis =
+                    (jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?) ?: continue
                 if (genesis.slotLength > 0L) {
                     result[key] = genesis.slotLength
                 }

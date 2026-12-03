@@ -1,8 +1,8 @@
 package com.swiftmako.jormanager.controllers
 
 import com.google.common.truth.Truth.assertThat
+import com.swiftmako.jormanager.jackson.QueryUtxoParser
 import com.swiftmako.jormanager.ktx.toHexString
-import com.swiftmako.jormanager.moshi.adapters.QueryUtxoJsonAdapter
 import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.utils.Bech32
 import java.security.SecureRandom
@@ -101,8 +101,8 @@ class WalletTest {
                 |}
             """.trimMargin()
 
-        val adapter = QueryUtxoJsonAdapter()
-        val utxos = adapter.fromJson(json)!!
+        val parser = QueryUtxoParser()
+        val utxos = requireNotNull(parser.parse(json))
 
         println("$utxos")
         assertThat(utxos.size).isEqualTo(3)
@@ -145,8 +145,8 @@ class WalletTest {
             }
             """.trimIndent()
 
-        val adapter = QueryUtxoJsonAdapter()
-        val utxos = adapter.fromJson(json)!!
+        val parser = QueryUtxoParser()
+        val utxos = requireNotNull(parser.parse(json))
 
         println("$utxos")
         assertThat(utxos.size).isEqualTo(2)
@@ -191,8 +191,8 @@ class WalletTest {
             }
             """.trimIndent()
 
-        val adapter = QueryUtxoJsonAdapter()
-        val addressed = adapter.fromJsonWithAddresses(json)!!
+        val parser = QueryUtxoParser()
+        val addressed = requireNotNull(parser.parseWithAddresses(json))
         assertThat(addressed.map { it.address })
             .containsExactly(
                 mainnetBech32,
@@ -201,6 +201,6 @@ class WalletTest {
                 byronBase58,
                 byronBase58,
             ).inOrder()
-        assertThat(adapter.fromJson(json)).isEqualTo(addressed.map { it.utxo })
+        assertThat(parser.parse(json)).isEqualTo(addressed.map { it.utxo })
     }
 }

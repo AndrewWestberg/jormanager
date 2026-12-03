@@ -5,7 +5,6 @@ import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
-import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.NodeStats
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -35,8 +34,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.messaging.simp.SimpMessagingTemplate
 
 class NodeMonitorTest {
-    private val moshi = Configuration().getMoshi()
-    private val shelleyGenesisAdapter = moshi.adapter(GenesisShelley::class.java)
+    private val jsonMapper = Configuration().getJsonMapper()
     private val tracingRuntimeProfiler = com.swiftmako.jormanager.tracing
         .TracingRuntimeProfiler()
 
@@ -522,8 +520,7 @@ class NodeMonitorTest {
             chainRepository = chainRepository,
             cardanoRepository = mockk(relaxed = true),
             webSocketTemplate = webSocketTemplate,
-            shelleyGenesisAdapter = shelleyGenesisAdapter,
-            moshi = moshi,
+            jsonMapper = jsonMapper,
             nodesChannel = MutableSharedFlow(extraBufferCapacity = 8),
             latestNodeStats = latestNodeStats,
             tracingDashboardSignalService = TracingDashboardSignalService(tracingRawCaptureService, tracingRuntimeProfiler),

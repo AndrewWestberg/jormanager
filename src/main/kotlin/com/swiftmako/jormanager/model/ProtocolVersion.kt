@@ -1,12 +1,10 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class ProtocolVersion(
-    @param:Json(name = "minor")
+    @param:JsonProperty("minor")
     val minor: Int,
-    @param:Json(name = "major")
-    val major: Int
+    @param:JsonProperty("major")
+    val major: Int,
 )

@@ -1,7 +1,6 @@
 package com.swiftmako.jormanager.controllers
 
 import com.google.common.truth.Truth.assertThat
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.File
@@ -9,10 +8,9 @@ import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.entities.WalletEntry
-import com.swiftmako.jormanager.model.GenesisShelley
+import com.swiftmako.jormanager.jackson.JorManagerJackson
 import com.swiftmako.jormanager.model.NodeVoteSelection
 import com.swiftmako.jormanager.model.ProtocolParameters
-import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.model.Utxo
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
@@ -33,17 +31,16 @@ import java.util.Optional
 import java.util.UUID
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
-import tools.jackson.module.kotlin.jacksonObjectMapper
 
 class DirectTransactionActionsTest {
-    private val json = jacksonObjectMapper()
+    private val json = JorManagerJackson.createJsonMapper()
     private val wallets = mockk<WalletUtils>()
     private val nodeController = mockk<NodeController>()
 
     @Test
     fun governanceValidatesPasswordBeforeBuilding() {
         val ledger = mockk<LedgerDao>()
-        val governance = GovernanceController(mockk(), mockk(), mockk(), mockk(), wallets, mockk(), mockk(), mockk(), ledger, nodeController, mockk(), mockk(), json)
+        val governance = GovernanceController(mockk(), mockk(), mockk(), mockk(), wallets, mockk(), mockk(), mockk(), ledger, nodeController, json)
         val request = GovernanceController.VoteRequest("action", listOf(NodeVoteSelection(1, "YES")), 2, "public rationale")
         val input = GovernanceController.SubmitRequest(UUID.randomUUID().toString(), request, "secret")
         every { wallets.isValidSpendingPassword("secret") } returns false
@@ -61,15 +58,19 @@ class DirectTransactionActionsTest {
         val eras = mockk<CardanoRepository>()
         val parameters = mockk<ProtocolParametersRepository>()
         val ledger = mockk<LedgerDao>()
-        val genesis = mockk<JsonAdapter<GenesisShelley>>()
-        val tip = mockk<JsonAdapter<QueryTip>>()
         val node = mockk<Node>(relaxed = true)
         val host = mockk<Host>(relaxed = true)
         val key = File(4, "key", "key-content")
+        val shelley =
+            File(
+                5,
+                "shelley",
+                """{"activeSlotsCoeff":0.05,"networkId":"mainnet","networkMagic":1,"slotLength":1,"epochLength":432000,"slotsPerKESPeriod":129600,"systemStart":"2017-09-23T21:44:51Z","maxKESEvolutions":62}""",
+            )
         val payer = WalletEntry(2, "payer", "payment", "address", paymentSkey = key)
         every { node.id } returns 1L
         every { node.hostId } returns 1L
-        every { node.genesisShelleyFileId } returns 4L
+        every { node.genesisShelleyFileId } returns 5L
         every { node.coreVKeyId } returns 4L
         every { node.coreSKeyId } returns 4L
         every { node.type } returns "core"
@@ -78,11 +79,11 @@ class DirectTransactionActionsTest {
         every { nodes.findById(1L) } returns Optional.of(node)
         every { hosts.findById(1L) } returns Optional.of(host)
         every { files.findById(4L) } returns Optional.of(key)
+        every { files.findById(5L) } returns Optional.of(shelley)
         every { accounts.findById(2L) } returns Optional.of(payer)
-        every { genesis.fromJson(any<String>()) } returns mockk<GenesisShelley>(relaxed = true)
         every { eras.getEra(any(), any(), any(), any()) } returns "conway"
         every { eras.networkKey(any()) } returns "network"
-        every { parameters.query(any(), any(), any(), any(), any(), any()) } returns "{}"
+        every { parameters.query(any(), any(), any(), any(), any(), any()) } returns json.writeValueAsString(ProtocolParameters.conwayDefaults())
         val candidates = List(500) { Utxo(it.toString(16).padStart(64, '0'), 0, BigInteger.valueOf(10_000_000), emptyList()) }
         every { wallets.getUtxos(any(), any(), any(), any(), any(), any()) } returns candidates
         every { wallets.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0L
@@ -91,20 +92,19 @@ class DirectTransactionActionsTest {
             secondArg<() -> GovernanceController.Result>().invoke()
         }
         val builder = mockk<WalletTransactionBuilder>()
-        val controller = GovernanceController(nodes, hosts, files, accounts, wallets, eras, parameters, builder, ledger, nodeController, genesis, tip, json)
+        val controller = GovernanceController(nodes, hosts, files, accounts, wallets, eras, parameters, builder, ledger, nodeController, json)
         val request = GovernanceController.VoteRequest(Bech32.encode("gov_action", ByteArray(33)), listOf(NodeVoteSelection(1, "YES")), 2)
-        every { tip.fromJson(any<String>()) } returns mockk<QueryTip> { every { slot } returns 100L }
-        val protocolAdapter = mockk<JsonAdapter<ProtocolParameters>> {
-            every { fromJson("{}") } returns ProtocolParameters.conwayDefaults()
-        }
-        val selector = WalletTransactionBuilder(json, protocolAdapter)
+        val selector = WalletTransactionBuilder(json)
         every { builder.selectAdminInputs(any(), any(), any(), any(), any(), any(), any()) } answers {
             selector.selectAdminInputs(arg(0), arg(1), arg(2), arg(3), arg(4), arg(5), arg(6))
         }
         every { builder.build(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws IllegalStateException("fixture builder failure")
         mockkConstructor(HostConnection::class)
         try {
-            every { anyConstructed<HostConnection>().commandArgs(any()) } returns ""
+            every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
+                val args = firstArg<List<String>>()
+                if ("tip" in args) """{"slot":100,"era":"conway","hash":"${"a".repeat(64)}","epoch":1}""" else ""
+            }
             every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } returns ""
             every { nodeController.uploadGovernanceRationale(null) } returns null
             every { nodeController.uploadGovernanceRationale("public") } returns ("https://example.test/rationale" to "a".repeat(64))

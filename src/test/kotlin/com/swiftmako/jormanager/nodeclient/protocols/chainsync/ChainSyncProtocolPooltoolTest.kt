@@ -19,7 +19,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
-import retrofit2.Response
+import org.springframework.http.ResponseEntity
 
 class ChainSyncProtocolPooltoolTest {
     companion object {
@@ -60,9 +60,9 @@ class ChainSyncProtocolPooltoolTest {
             val capturedStats = CompletableFuture<PooltoolStats>()
             val pooltoolService =
                 object : PooltoolService {
-                    override suspend fun sendStats(pooltoolStats: PooltoolStats): Response<PooltoolResponse> {
+                    override fun sendStats(pooltoolStats: PooltoolStats): ResponseEntity<PooltoolResponse> {
                         capturedStats.complete(pooltoolStats)
-                        return Response.success(PooltoolResponse(success = true))
+                        return ResponseEntity.ok(PooltoolResponse(success = true))
                     }
                 }
             val host =

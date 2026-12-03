@@ -3,7 +3,6 @@ package com.swiftmako.jormanager.controllers
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.module.kotlin.jacksonObjectMapper
 import com.google.common.truth.Truth.assertThat
-import com.squareup.moshi.Moshi
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.File
@@ -19,6 +18,7 @@ import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
+import com.swiftmako.jormanager.services.MetadataService
 import com.swiftmako.jormanager.services.NodeConfigurationFiles
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.swiftmako.jormanager.utils.Bech32
@@ -31,7 +31,6 @@ import java.io.IOException
 import java.util.Optional
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -44,11 +43,10 @@ import org.junit.jupiter.api.assertThrows
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.data.domain.Sort
 import org.springframework.data.repository.findByIdOrNull
-import retrofit2.Retrofit
 
 class NodeControllerTest {
     private val config = Configuration()
-    private val moshi = config.getMoshi()
+    private val jsonMapper = config.getJsonMapper()
     private val objectMapper = ObjectMapper()
     private val legacyConfigTemplate =
         """
@@ -220,13 +218,9 @@ class NodeControllerTest {
         walletUtils = walletUtils,
         webSocketTemplate = webSocketTemplate,
         nodesChannel = mockk(relaxed = true),
-        retrofit = config.getRetrofit(httpClient, moshi),
+        metadataService = MetadataService(config.getRestClientBuilder(httpClient, jsonMapper)),
         okHttpClient = httpClient,
-        extendedMetadataAdapter = config.getExtendedMetadataAdapter(moshi),
-        shelleyGenesisAdapter = config.getShelleyGenesisAdapter(moshi),
-        byronGenesisAdapter = config.getByronGenesisAdapter(moshi),
-        metadataAdapter = config.getMetadataAdapter(moshi),
-        keyFileJsonAdapter = config.getKeyAdapter(moshi),
+        jsonMapper = jsonMapper,
         cardanoRepository = cardanoRepository,
         nodeConfigurationFiles = nodeConfigurationFiles,
         kesPendingRestartNodeIds = kesPendingRestartNodeIds,
@@ -264,17 +258,17 @@ class NodeControllerTest {
                         """.trimIndent().toResponseBody("application/json".toMediaType())
 
                     "s3.us-west-2.amazonaws.com" -> {
-                        val multipart = request.body as MultipartBody
-                        val file =
-                            multipart.parts.first {
-                                it.headers?.get("Content-Disposition")?.contains("""name="file"""") == true
-                            }
+                        val rawBuffer = Buffer()
+                        checkNotNull(request.body).writeTo(rawBuffer)
+                        val rawBytes = rawBuffer.readByteArray()
+                        val boundary = checkNotNull(request.body?.contentType()?.parameter("boundary"))
+                        val rawLatin1 = String(rawBytes, Charsets.ISO_8859_1)
+                        val markerIndex = rawLatin1.indexOf("""name="file"""")
+                        check(markerIndex >= 0) { "Missing file part in multipart upload" }
+                        val bodyStart = rawLatin1.indexOf("\r\n\r\n", markerIndex).also { check(it >= 0) } + 4
+                        val bodyEnd = rawLatin1.indexOf("\r\n--$boundary", bodyStart).also { check(it >= 0) }
                         uploadCount++
-                        uploadedBytes =
-                            Buffer().let { buffer ->
-                                file.body.writeTo(buffer)
-                                buffer.readByteArray()
-                            }
+                        uploadedBytes = rawBytes.copyOfRange(bodyStart, bodyEnd)
                         documents += checkNotNull(uploadedBytes)
                         return response(request, uploadCode)
                     }
@@ -1727,13 +1721,9 @@ class NodeControllerTest {
                 },
                 webSocketTemplate = mockk(relaxed = true),
                 nodesChannel = mockk(relaxed = true),
-                retrofit = Retrofit.Builder().baseUrl("http://dummy.com").build(),
+                metadataService = MetadataService(config.getRestClientBuilder(OkHttpClient.Builder().build(), jsonMapper)),
                 okHttpClient = OkHttpClient.Builder().build(),
-                extendedMetadataAdapter = config.getExtendedMetadataAdapter(moshi),
-                shelleyGenesisAdapter = config.getShelleyGenesisAdapter(moshi),
-                byronGenesisAdapter = config.getByronGenesisAdapter(moshi),
-                metadataAdapter = config.getMetadataAdapter(moshi),
-                keyFileJsonAdapter = mockk(relaxed = true),
+                jsonMapper = jsonMapper,
                 cardanoRepository = mockk(relaxed = true),
                 nodeConfigurationFiles = mockk(relaxed = true),
             )

@@ -1,16 +1,14 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class SmashExistsResponse(
-    @param:Json(name = "code")
+    @param:JsonProperty("code")
     val code: String = "",
-    @param:Json(name = "description")
+    @param:JsonProperty("description")
     val description: String = "",
-    @param:Json(name = "poolId")
-    val poolId: String = ""
+    @param:JsonProperty("poolId")
+    val poolId: String = "",
 ) {
     fun poolExists(): Boolean = poolId.isNotBlank() && code.isBlank()
 }

@@ -27,7 +27,7 @@ import com.bloxbean.cardano.client.transaction.spec.TransactionWitnessSet
 import com.bloxbean.cardano.client.transaction.spec.Value
 import com.bloxbean.cardano.client.transaction.spec.VkeyWitness
 import com.bloxbean.cardano.client.transaction.spec.Withdrawal
-import com.squareup.moshi.Moshi
+import com.swiftmako.jormanager.jackson.JorManagerJackson
 import com.swiftmako.jormanager.ktx.sumByBigInteger
 import com.swiftmako.jormanager.model.NativeAsset
 import com.swiftmako.jormanager.model.PlannedOutput
@@ -45,7 +45,9 @@ import java.math.BigInteger
 import java.security.MessageDigest
 import java.util.Optional
 import java.util.TreeMap
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
+import tools.jackson.databind.json.JsonMapper
 
 data class WalletAccountLineItem(
     val destinationKey: String,
@@ -61,9 +63,16 @@ data class WalletAccountLineItem(
 class TransactionPlannerService(
     private val randomImproveStrategyFactory: ((UtxoSupplier) -> UtxoSelectionStrategy)? = null,
     private val largestFirstStrategyFactory: ((UtxoSupplier) -> UtxoSelectionStrategy)? = null,
+    private val jsonMapper: JsonMapper = JorManagerJackson.createJsonMapper(),
 ) {
+    @Autowired
+    constructor(jsonMapper: JsonMapper) : this(
+        randomImproveStrategyFactory = null,
+        largestFirstStrategyFactory = null,
+        jsonMapper = jsonMapper,
+    )
+
     private val log = KotlinLogging.logger("TransactionPlannerService")
-    private val txEnvelopeAdapter by lazy { Moshi.Builder().build().adapter(TxSigned::class.java) }
 
     companion object {
         const val LOVELACE_UNIT = "lovelace"
@@ -1044,7 +1053,7 @@ class TransactionPlannerService(
     ): Int {
         val maxTxSize = resolveMaxTxSize(protocolParameters)
         val cborHex =
-            runCatching { txEnvelopeAdapter.fromJson(txSignedJson)?.cborHex }
+            runCatching { (jsonMapper.readValue(txSignedJson, TxSigned::class.java) as TxSigned?)?.cborHex }
                 .getOrNull()
                 ?.trim()
                 .orEmpty()

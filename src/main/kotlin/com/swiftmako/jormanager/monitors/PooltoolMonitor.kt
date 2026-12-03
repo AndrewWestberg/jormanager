@@ -1,6 +1,5 @@
 package com.swiftmako.jormanager.monitors
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.SSHClientPool
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
@@ -50,6 +49,7 @@ import org.springframework.context.annotation.Lazy
 import org.springframework.context.annotation.Scope
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.stereotype.Component
+import tools.jackson.databind.json.JsonMapper
 
 @Component("pooltoolMonitor")
 @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
@@ -60,8 +60,8 @@ class PooltoolMonitor
         private val chainRepository: ChainRepository,
         private val hostRepository: HostRepository,
         private val fileRepository: FileRepository,
-        private val shelleyShelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
-        private val configAdapter: JsonAdapter<Config>,
+        private val jsonMapper: JsonMapper,
+        @param:Qualifier("lenientJsonMapper") private val lenientJsonMapper: JsonMapper,
         @param:Qualifier("nodesChannel") private val nodesChannel: MutableSharedFlow<Node>,
         private val pooltoolService: PooltoolService,
         @param:Value("\${pooltool.apikey}") private val pooltoolApiKey: String,
@@ -141,13 +141,16 @@ class PooltoolMonitor
                         val shelleyGenesisFile =
                             fileRepository.findByIdOrNull(node.genesisShelleyFileId)
                                 ?: throw IOException("Unable to read shelley genesis file!")
-                        val shelley = shelleyShelleyGenesisAdapter.fromJson(shelleyGenesisFile.content)!!
+                        val shelley =
+                            requireNotNull(jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
                         val networkMagic = shelley.networkMagic ?: throw IOException("network magic not found!")
                         val configFile =
                             fileRepository.findByIdOrNull(node.configFileId)
                                 ?: throw IOException("Unable to read config file")
                         val shelleyGenesisHash =
-                            configAdapter.fromJson(configFile.content)!!.shelleyGenesisHash.hexToByteArray()
+                            requireNotNull(lenientJsonMapper.readValue(configFile.content, Config::class.java) as Config?)
+                                .shelleyGenesisHash
+                                .hexToByteArray()
 
                         val listen =
                             if (host.isRemote || node.listen == "0.0.0.0") {

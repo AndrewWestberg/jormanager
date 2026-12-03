@@ -1,49 +1,48 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 import java.math.BigDecimal
 import java.math.BigInteger
 
-@JsonClass(generateAdapter = true)
 data class ProtocolParameters(
-    @param:Json(name = "stakePoolDeposit")
+    @param:JsonProperty("stakePoolDeposit")
     val stakePoolDeposit: BigInteger,
-    @param:Json(name = "protocolVersion")
+    @param:JsonProperty("protocolVersion")
     val protocolVersion: ProtocolVersion,
-    @param:Json(name = "minUTxOValue")
+    @param:JsonProperty("minUTxOValue")
     val minUTxOValue: Long? = null,
-    @param:Json(name = "utxoCostPerWord")
+    @param:JsonProperty("utxoCostPerWord")
     val utxoCostPerWord: Long? = null,
-    @param:Json(name = "utxoCostPerByte")
+    @param:JsonProperty("utxoCostPerByte")
     val utxoCostPerByte: Long? = null,
-    @param:Json(name = "decentralization")
+    @param:JsonProperty("decentralization")
+    @get:JsonProperty("decentralization")
     val decentralisationParam: BigDecimal? = null,
-    @param:Json(name = "maxTxSize")
+    @param:JsonProperty("maxTxSize")
     val maxTxSize: Long,
-    @param:Json(name = "minPoolCost")
+    @param:JsonProperty("minPoolCost")
     val minPoolCost: BigInteger,
-    @param:Json(name = "txFeePerByte")
+    @param:JsonProperty("txFeePerByte")
     val txFeePerByte: BigInteger,
-    @param:Json(name = "maxBlockBodySize")
+    @param:JsonProperty("maxBlockBodySize")
     val maxBlockBodySize: Long,
-    @param:Json(name = "txFeeFixed")
+    @param:JsonProperty("txFeeFixed")
     val txFeeFixed: BigInteger,
-    @param:Json(name = "poolRetireMaxEpoch")
+    @param:JsonProperty("poolRetireMaxEpoch")
     val poolRetireMaxEpoch: Long,
-    @param:Json(name = "maxBlockHeaderSize")
+    @param:JsonProperty("maxBlockHeaderSize")
     val maxBlockHeaderSize: Long,
-    @param:Json(name = "stakeAddressDeposit")
+    @param:JsonProperty("stakeAddressDeposit")
     val stakeAddressDeposit: BigInteger,
-    @param:Json(name = "stakePoolTargetNum")
+    @param:JsonProperty("stakePoolTargetNum")
     val stakePoolTargetNum: Long,
-    @param:Json(name = "monetaryExpansion")
+    @param:JsonProperty("monetaryExpansion")
     val monetaryExpansion: BigDecimal,
-    @param:Json(name = "treasuryCut")
+    @param:JsonProperty("treasuryCut")
     val treasuryCut: BigDecimal,
-    @param:Json(name = "poolPledgeInfluence")
+    @param:JsonProperty("poolPledgeInfluence")
     val poolPledgeInfluence: BigDecimal,
-    @param:Json(name = "minFeeRefScriptCostPerByte")
+    @param:JsonProperty("minFeeRefScriptCostPerByte")
     val minFeeRefScriptCostPerByte: BigDecimal? = null,
 ) {
     companion object {

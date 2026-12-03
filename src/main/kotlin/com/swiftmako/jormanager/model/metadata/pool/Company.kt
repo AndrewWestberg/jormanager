@@ -1,20 +1,22 @@
 package com.swiftmako.jormanager.model.metadata.pool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class Company(
-    @param:Json(name = "name")
+    @param:JsonProperty("name")
     val name: String? = null,
-    @param:Json(name = "addr")
+    @param:JsonProperty("addr")
     val addr: String? = null,
-    @param:Json(name = "city")
+    @param:JsonProperty("city")
     val city: String? = null,
-    @param:Json(name = "country")
+    @param:JsonProperty("country")
     val country: String? = null,
-    @param:Json(name = "company_id")
+    @param:JsonProperty("company_id")
+    @get:JsonProperty("company_id")
     val companyId: String? = null,
-    @param:Json(name = "vat_id")
-    val vatId: String? = null
+    @param:JsonProperty("vat_id")
+    @get:JsonProperty("vat_id")
+    val vatId: String? = null,
 )

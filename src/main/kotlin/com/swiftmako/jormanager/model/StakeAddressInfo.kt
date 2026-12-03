@@ -1,17 +1,16 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 import java.math.BigInteger
 
-@JsonClass(generateAdapter = true)
 data class StakeAddressInfo(
-    @param:Json(name = "address")
+    @param:JsonProperty("address")
     val address: String,
-    @param:Json(name = "delegation")
+    @param:JsonProperty("delegation")
     val delegation: String? = null,
-    @param:Json(name = "rewardAccountBalance")
+    @param:JsonProperty("rewardAccountBalance")
     val rewardAccountBalance: BigInteger = BigInteger.ZERO,
-    @param:Json(name = "stakeRegistrationDeposit")
+    @param:JsonProperty("stakeRegistrationDeposit")
+    @get:JsonProperty("stakeRegistrationDeposit")
     val stakeAddressDeposit: BigInteger? = null,
 )

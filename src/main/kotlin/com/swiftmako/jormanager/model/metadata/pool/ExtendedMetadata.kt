@@ -1,20 +1,24 @@
 package com.swiftmako.jormanager.model.metadata.pool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class ExtendedMetadata(
-    @param:Json(name = "itn")
+    @param:JsonProperty("itn")
     val itn: Itn? = null,
-    @param:Json(name = "info")
+    @param:JsonProperty("info")
     val info: Info? = null,
-    @param:Json(name = "telegram-admin-handle")
+    @param:JsonProperty("telegram-admin-handle")
+    @get:JsonProperty("telegram-admin-handle")
     val telegramAdminHandle: List<String>? = null,
-    @param:Json(name = "my-pool-ids")
+    @param:JsonProperty("my-pool-ids")
+    @get:JsonProperty("my-pool-ids")
     val myPoolIds: List<String>? = null,
-    @param:Json(name = "when-satured-then-recommend")
+    @param:JsonProperty("when-satured-then-recommend")
+    @get:JsonProperty("when-satured-then-recommend")
     val whenSaturedThenRecommend: List<String>? = null,
-    @param:Json(name = "adapools-verify")
-    val adapoolsVerify: String? = null
+    @param:JsonProperty("adapools-verify")
+    @get:JsonProperty("adapools-verify")
+    val adapoolsVerify: String? = null,
 )

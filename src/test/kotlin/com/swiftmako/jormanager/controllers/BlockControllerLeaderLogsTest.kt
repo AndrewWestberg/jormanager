@@ -1,7 +1,6 @@
 package com.swiftmako.jormanager.controllers
 
 import tools.jackson.databind.JsonNode
-import tools.jackson.databind.ObjectMapper
 import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.controllers.utils.BlockUtils
 import com.swiftmako.jormanager.controllers.utils.HostConnection
@@ -39,10 +38,10 @@ import org.springframework.messaging.simp.SimpMessagingTemplate
 
 class BlockControllerLeaderLogsTest {
     private val config = Configuration()
-    private val moshi = config.getMoshi()
+    private val jsonMapper = config.getJsonMapper()
     private val schedules: JsonNode =
         requireNotNull(javaClass.getResourceAsStream("/leaderlog/node-schedules.json")).use {
-            ObjectMapper().readTree(it)["cases"]
+            jsonMapper.readTree(it)["cases"]
         }
 
     private fun schedule(
@@ -453,12 +452,7 @@ class BlockControllerLeaderLogsTest {
                 leaderLogCalculator = LeaderLogCalculator(blockUtils, visibleProcessors),
                 walletUtils = walletUtils,
                 webSocketTemplate = websocket,
-                byronGenesisAdapter = config.getByronGenesisAdapter(moshi),
-                shelleyGenesisAdapter = config.getShelleyGenesisAdapter(moshi),
-                protocolParamsAdapter = config.getProtocolParametersAdapter(moshi),
-                queryTipAdapter = config.getQueryTipAdapter(moshi),
-                keyAdapter = config.getKeyAdapter(moshi),
-                stakeSnapshotAdapter = config.getStakeSnapshotAdapter(moshi),
+                jsonMapper = jsonMapper,
                 chainRepository = chainRepository,
                 mp = false,
                 pastEpochsToShow = 2,

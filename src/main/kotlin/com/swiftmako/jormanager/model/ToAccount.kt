@@ -1,23 +1,23 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonIgnore
+import com.fasterxml.jackson.annotation.JsonProperty
 import java.math.BigInteger
 
-@JsonClass(generateAdapter = true)
 data class ToAccount(
-    @param:Json(name = "currency")
+    @param:JsonProperty("currency")
     val currency: String,
-    @param:Json(name = "account")
+    @param:JsonProperty("account")
     val account: Long,
-    @param:Json(name = "address")
+    @param:JsonProperty("address")
     val address: String,
-    @param:Json(name = "amount")
+    @param:JsonProperty("amount")
     val amount: BigInteger?,
-    @param:Json(name = "percent")
+    @param:JsonProperty("percent")
     val percent: Int?,
-    @param:Json(name = "tokenFee")
+    @param:JsonProperty("tokenFee")
     val tokenFee: BigInteger,
 ) {
+    @get:JsonIgnore
     val isAddress by lazy { account < 0 && address.isNotBlank() }
 }

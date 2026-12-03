@@ -3,11 +3,11 @@ package com.swiftmako.jormanager.controllers.utils
 import com.google.iot.cbor.CborArray
 import com.google.iot.cbor.CborInteger
 import com.google.iot.cbor.CborReader
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.WalletEntry
+import com.swiftmako.jormanager.jackson.QueryUtxoParser
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.sumByBigInteger
 import com.swiftmako.jormanager.ktx.toHexString
@@ -20,7 +20,6 @@ import com.swiftmako.jormanager.model.StakeAddressInfo
 import com.swiftmako.jormanager.model.Utxo
 import com.swiftmako.jormanager.model.WalletItem
 import com.swiftmako.jormanager.model.toNativeAssetMap
-import com.swiftmako.jormanager.moshi.adapters.QueryUtxoJsonAdapter
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -51,6 +50,8 @@ import org.springframework.security.crypto.codec.Utf8
 import org.springframework.security.crypto.encrypt.AesGcmBytesEncryptor
 import org.springframework.security.crypto.encrypt.TextEncryptor
 import org.springframework.stereotype.Component
+import tools.jackson.core.type.TypeReference
+import tools.jackson.databind.json.JsonMapper
 
 @Component
 @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
@@ -63,18 +64,14 @@ class WalletUtils
         private val fileRepository: FileRepository,
         private val argon2PasswordEncoder: Argon2PasswordEncoder,
         @param:Value("\${jormanager.spendingpassword}") private val spendingPasswordHash: String,
-        private val stakingInfoAdapter: JsonAdapter<List<StakeAddressInfo>>,
-        private val queryUtxoJsonAdapter: JsonAdapter<List<Utxo>>,
-        private val regCertAdapter: JsonAdapter<RegCert>,
-        private val genesisAdapter: JsonAdapter<GenesisShelley>,
-        private val queryTipAdapter: JsonAdapter<QueryTip>,
+        private val jsonMapper: JsonMapper,
+        private val queryUtxoParser: QueryUtxoParser,
         private val chainIngestionCoordinator: ChainIngestionCoordinator,
         private val ledgerDao: LedgerDao,
         private val cardanoRepository: CardanoRepository,
     ) {
         private val log by lazy { LoggerFactory.getLogger("WalletUtils") }
-        private val addressedUtxoJsonAdapter: QueryUtxoJsonAdapter =
-            (queryUtxoJsonAdapter as? QueryUtxoJsonAdapter) ?: QueryUtxoJsonAdapter()
+        private val stakeAddressInfoListType = object : TypeReference<List<StakeAddressInfo>>() {}
 
         suspend fun getWalletItems(
             magicString: String,
@@ -146,7 +143,7 @@ class WalletUtils
         ): WalletItem {
             val utxos =
                 if (preloadedConfirmedUtxos != null && preloadedNetwork != null) {
-                    val normalizedAddr = QueryUtxoJsonAdapter.normalizeAddress(walletEntry.paymentAddr)
+                    val normalizedAddr = QueryUtxoParser.normalizeAddress(walletEntry.paymentAddr)
                     ledgerDao.liveUtxos(preloadedNetwork, normalizedAddr, preloadedConfirmedUtxos)
                 } else {
                     getUtxos(host, hostConnection, magicString, socketPath, era, walletEntry.paymentAddr)
@@ -244,7 +241,9 @@ class WalletUtils
         ): List<StakeAddressInfo> {
             val args = listOf(host.cardanoCliPath, era, "query", "stake-address-info", "--address", address) +
                 magicString.split(" ") + socketPath.split(" ") + listOf("--output-json")
-            return stakingInfoAdapter.fromJson(hostConnection.commandArgs(args))
+            return runCatching {
+                jsonMapper.readValue(hostConnection.commandArgs(args), stakeAddressInfoListType) as List<StakeAddressInfo>?
+            }.getOrNull()
                 ?: throw IOException("Invalid stake address information")
         }
 
@@ -268,7 +267,10 @@ class WalletUtils
             val networkKey = cardanoRepository.networkKey(node)
             val host = hostRepository.findByIdOrNull(node.hostId) ?: throw IOException("Node host unavailable")
             val genesisFile = fileRepository.findByIdOrNull(node.genesisShelleyFileId) ?: throw IOException("Genesis unavailable")
-            val genesis = genesisAdapter.fromJson(genesisFile.content) ?: throw IOException("Invalid genesis")
+            val genesis =
+                runCatching { jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
+                    .getOrNull()
+                    ?: throw IOException("Invalid genesis")
             val magic = if (genesis.networkId.equals("testnet", true)) "--testnet-magic ${genesis.networkMagic}" else "--mainnet"
             val socket = "--socket-path ${host.nodeHomePath}/${node.name}/db/socket"
             val era = cardanoRepository.getEra(host, node, magic, socket)
@@ -284,7 +286,10 @@ class WalletUtils
 
             fun tip(): ChainPoint {
                 val args = listOf(host.cardanoCliPath, era, "query", "tip") + magic.split(" ") + socket.split(" ") + "--output-json"
-                val value = queryTipAdapter.fromJson(connection.commandArgs(args)) ?: throw IOException("Invalid node tip")
+                val value =
+                    runCatching { jsonMapper.readValue(connection.commandArgs(args), QueryTip::class.java) as QueryTip? }
+                        .getOrNull()
+                        ?: throw IOException("Invalid node tip")
                 return ChainPoint(value.slot.toString(), value.hash.lowercase())
             }
             checkIndexedPoint()
@@ -340,7 +345,7 @@ class WalletUtils
                     socketPath == "--socket-path ${host.nodeHomePath}/${targetNode.name}/db/socket"
             ) { "Wallet target node changed" }
             val network = networkKey ?: cardanoRepository.networkKey(targetNode)
-            val normalizedByRaw = paymentAddresses.associateWith { QueryUtxoJsonAdapter.normalizeAddress(it) }
+            val normalizedByRaw = paymentAddresses.associateWith { QueryUtxoParser.normalizeAddress(it) }
             val uniqueNormalized = LinkedHashSet(normalizedByRaw.values)
             val indexed =
                 indexedUtxosIfCurrent(
@@ -364,14 +369,12 @@ class WalletUtils
                 addressArgs +
                 magicString.split(" ") + socketPath.split(" ") + "--output-json"
             val rawJson = hostConnection.commandArgs(args)
+            val addressed =
+                runCatching { queryUtxoParser.parseWithAddresses(rawJson) }
+                    .getOrElse { throw IOException("Invalid UTxO response", it) }
+                    ?: throw IOException("Invalid UTxO response")
             val confirmedByNormalized: Map<String, List<Utxo>> =
-                if (uniqueNormalized.size == 1 && queryUtxoJsonAdapter !is QueryUtxoJsonAdapter) {
-                    val confirmed = queryUtxoJsonAdapter.fromJson(rawJson) ?: throw IOException("Invalid UTxO response")
-                    mapOf(uniqueNormalized.single() to confirmed)
-                } else {
-                    val addressed =
-                        addressedUtxoJsonAdapter.fromJsonWithAddresses(rawJson)
-                            ?: throw IOException("Invalid UTxO response")
+                run {
                     val grouped = LinkedHashMap<String, MutableList<Utxo>>()
                     uniqueNormalized.forEach { grouped[it] = mutableListOf() }
                     for (entry in addressed) {
@@ -417,7 +420,10 @@ class WalletUtils
                 }
                 val tipArgs = listOf(host.cardanoCliPath, era, "query", "tip") +
                     magicString.split(" ") + socketPath.split(" ") + "--output-json"
-                val tipJson = queryTipAdapter.fromJson(hostConnection.commandArgs(tipArgs)) ?: return null
+                val tipJson =
+                    runCatching { jsonMapper.readValue(hostConnection.commandArgs(tipArgs), QueryTip::class.java) as QueryTip? }
+                        .getOrNull()
+                        ?: return null
                 if (tipJson.hash.isBlank()) return null
                 val tipPoint = ChainPoint(tipJson.slot.toString(), tipJson.hash.lowercase())
                 val completeSlot = completePoint.slot.toLongOrNull()
@@ -488,7 +494,7 @@ class WalletUtils
             protocolParameters: ProtocolParameters
         ): File {
             log.info("Upgrading Shelley staking reg cert to Conway")
-            val regCert = regCertAdapter.fromJson(regCertFile.content)!!
+            val regCert = requireNotNull(jsonMapper.readValue(regCertFile.content, RegCert::class.java) as RegCert?)
             val array =
                 (
                     CborReader
@@ -497,7 +503,7 @@ class WalletUtils
                         ).readDataItem() as CborArray
                 ).elementAt(1) as CborArray
             val regCertConwayJson =
-                regCertAdapter.toJson(
+                jsonMapper.writeValueAsString(
                     RegCert(
                         type = "CertificateConway",
                         description = "Stake Address Registration Certificate",

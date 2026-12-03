@@ -2,14 +2,6 @@ package com.swiftmako.jormanager.model
 
 import java.math.BigInteger
 
-data class RecipientOutputRequest(
-    val destinationKey: String,
-    val address: String,
-    val lovelace: BigInteger,
-    val nativeAssets: List<NativeAsset> = emptyList(),
-    val includeAllSpentNativeAssets: Boolean = false,
-)
-
 data class WithdrawalItem(
     val stakingAddress: String,
     val lovelace: BigInteger,

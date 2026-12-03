@@ -2,7 +2,6 @@ package com.swiftmako.jormanager.services
 
 import com.google.iot.cbor.CborArray
 import com.google.iot.cbor.CborByteString
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.model.NativeAsset
@@ -18,7 +17,6 @@ import java.math.BigInteger
 @Service
 class WalletTransactionBuilder(
     private val json: ObjectMapper,
-    private val protocolParamsAdapter: JsonAdapter<ProtocolParameters>,
     private val planner: TransactionPlannerService = TransactionPlannerService(),
 ) {
     fun selectAdminInputs(
@@ -35,7 +33,7 @@ class WalletTransactionBuilder(
             .planAdminTransaction(
                 utxos = candidates,
                 changeAddress = changeAddress,
-                protocolParameters = requireNotNull(protocolParamsAdapter.fromJson(protocolParameters)),
+                protocolParameters = requireNotNull(json.readValue(protocolParameters, ProtocolParameters::class.java) as ProtocolParameters?),
                 deposit = netDeposit.max(BigInteger.ZERO),
                 depositRefund = netDeposit.negate().max(BigInteger.ZERO),
                 ttl = validUntil,

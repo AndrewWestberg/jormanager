@@ -1,21 +1,21 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonIgnore
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class QueryTip(
-    @param:Json(name = "era")
+    @param:JsonProperty("era")
     val era: String?,
-    @param:Json(name = "epoch")
+    @param:JsonProperty("epoch")
     val epoch: Long = 0,
-    @param:Json(name = "block")
+    @param:JsonProperty("block")
     val block: Long = 0,
-    @param:Json(name = "hash")
+    @param:JsonProperty("hash")
     val hash: String = "",
-    @param:Json(name = "slot")
-    val slot: Long = 0
+    @param:JsonProperty("slot")
+    val slot: Long = 0,
 ) {
+    @get:JsonIgnore
     val eraNumber: Int
         get() =
             when (era?.lowercase()) {

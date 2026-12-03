@@ -1,27 +1,27 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonIgnore
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class CalculateFeeRequest(
-    @param:Json(name = "fromId")
+    @param:JsonProperty("fromId")
     val fromId: Long,
-    @param:Json(name = "fromIds")
+    @param:JsonProperty("fromIds")
     val fromIds: List<Long> = emptyList(),
-    @param:Json(name = "toAccounts")
+    @param:JsonProperty("toAccounts")
     val toAccounts: List<ToAccountFeeRequest>,
-    @param:Json(name = "txOut")
+    @param:JsonProperty("txOut")
     val txOut: Int,
-    @param:Json(name = "isClaim")
+    @param:JsonProperty("isClaim")
     val isClaim: Boolean,
-    @param:Json(name = "metadata")
+    @param:JsonProperty("metadata")
     val metadata: String?,
-    @param:Json(name = "uuid")
+    @param:JsonProperty("uuid")
     val uuid: String,
-    @param:Json(name = "selectionMode")
+    @param:JsonProperty("selectionMode")
     val selectionMode: String = "STANDARD",
 ) {
     // Get all from IDs, preferring fromIds list if not empty, otherwise falling back to single fromId
+    @JsonIgnore
     fun getEffectiveFromIds(): List<Long> = fromIds.ifEmpty { listOf(fromId) }
 }

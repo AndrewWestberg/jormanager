@@ -8,7 +8,6 @@ import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.WalletEntry
 import com.swiftmako.jormanager.model.ChainPoint
-import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DecodedGenesisOutput
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LedgerBlockDecoder
@@ -554,14 +553,13 @@ class ConwayBackwardCompatibilityTest {
             assertThat(live.single().lovelace).isEqualTo(BigInteger.valueOf(49_000_000L))
 
             // Legacy pruning via LedgerPruningService removes the 2 legacy rows when legacyPruningEnabled = true.
-            val moshi = Configuration().getMoshi()
             val pruningService =
                 LedgerPruningService(
                     dataSource = pool,
                     nodeRepository = mockk<NodeRepository>(relaxed = true),
                     fileRepository = mockk<FileRepository>(relaxed = true),
                     cardanoRepository = mockk<CardanoRepository>(relaxed = true),
-                    shelleyGenesisAdapter = moshi.adapter(GenesisShelley::class.java),
+                    jsonMapper = Configuration().getJsonMapper(),
                     inactivityMinutes = 30L,
                     archivalPruningEnabled = true,
                     archivalRetentionMinutes = 1_440L,

@@ -1,20 +1,24 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class Config(
-    @param:Json(name = "ShelleyGenesisHash")
+    @param:JsonProperty("ShelleyGenesisHash")
+    @get:JsonProperty("ShelleyGenesisHash")
     val shelleyGenesisHash: String,
-    @param:Json(name = "ByronGenesisHash")
+    @param:JsonProperty("ByronGenesisHash")
+    @get:JsonProperty("ByronGenesisHash")
     val byronGenesisHash: String? = null,
-    @param:Json(name = "RequiresNetworkMagic")
+    @param:JsonProperty("RequiresNetworkMagic")
+    @get:JsonProperty("RequiresNetworkMagic")
     val requiresNetworkMagic: String? = null,
-    @param:Json(name = "AlonzoGenesisHash")
+    @param:JsonProperty("AlonzoGenesisHash")
+    @get:JsonProperty("AlonzoGenesisHash")
     val alonzoGenesisHash: String? = null,
-    @param:Json(name = "ConwayGenesisHash")
+    @param:JsonProperty("ConwayGenesisHash")
+    @get:JsonProperty("ConwayGenesisHash")
     val conwayGenesisHash: String? = null,
-    @param:Json(name = "DijkstraGenesisHash")
+    @param:JsonProperty("DijkstraGenesisHash")
+    @get:JsonProperty("DijkstraGenesisHash")
     val dijkstraGenesisHash: String? = null,
 )
