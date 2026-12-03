@@ -1,33 +1,39 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonIgnore
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
 import com.swiftmako.jormanager.utils.toLocalTimeString
 import java.time.OffsetDateTime
 
-@JsonClass(generateAdapter = true)
 data class TraceAdoptedBlock(
-    @param:Json(name = "at") val at: OffsetDateTime,
-    @param:Json(name = "env") val env: String,
-    @param:Json(name = "data") val data: AdoptedBlockVal,
-    @param:Json(name = "host") val host: String
+    @param:JsonProperty("at") val at: OffsetDateTime,
+    @param:JsonProperty("env") val env: String,
+    @param:JsonProperty("data") val data: AdoptedBlockVal,
+    @param:JsonProperty("host") val host: String,
 ) {
     fun localTimeString(): String = at.toLocalTimeString()
 
     override fun toString(): String = "AdoptedBlock(at=${localTimeString()}, env='$env', data=$data, host='$host')"
 }
 
-@JsonClass(generateAdapter = true)
 data class AdoptedBlockVal(
-    @param:Json(name = "val") val block: Block
+    @param:JsonProperty("val")
+    @get:JsonProperty("val")
+    val block: Block,
 )
 
-@JsonClass(generateAdapter = true)
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class Block(
-    @param:Json(name = "slot") val slot: Long,
-    @param:Json(name = "blockHash") val _hash: String? = null,
-    @param:Json(name = "block hash") val _oldHash: String? = null
+    @param:JsonProperty("slot") val slot: Long,
+    @param:JsonProperty("blockHash")
+    @get:JsonProperty("blockHash")
+    val _hash: String? = null,
+    @param:JsonProperty("block hash")
+    @get:JsonProperty("block hash")
+    val _oldHash: String? = null,
 ) {
+    @get:JsonIgnore
     val hash: String
         get() = _hash ?: _oldHash!!
 

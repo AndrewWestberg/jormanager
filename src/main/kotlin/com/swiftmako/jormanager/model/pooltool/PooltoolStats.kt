@@ -1,45 +1,42 @@
 package com.swiftmako.jormanager.model.pooltool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class PooltoolStats(
-    @param:Json(name = "apiKey")
+    @param:JsonProperty("apiKey")
     val apiKey: String,
-    @param:Json(name = "poolId")
+    @param:JsonProperty("poolId")
     val poolId: String,
-    @param:Json(name = "data")
+    @param:JsonProperty("data")
     val data: Data,
 ) {
     override fun toString(): String = "PooltoolStats(apiKey='${apiKey.substring(0..8)}...', poolId='${poolId.substring(0..8)}...', data=$data)"
 }
 
-@JsonClass(generateAdapter = true)
 data class Data(
-    @param:Json(name = "nodeId")
+    @param:JsonProperty("nodeId")
     val nodeId: String,
-    @param:Json(name = "version")
+    @param:JsonProperty("version")
     val version: String,
-    @param:Json(name = "at")
+    @param:JsonProperty("at")
     val at: String,
-    @param:Json(name = "blockNo")
+    @param:JsonProperty("blockNo")
     val blockNo: Long,
-    @param:Json(name = "slotNo")
+    @param:JsonProperty("slotNo")
     val slotNo: Long,
-    @param:Json(name = "blockHash")
+    @param:JsonProperty("blockHash")
     val blockHash: String,
-    @param:Json(name = "parentHash")
+    @param:JsonProperty("parentHash")
     val parentHash: String,
-    @param:Json(name = "leaderVrf")
+    @param:JsonProperty("leaderVrf")
     val leaderVrf: String,
-    @param:Json(name = "blockVrf")
+    @param:JsonProperty("blockVrf")
     val blockVrf: String,
-    @param:Json(name = "blockVrfProof")
+    @param:JsonProperty("blockVrfProof")
     val blockVrfProof: String,
-    @param:Json(name = "platform")
+    @param:JsonProperty("platform")
     val platform: String = "JorManager",
-    @param:Json(name = "nodeVKey")
+    @param:JsonProperty("nodeVKey")
     val nodeVKey: String,
 ) {
     override fun toString(): String = "Data(nodeId='$nodeId', version='$version', at='$at', blockNo=$blockNo, slotNo=$slotNo, blockHash='${blockHash.substring(0..8)}...', parentHash='${parentHash.substring(0..8)}...', leaderVrf='${leaderVrf.substring(0..8)}...', nodeVKey='${nodeVKey.substring(0..8)}...', platform='$platform')"

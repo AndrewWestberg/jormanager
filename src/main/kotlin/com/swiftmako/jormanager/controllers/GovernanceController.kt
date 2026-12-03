@@ -1,14 +1,11 @@
 package com.swiftmako.jormanager.controllers
 
 import com.fasterxml.jackson.annotation.JsonProperty
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.ktx.toHexString
-import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.NodeVoteSelection
-import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -37,11 +34,9 @@ class GovernanceController(
     builder: WalletTransactionBuilder,
     private val ledger: LedgerDao,
     private val nodeController: NodeController,
-    genesisAdapter: JsonAdapter<GenesisShelley>,
-    tipAdapter: JsonAdapter<QueryTip>,
     json: ObjectMapper,
 ) {
-    private val cli = AdminCliTransactionSupport(json, nodes, hosts, files, wallets, eras, parameters, walletUtils, builder, ledger, genesisAdapter, tipAdapter)
+    private val cli = AdminCliTransactionSupport(json, nodes, hosts, files, wallets, eras, parameters, walletUtils, builder, ledger)
 
     data class VoteRequest(
         val govActionId: String,

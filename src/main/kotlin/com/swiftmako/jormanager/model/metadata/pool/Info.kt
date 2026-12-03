@@ -1,22 +1,24 @@
 package com.swiftmako.jormanager.model.metadata.pool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class Info(
-    @param:Json(name = "url_png_icon_64x64")
+    @param:JsonProperty("url_png_icon_64x64")
+    @get:JsonProperty("url_png_icon_64x64")
     val urlPngIcon64x64: String? = null,
-    @param:Json(name = "url_png_logo")
+    @param:JsonProperty("url_png_logo")
+    @get:JsonProperty("url_png_logo")
     val urlPngLogo: String? = null,
-    @param:Json(name = "location")
+    @param:JsonProperty("location")
     val location: String? = null,
-    @param:Json(name = "social")
+    @param:JsonProperty("social")
     val social: Social? = null,
-    @param:Json(name = "company")
+    @param:JsonProperty("company")
     val company: Company? = null,
-    @param:Json(name = "about")
+    @param:JsonProperty("about")
     val about: About? = null,
-    @param:Json(name = "rss")
-    val rss: String? = null
+    @param:JsonProperty("rss")
+    val rss: String? = null,
 )

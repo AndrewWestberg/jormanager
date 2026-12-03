@@ -1,15 +1,12 @@
 package com.swiftmako.jormanager.controllers
 
 import com.google.common.truth.Truth.assertThat
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.WalletEntry
-import com.swiftmako.jormanager.model.GenesisShelley
-import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.model.Utxo
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
@@ -79,10 +76,8 @@ class AdminCliTransactionSupportTest {
         val walletUtils = mockk<WalletUtils>()
         val builder = mockk<WalletTransactionBuilder>()
         val ledger = mockk<LedgerDao>()
-        val genesisAdapter = mockk<JsonAdapter<GenesisShelley>>()
-        val tipAdapter = mockk<JsonAdapter<QueryTip>>()
 
-        fun support(withAdapters: Boolean = false) =
+        fun support() =
             AdminCliTransactionSupport(
                 json = json,
                 nodes = nodes,
@@ -94,8 +89,6 @@ class AdminCliTransactionSupportTest {
                 walletUtils = walletUtils,
                 builder = builder,
                 ledger = ledger,
-                genesisAdapter = if (withAdapters) genesisAdapter else null,
-                tipAdapter = if (withAdapters) tipAdapter else null,
             )
     }
 
@@ -117,7 +110,7 @@ class AdminCliTransactionSupportTest {
 
         // 1. strictGenesis = true accepts testnet numeric magic, rejects non-numeric magic and unknown networkId
         every { f.files.findById(10L) } returns Optional.of(File(10L, "shelley", """{"networkId":"Testnet","networkMagic":42}"""))
-        val strictSupport = f.support(withAdapters = false)
+        val strictSupport = f.support()
         val testnetTarget = strictSupport.resolveTarget(poolId = 3L, requireObserverNotDeleted = true, strictGenesis = true)
         assertThat(testnetTarget.network).containsExactly("--testnet-magic", "42").inOrder()
         assertThat(testnetTarget.magic).isEqualTo("--testnet-magic 42")
@@ -134,10 +127,9 @@ class AdminCliTransactionSupportTest {
             strictSupport.resolveTarget(poolId = 3L, requireObserverNotDeleted = true, strictGenesis = true)
         }
 
-        // 2. strictGenesis = false falls back to --mainnet when networkId is blank/custom via genesisAdapter
-        every { f.files.findById(10L) } returns Optional.of(File(10L, "shelley", "opaque-genesis"))
-        every { f.genesisAdapter.fromJson("opaque-genesis") } returns mockk<GenesisShelley>(relaxed = true)
-        val fallbackSupport = f.support(withAdapters = true)
+        // 2. strictGenesis = false falls back to --mainnet when networkId is blank/custom
+        every { f.files.findById(10L) } returns Optional.of(File(10L, "shelley", """{"networkId":"privatenet"}"""))
+        val fallbackSupport = f.support()
         val fallbackTarget = fallbackSupport.resolveTarget(requireObserverNotDeleted = false, strictGenesis = false)
         assertThat(fallbackTarget.network).containsExactly("--mainnet")
         assertThat(fallbackTarget.magic).isEqualTo("--mainnet")
@@ -394,7 +386,7 @@ class AdminCliTransactionSupportTest {
         every { f.wallets.findById(99L) } returns Optional.empty()
         every { f.wallets.findById(10L) } returns Optional.of(deletedPayer)
 
-        val support = f.support(withAdapters = true)
+        val support = f.support()
         assertThrows<IllegalStateException> { support.resolveFeePayer(99L, requirePayerNotDeleted = false) }
         assertThrows<IllegalArgumentException> { support.resolveFeePayer(99L, requirePayerNotDeleted = true) }
         assertThat(support.resolveFeePayer(10L, requirePayerNotDeleted = false)).isEqualTo(deletedPayer)
@@ -417,9 +409,8 @@ class AdminCliTransactionSupportTest {
             listOf(
                 """{"slot":500,"era":"conway","hash":"${"a".repeat(64)}","epoch":12}""",
                 """{"slot":500,"era":"babbage","hash":"${"a".repeat(64)}"}""",
-                "",
+                """{"era":"conway","slot":900}""",
             )
-        every { f.tipAdapter.fromJson("") } returns QueryTip(era = "conway", slot = 900L)
 
         assertThat(support.queryTipExpiry(target, validateTipMetadata = true)).isEqualTo(22_100L)
         assertThrows<IllegalArgumentException> { support.queryTipExpiry(target, validateTipMetadata = true) }

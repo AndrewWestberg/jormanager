@@ -3,7 +3,6 @@ package com.swiftmako.jormanager.controllers
 import com.google.iot.cbor.CborByteString
 import com.google.iot.cbor.CborReader
 import com.muquit.libsodiumjna.SodiumLibrary
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.BlockUtils
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
@@ -56,6 +55,7 @@ import org.springframework.messaging.handler.annotation.SendTo
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Controller
 import org.springframework.transaction.annotation.Transactional
+import tools.jackson.databind.json.JsonMapper
 
 @Controller
 @Scope(SCOPE_SINGLETON)
@@ -71,12 +71,7 @@ class BlockController
         private val leaderLogCalculator: LeaderLogCalculator,
         private val walletUtils: WalletUtils,
         private val webSocketTemplate: SimpMessagingTemplate,
-        private val byronGenesisAdapter: JsonAdapter<GenesisByron>,
-        private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
-        private val protocolParamsAdapter: JsonAdapter<ProtocolParameters>,
-        private val queryTipAdapter: JsonAdapter<QueryTip>,
-        private val keyAdapter: JsonAdapter<Key>,
-        private val stakeSnapshotAdapter: JsonAdapter<StakeSnapshot>,
+        private val jsonMapper: JsonMapper,
         private val chainRepository: ChainRepository,
         @param:Value("\${jormanager.mp:false}") private val mp: Boolean,
         @param:Value("\${jormanager.blocks.pastEpochs:2}") private val pastEpochsToShow: Long,
@@ -102,7 +97,8 @@ class BlockController
                 val genesisFile =
                     fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)
                         ?: throw IOException("Genesis file for default node not found!")
-                val genesisShelley = shelleyGenesisAdapter.fromJson(genesisFile.content)!!
+                val genesisShelley =
+                    requireNotNull(jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
                 val magicString =
                     if (genesisShelley.networkId.equals("testnet", ignoreCase = true)) {
                         "--testnet-magic ${genesisShelley.networkMagic}"
@@ -124,7 +120,8 @@ class BlockController
                             ).trim()
                     defaultHostConnection.commandWriteFile("/tmp/protocol-parameters.json", protocolParamsJson)
                     val protocolParameters =
-                        protocolParamsAdapter.fromJson(protocolParamsJson)
+                        runCatching { jsonMapper.readValue(protocolParamsJson, ProtocolParameters::class.java) as ProtocolParameters? }
+                            .getOrNull()
                             ?: throw IOException("Invalid protocol params!")
 
                     val utxoEntrySizeWithoutVal = 27
@@ -173,25 +170,29 @@ class BlockController
                 // block needs to be updated with epoch/slot in epoch
                 nodeRepository.findDefault()?.let { node ->
                     fileRepository.findByIdOrNull(node.genesisByronFileId)?.let { byronFile ->
-                        byronGenesisAdapter.fromJson(byronFile.content)?.let { byron ->
-                            fileRepository.findByIdOrNull(node.genesisShelleyFileId)?.let { shelleyFile ->
-                                shelleyGenesisAdapter.fromJson(shelleyFile.content)?.let { shelley ->
-                                    val (epoch, slotInEpoch) = blockUtils.getEpochAndSlot(byron, shelley, block.slot)
-                                    if (epoch >= 0L && slotInEpoch >= 0L) {
-                                        blockRepository.save(block.copy(epoch = epoch, slotInEpoch = slotInEpoch))
-                                    } else {
-                                        log.warn("blockutils returned bad epoch/slotInEpoch for block slot={} epoch={} slotInEpoch={}", block.slot, epoch, slotInEpoch)
+                        runCatching { jsonMapper.readValue(byronFile.content, GenesisByron::class.java) as GenesisByron? }
+                            .getOrNull()
+                            ?.let { byron ->
+                                fileRepository.findByIdOrNull(node.genesisShelleyFileId)?.let { shelleyFile ->
+                                    runCatching { jsonMapper.readValue(shelleyFile.content, GenesisShelley::class.java) as GenesisShelley? }
+                                        .getOrNull()
+                                        ?.let { shelley ->
+                                            val (epoch, slotInEpoch) = blockUtils.getEpochAndSlot(byron, shelley, block.slot)
+                                            if (epoch >= 0L && slotInEpoch >= 0L) {
+                                                blockRepository.save(block.copy(epoch = epoch, slotInEpoch = slotInEpoch))
+                                            } else {
+                                                log.warn("blockutils returned bad epoch/slotInEpoch for block slot={} epoch={} slotInEpoch={}", block.slot, epoch, slotInEpoch)
+                                                block
+                                            }
+                                        } ?: run {
+                                        log.warn("could not parse shelley genesis json!")
                                         block
                                     }
                                 } ?: run {
-                                    log.warn("could not parse shelley genesis json!")
+                                    log.warn("shelley genesis file not found!")
                                     block
                                 }
                             } ?: run {
-                                log.warn("shelley genesis file not found!")
-                                block
-                            }
-                        } ?: run {
                             log.warn("could not parse byron genesis json!")
                             block
                         }
@@ -231,7 +232,8 @@ class BlockController
                             throw IOException("No active registered pools found for default node network!")
                         }
                         fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)?.let { genesisShelleyFile ->
-                            val genesisShelley = shelleyGenesisAdapter.fromJson(genesisShelleyFile.content)!!
+                            val genesisShelley =
+                                requireNotNull(jsonMapper.readValue(genesisShelleyFile.content, GenesisShelley::class.java) as GenesisShelley?)
                             val magicString =
                                 if (genesisShelley.networkId.equals("testnet", ignoreCase = true)) {
                                     "--testnet-magic ${genesisShelley.networkMagic}"
@@ -239,7 +241,8 @@ class BlockController
                                     "--mainnet"
                                 }
                             fileRepository.findByIdOrNull((defaultNode.genesisByronFileId))?.let { genesisByronFile ->
-                                val genesisByron = byronGenesisAdapter.fromJson(genesisByronFile.content)!!
+                                val genesisByron =
+                                    requireNotNull(jsonMapper.readValue(genesisByronFile.content, GenesisByron::class.java) as GenesisByron?)
 
                                 hostRepository.findByIdOrNull(defaultNode.hostId)?.let { defaultHost ->
                                     webSocketTemplate.convertAndSend(
@@ -255,7 +258,9 @@ class BlockController
                                             .command(
                                                 "${defaultHost.cardanoCliPath} $era query tip $magicString $socketPath --output-json"
                                             ).trim()
-                                    val tip = queryTipAdapter.fromJson(tipJson)
+                                    val tip =
+                                        runCatching { jsonMapper.readValue(tipJson, QueryTip::class.java) as QueryTip? }
+                                            .getOrNull()
                                     log.info("Era: ${tip?.era}")
                                     val tipSlotNumber =
                                         tip?.slot
@@ -274,7 +279,8 @@ class BlockController
                                                 "${defaultHost.cardanoCliPath} $era query stake-snapshot $poolIdsString $magicString $socketPath --output-json"
                                             ).trim()
                                     val stakeSnapshot =
-                                        stakeSnapshotAdapter.fromJson(stakeSnapshotJson)
+                                        runCatching { jsonMapper.readValue(stakeSnapshotJson, StakeSnapshot::class.java) as StakeSnapshot? }
+                                            .getOrNull()
                                             ?: throw IOException("Unable to parse stakeSnapshot json!")
                                     poolIds.forEach { poolId ->
                                         val snapshot = stakeSnapshot.pools[poolId]
@@ -290,7 +296,8 @@ class BlockController
                                                 "${defaultHost.cardanoCliPath} $era query protocol-parameters $magicString $socketPath --output-json"
                                             ).trim()
                                     val protocolParameters =
-                                        protocolParamsAdapter.fromJson(protocolParamsJson)
+                                        runCatching { jsonMapper.readValue(protocolParamsJson, ProtocolParameters::class.java) as ProtocolParameters? }
+                                            .getOrNull()
                                             ?: throw IOException("Invalid protocol params!")
 
                                     val ledger =
@@ -393,7 +400,8 @@ class BlockController
                                             val vrfJsonString =
                                                 walletUtils.getSKeyContent(vrfSkeyFile, request.spendingPassword)
                                             val vrfSkey =
-                                                keyAdapter.fromJson(vrfJsonString)
+                                                runCatching { jsonMapper.readValue(vrfJsonString, Key::class.java) as Key? }
+                                                    .getOrNull()
                                                     ?: throw IOException("Unable to parse VRF Skey!")
                                             val reader =
                                                 CborReader.createFromByteArray(vrfSkey.cborHex.hexToByteArray())

@@ -4,7 +4,6 @@ import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
-import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
@@ -25,7 +24,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 
 class TracingConnectionManagerTest {
-    private val shelleyGenesisAdapter = Configuration().getMoshi().adapter(GenesisShelley::class.java)
+    private val jsonMapper = Configuration().getJsonMapper()
     private val tracingRuntimeProfiler = TracingRuntimeProfiler()
 
     @Test
@@ -541,7 +540,7 @@ class TracingConnectionManagerTest {
             nodeRepository = nodeRepository,
             hostRepository = hostRepository,
             fileRepository = fileRepository,
-            shelleyGenesisAdapter = shelleyGenesisAdapter,
+            jsonMapper = jsonMapper,
             nodesChannel = nodesChannel,
             connectionRunnerFactory = connectionRunnerFactory,
             messageSink = messageSink,

@@ -9,8 +9,6 @@ import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
-import com.swiftmako.jormanager.model.GenesisByron
-import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.repositories.BlockRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -33,9 +31,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.messaging.simp.SimpMessagingTemplate
 
 class TracingBlockMessageSinkTest {
-    private val moshi = Configuration().getMoshi()
-    private val byronGenesisAdapter = moshi.adapter(GenesisByron::class.java)
-    private val shelleyGenesisAdapter = moshi.adapter(GenesisShelley::class.java)
+    private val jsonMapper = Configuration().getJsonMapper()
     private val tracingRuntimeProfiler = TracingRuntimeProfiler()
 
     @Test
@@ -73,8 +69,7 @@ class TracingBlockMessageSinkTest {
                             fileRepository = fileRepository,
                             webSocketTemplate = webSocketTemplate,
                             blockUtils = blockUtils,
-                            byronGenesisAdapter = byronGenesisAdapter,
-                            shelleyGenesisAdapter = shelleyGenesisAdapter,
+                            jsonMapper = jsonMapper,
                         ),
                     tracingRuntimeProfiler = tracingRuntimeProfiler,
                 )
@@ -84,7 +79,7 @@ class TracingBlockMessageSinkTest {
                     nodeRepository = nodeRepository,
                     hostRepository = hostRepository,
                     fileRepository = fileRepository,
-                    shelleyGenesisAdapter = shelleyGenesisAdapter,
+                    jsonMapper = jsonMapper,
                     nodesChannel = MutableSharedFlow(extraBufferCapacity = 8),
                     connectionRunnerFactory =
                         TraceForwardConnectionRunnerFactory { _ ->
@@ -153,8 +148,7 @@ class TracingBlockMessageSinkTest {
                             fileRepository = fileRepository,
                             webSocketTemplate = webSocketTemplate,
                             blockUtils = blockUtils,
-                            byronGenesisAdapter = byronGenesisAdapter,
-                            shelleyGenesisAdapter = shelleyGenesisAdapter,
+                            jsonMapper = jsonMapper,
                         ),
                     tracingRuntimeProfiler = tracingRuntimeProfiler,
                 )
@@ -217,8 +211,7 @@ class TracingBlockMessageSinkTest {
                     fileRepository = fileRepository,
                     webSocketTemplate = webSocketTemplate,
                     blockUtils = blockUtils,
-                    byronGenesisAdapter = byronGenesisAdapter,
-                    shelleyGenesisAdapter = shelleyGenesisAdapter,
+                    jsonMapper = jsonMapper,
                 )
             val node = coreNode()
             val host = host()
@@ -249,8 +242,7 @@ class TracingBlockMessageSinkTest {
                     fileRepository = fileRepository,
                     webSocketTemplate = webSocketTemplate,
                     blockUtils = blockUtils,
-                    byronGenesisAdapter = byronGenesisAdapter,
-                    shelleyGenesisAdapter = shelleyGenesisAdapter,
+                    jsonMapper = jsonMapper,
                 )
             val node = coreNode()
             val host = host()
@@ -280,8 +272,7 @@ class TracingBlockMessageSinkTest {
                     fileRepository = fileRepository,
                     webSocketTemplate = webSocketTemplate,
                     blockUtils = blockUtils,
-                    byronGenesisAdapter = byronGenesisAdapter,
-                    shelleyGenesisAdapter = shelleyGenesisAdapter,
+                    jsonMapper = jsonMapper,
                 )
 
             val savedBlocks = mutableListOf<Block>()
@@ -336,8 +327,7 @@ class TracingBlockMessageSinkTest {
                             fileRepository = fileRepository,
                             webSocketTemplate = mockk(relaxed = true),
                             blockUtils = blockUtils,
-                            byronGenesisAdapter = byronGenesisAdapter,
-                            shelleyGenesisAdapter = shelleyGenesisAdapter,
+                            jsonMapper = jsonMapper,
                         ),
                     tracingRuntimeProfiler = tracingRuntimeProfiler,
                 )
@@ -381,8 +371,7 @@ class TracingBlockMessageSinkTest {
                             fileRepository = fileRepository,
                             webSocketTemplate = webSocketTemplate,
                             blockUtils = blockUtils,
-                            byronGenesisAdapter = byronGenesisAdapter,
-                            shelleyGenesisAdapter = shelleyGenesisAdapter,
+                            jsonMapper = jsonMapper,
                         ),
                     tracingRuntimeProfiler = tracingRuntimeProfiler,
                 )

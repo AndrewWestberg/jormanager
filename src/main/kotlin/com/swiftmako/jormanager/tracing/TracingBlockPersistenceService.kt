@@ -1,6 +1,5 @@
 package com.swiftmako.jormanager.tracing
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.BlockUtils
 import com.swiftmako.jormanager.entities.Block
 import com.swiftmako.jormanager.entities.Host
@@ -16,6 +15,7 @@ import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Service
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import tools.jackson.databind.json.JsonMapper
 
 @Service
 class TracingBlockPersistenceService(
@@ -23,8 +23,7 @@ class TracingBlockPersistenceService(
     private val fileRepository: FileRepository,
     private val webSocketTemplate: SimpMessagingTemplate,
     private val blockUtils: BlockUtils,
-    private val byronGenesisAdapter: JsonAdapter<GenesisByron>,
-    private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
+    private val jsonMapper: JsonMapper,
 ) {
     private val log = LoggerFactory.getLogger("TracingBlockPersistenceService")
     private val persistenceMutex = Mutex()
@@ -41,9 +40,13 @@ class TracingBlockPersistenceService(
             fileRepository.findByIdOrNull(node.genesisShelleyFileId)
                 ?: error("Unable to read shelley genesis file for node ${node.name}")
 
-        val byron = byronGenesisAdapter.fromJson(byronGenesisFile.content) ?: error("Unable to parse byron genesis file for node ${node.name}")
+        val byron =
+            runCatching { jsonMapper.readValue(byronGenesisFile.content, GenesisByron::class.java) as GenesisByron? }
+                .getOrNull()
+                ?: error("Unable to parse byron genesis file for node ${node.name}")
         val shelley =
-            shelleyGenesisAdapter.fromJson(shelleyGenesisFile.content)
+            runCatching { jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
+                .getOrNull()
                 ?: error("Unable to parse shelley genesis file for node ${node.name}")
 
         val (epoch, slotInEpoch) = blockUtils.getEpochAndSlot(byron, shelley, event.slot)

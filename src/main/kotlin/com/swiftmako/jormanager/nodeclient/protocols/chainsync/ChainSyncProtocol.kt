@@ -822,8 +822,8 @@ class ChainSyncProtocol(
                         )
                 )
             log.info("Pooltool Request: $stats")
-            val response = pooltoolService.sendStats(stats)
-            log.debug("pooltool response: {}", response.body())
+            val response = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { pooltoolService.sendStats(stats) }
+            log.debug("pooltool response: {}", response.body)
         } catch (e: Throwable) {
             log.error("Error sending stats to pooltool!", e)
         }

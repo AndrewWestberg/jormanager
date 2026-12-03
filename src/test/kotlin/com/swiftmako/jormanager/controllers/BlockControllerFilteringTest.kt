@@ -36,7 +36,7 @@ import org.springframework.messaging.simp.SimpMessagingTemplate
 
 class BlockControllerFilteringTest {
     private val config = Configuration()
-    private val moshi = config.getMoshi()
+    private val jsonMapper = config.getJsonMapper()
 
     @Test
     fun `calculateLeaderLogs excludes deleted blank-poolId relay and cross-network nodes`() {
@@ -204,12 +204,7 @@ class BlockControllerFilteringTest {
                     leaderLogCalculator = leaderLogCalculator,
                     walletUtils = walletUtils,
                     webSocketTemplate = websocket,
-                    byronGenesisAdapter = config.getByronGenesisAdapter(moshi),
-                    shelleyGenesisAdapter = config.getShelleyGenesisAdapter(moshi),
-                    protocolParamsAdapter = config.getProtocolParametersAdapter(moshi),
-                    queryTipAdapter = config.getQueryTipAdapter(moshi),
-                    keyAdapter = config.getKeyAdapter(moshi),
-                    stakeSnapshotAdapter = config.getStakeSnapshotAdapter(moshi),
+                    jsonMapper = jsonMapper,
                     chainRepository = chainRepository,
                     mp = false,
                     pastEpochsToShow = 2,
@@ -282,12 +277,7 @@ class BlockControllerFilteringTest {
                 leaderLogCalculator = mockk(relaxed = true),
                 walletUtils = walletUtils,
                 webSocketTemplate = websocket,
-                byronGenesisAdapter = config.getByronGenesisAdapter(moshi),
-                shelleyGenesisAdapter = config.getShelleyGenesisAdapter(moshi),
-                protocolParamsAdapter = config.getProtocolParametersAdapter(moshi),
-                queryTipAdapter = config.getQueryTipAdapter(moshi),
-                keyAdapter = config.getKeyAdapter(moshi),
-                stakeSnapshotAdapter = config.getStakeSnapshotAdapter(moshi),
+                jsonMapper = jsonMapper,
                 chainRepository = mockk(relaxed = true),
                 mp = false,
                 pastEpochsToShow = 2,

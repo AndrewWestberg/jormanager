@@ -1,13 +1,11 @@
 package com.swiftmako.jormanager.monitors
 
-import com.squareup.moshi.JsonAdapter
-import com.squareup.moshi.Moshi
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
+import com.swiftmako.jormanager.jackson.PoolLedgerParser
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.NodeStats
-import com.swiftmako.jormanager.moshi.adapters.PoolLedgerJsonAdapter
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -41,6 +39,7 @@ import org.springframework.context.annotation.Scope
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Component
+import tools.jackson.databind.json.JsonMapper
 
 @Component("nodeMonitor")
 @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
@@ -54,8 +53,7 @@ class NodeMonitor
         private val chainRepository: ChainRepository,
         private val cardanoRepository: CardanoRepository,
         private val webSocketTemplate: SimpMessagingTemplate,
-        private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
-        private val moshi: Moshi,
+        private val jsonMapper: JsonMapper,
         @param:Qualifier("nodesChannel") private val nodesChannel: MutableSharedFlow<Node>,
         @param:Qualifier("latestNodeStats") private val latestNodeStats: AtomicReference<NodeStats>,
         private val tracingDashboardSignalService: TracingDashboardSignalService,
@@ -126,7 +124,8 @@ class NodeMonitor
 
                     nodeRepository.findDefault()?.let { defaultNode ->
                         fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)?.let { genesisShelleyFile ->
-                            val genesisShelley = shelleyGenesisAdapter.fromJson(genesisShelleyFile.content)!!
+                            val genesisShelley =
+                                requireNotNull(jsonMapper.readValue(genesisShelleyFile.content, GenesisShelley::class.java) as GenesisShelley?)
                             val magicString =
                                 if (genesisShelley.networkId.equals("testnet", ignoreCase = true)) {
                                     "--testnet-magic ${genesisShelley.networkMagic}"
@@ -148,9 +147,8 @@ class NodeMonitor
                                         .commandGetFileBufferedSource(ledgerStateFile)
                                         .use { ledgerStateJsonSource ->
                                             val poolIds = coreNodes.filter { cardanoRepository.networkKey(it) == cardanoRepository.networkKey(defaultNode) }.mapNotNull { it.poolId }.toSet()
-                                            val poolLedgerAdapter = PoolLedgerJsonAdapter(moshi, poolIds)
-                                            poolLedgerAdapter.fromJson(ledgerStateJsonSource)
-                                                ?: throw IOException("Error dumping ledger state!")
+                                            val poolLedgerParser = PoolLedgerParser(jsonMapper, poolIds)
+                                            poolLedgerParser.parse(ledgerStateJsonSource.inputStream())
                                         }
                                 defaultHostConnection.command("rm -f $ledgerStateFile")
 
@@ -384,7 +382,7 @@ class NodeMonitor
         private fun resolveGenesisShelley(genesisShelleyFileId: Long): GenesisShelley? =
             fileRepository
                 .findByIdOrNull(genesisShelleyFileId)
-                ?.let { shelleyGenesisAdapter.fromJson(it.content) }
+                ?.let { runCatching { jsonMapper.readValue(it.content, GenesisShelley::class.java) as GenesisShelley? }.getOrNull() }
 
         private fun nullNodeStats(
             node: Node,

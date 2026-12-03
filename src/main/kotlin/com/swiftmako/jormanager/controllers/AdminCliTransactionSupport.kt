@@ -1,14 +1,11 @@
 package com.swiftmako.jormanager.controllers
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.WalletEntry
-import com.swiftmako.jormanager.model.GenesisShelley
-import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.model.Utxo
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
@@ -36,8 +33,6 @@ internal class AdminCliTransactionSupport(
     private val walletUtils: WalletUtils,
     private val builder: WalletTransactionBuilder,
     private val ledger: LedgerDao,
-    private val genesisAdapter: JsonAdapter<GenesisShelley>? = null,
-    private val tipAdapter: JsonAdapter<QueryTip>? = null,
 ) {
     data class Target(
         val observer: Node,
@@ -104,11 +99,8 @@ internal class AdminCliTransactionSupport(
                 else -> throw IllegalArgumentException("Network ID unavailable")
             }
         }
-        if (genesisAdapter != null) {
-            val genesis = genesisAdapter.fromJson(genesisContent) ?: error("Invalid Shelley genesis")
-            return if (genesis.networkId.equals("testnet", true)) listOf("--testnet-magic", genesis.networkMagic.toString()) else listOf("--mainnet")
-        }
         val genesis = json.readTree(genesisContent)
+        if (!genesis.isObject) error("Invalid Shelley genesis")
         return if (genesis.path("networkId").asString().equals("testnet", true)) listOf("--testnet-magic", genesis.path("networkMagic").asString()) else listOf("--mainnet")
     }
 
@@ -146,7 +138,6 @@ internal class AdminCliTransactionSupport(
         validateTipMetadata: Boolean = true,
     ): Long {
         val raw = query(target, "tip")
-        if (!validateTipMetadata && tipAdapter != null) return ttlFromSlot(requireNotNull(tipAdapter.fromJson(raw)).slot)
         val tip = json.readTree(raw)
         if (validateTipMetadata) return parseValidatedTipExpiry(target, tip)
         val slot = tip.path("slot")

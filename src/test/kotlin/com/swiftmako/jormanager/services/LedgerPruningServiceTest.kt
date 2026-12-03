@@ -1,7 +1,6 @@
 package com.swiftmako.jormanager.services
 
 import com.google.common.truth.Truth.assertThat
-import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.monitors.LedgerPruneMonitor
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
@@ -21,8 +20,7 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 class LedgerPruningServiceTest {
-    private val moshi = Configuration().getMoshi()
-    private val shelleyGenesisAdapter = moshi.adapter(GenesisShelley::class.java)
+    private val jsonMapper = Configuration().getJsonMapper()
 
     @Test
     fun enforcesMinimumThirtyMinuteInactivityGuardrail() {
@@ -32,7 +30,7 @@ class LedgerPruningServiceTest {
                 nodeRepository = mockk(relaxed = true),
                 fileRepository = mockk(relaxed = true),
                 cardanoRepository = mockk(relaxed = true),
-                shelleyGenesisAdapter = shelleyGenesisAdapter,
+                jsonMapper = jsonMapper,
                 inactivityMinutes = 29L,
             )
         }
@@ -98,7 +96,7 @@ class LedgerPruningServiceTest {
             nodeRepository = mockk<NodeRepository>(relaxed = true),
             fileRepository = mockk<FileRepository>(relaxed = true),
             cardanoRepository = mockk<CardanoRepository>(relaxed = true),
-            shelleyGenesisAdapter = shelleyGenesisAdapter,
+            jsonMapper = jsonMapper,
         )
 
         assertThat(service.vacuumLedgerTables()).isTrue()
@@ -204,7 +202,7 @@ class LedgerPruningServiceTest {
             nodeRepository = nodeRepository,
             fileRepository = mockk(relaxed = true),
             cardanoRepository = mockk(relaxed = true),
-            shelleyGenesisAdapter = shelleyGenesisAdapter,
+            jsonMapper = jsonMapper,
         )
 
         val overlapSkipped = AtomicBoolean(false)

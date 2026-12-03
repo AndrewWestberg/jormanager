@@ -12,7 +12,6 @@ plugins {
     id("org.springframework.boot") version Versions.SPRING_BOOT
     id("io.spring.dependency-management") version Versions.SPRING_DEPENDENCY
     id("io.github.ben-manes.versions") version Versions.VERSIONS
-    id("com.google.devtools.ksp") version Versions.KSP
     id("org.jlleitschuh.gradle.ktlint") version Versions.KTLINT_PLUGIN
     kotlin("jvm") version Versions.KOTLIN
     kotlin("plugin.spring") version Versions.KOTLIN
@@ -66,8 +65,6 @@ ktlint {
 }
 
 dependencies {
-    ksp("com.squareup.moshi:moshi-kotlin-codegen:${Versions.MOSHI}")
-
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-websocket")
@@ -84,9 +81,6 @@ dependencies {
     implementation("org.jsoup:jsoup:${Versions.JSOUP}")
     implementation("com.squareup.okhttp3:okhttp:${Versions.OKHTTP}")
     implementation("com.squareup.okhttp3:logging-interceptor:${Versions.OKHTTP}")
-
-    implementation("com.squareup.moshi:moshi-kotlin:${Versions.MOSHI}")
-    implementation("com.squareup.retrofit2:converter-moshi:${Versions.RETROFIT}")
 
     implementation("io.ktor:ktor-network:${Versions.KTOR}")
 

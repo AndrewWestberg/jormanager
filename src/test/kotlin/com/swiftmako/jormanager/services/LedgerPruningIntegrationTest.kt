@@ -3,7 +3,6 @@ package com.swiftmako.jormanager.services
 import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.ChainPoint
-import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.monitors.LedgerPruneMonitor
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DecodedGenesisOutput
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LedgerBlockDecoder
@@ -55,8 +54,7 @@ import tools.jackson.databind.json.JsonMapper
 /** Opt-in real PostgreSQL verification using a disposable UUID sibling database. */
 class LedgerPruningIntegrationTest {
     private val json = JsonMapper.builder().build()
-    private val moshi = Configuration().getMoshi()
-    private val shelleyGenesisAdapter = moshi.adapter(GenesisShelley::class.java)
+    private val jsonMapper = Configuration().getJsonMapper()
     private val url = System.getenv("JORMANAGER_TEST_DATABASE_URL")
 
     private fun <T> withDatabase(body: (DataSource, ChainIngestionCoordinator) -> T): T {
@@ -125,7 +123,7 @@ class LedgerPruningIntegrationTest {
             nodeRepository = nodeRepository,
             fileRepository = mockk<FileRepository>(relaxed = true),
             cardanoRepository = mockk<CardanoRepository>(relaxed = true),
-            shelleyGenesisAdapter = shelleyGenesisAdapter,
+            jsonMapper = jsonMapper,
             inactivityMinutes = 30L,
             batchSize = batchSize,
             vacuumEnabled = vacuumEnabled,

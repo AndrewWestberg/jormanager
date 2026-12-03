@@ -1,6 +1,5 @@
 package com.swiftmako.jormanager.monitors
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.model.GenesisShelley
@@ -27,6 +26,7 @@ import org.springframework.context.annotation.Scope
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Component
+import tools.jackson.databind.json.JsonMapper
 
 @Component("walletMonitor")
 @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
@@ -39,7 +39,7 @@ class WalletMonitor
         private val walletUtils: WalletUtils,
         private val webSocketTemplate: SimpMessagingTemplate,
         @param:Qualifier("refreshWalletChannel") private val refreshWalletChannel: MutableStateFlow<Long?>,
-        private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
+        private val jsonMapper: JsonMapper,
         private val hostRepository: HostRepository,
         private val cardanoRepository: CardanoRepository,
     ) : SmartLifecycle,
@@ -72,8 +72,10 @@ class WalletMonitor
                             ?: throw IOException("No default node")
                         val genesisFile = fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)
                             ?: throw IOException("Genesis file not found for default node")
-                        val genesis = shelleyGenesisAdapter.fromJson(genesisFile.content)
-                            ?: throw IOException("Invalid Shelley genesis")
+                        val genesis =
+                            runCatching { jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
+                                .getOrNull()
+                                ?: throw IOException("Invalid Shelley genesis")
                         val magicString = if (genesis.networkId.equals("testnet", ignoreCase = true)) {
                             "--testnet-magic ${genesis.networkMagic}"
                         } else {

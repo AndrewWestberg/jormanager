@@ -2,7 +2,7 @@ package com.swiftmako.jormanager.utils
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
-import com.squareup.moshi.Moshi
+import com.swiftmako.jormanager.jackson.JorManagerJackson
 import java.io.BufferedReader
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -215,11 +215,10 @@ class CardanoFixedPointTest {
     @Suppress("UNCHECKED_CAST")
     private fun loadDivergences(): List<Map<String, Any?>> =
         resourceReader("oracle-divergences.json").use { reader ->
-            val value = Moshi
-                .Builder()
-                .build()
-                .adapter(Any::class.java)
-                .fromJson(reader.readText())
+            val value =
+                JorManagerJackson
+                    .createJsonMapper()
+                    .readValue(reader.readText(), List::class.java)
             value as List<Map<String, Any?>>
         }
 

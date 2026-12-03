@@ -1,16 +1,14 @@
 package com.swiftmako.jormanager.controllers.utils
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.WalletEntry
+import com.swiftmako.jormanager.jackson.JorManagerJackson
+import com.swiftmako.jormanager.jackson.QueryUtxoParser
 import com.swiftmako.jormanager.model.ChainPoint
 import com.swiftmako.jormanager.model.ChainReadState
-import com.swiftmako.jormanager.model.QueryTip
-import com.swiftmako.jormanager.model.StakeAddressInfo
 import com.swiftmako.jormanager.model.Utxo
-import com.swiftmako.jormanager.moshi.adapters.QueryUtxoJsonAdapter
 import com.swiftmako.jormanager.repositories.*
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import io.mockk.*
@@ -29,7 +27,6 @@ import org.springframework.security.crypto.argon2.Argon2PasswordEncoder
 import org.springframework.security.crypto.codec.Hex
 import org.springframework.security.crypto.codec.Utf8
 import org.springframework.security.crypto.encrypt.AesGcmBytesEncryptor
-import tools.jackson.databind.ObjectMapper
 
 class WalletUtilsTest {
     private class Fixture {
@@ -53,11 +50,10 @@ class WalletUtilsTest {
         )
         val wallets = mockk<WalletRepository> { every { findAllNotDeleted() } returns entries }
         val cardano = mockk<CardanoRepository> { every { networkKey(node) } returns "network" }
-        val ledger = LedgerDao(cardano, ObjectMapper(), mockk(relaxed = true), MutableStateFlow(null))
+        val jsonMapper = JorManagerJackson.createJsonMapper()
+        val ledger = LedgerDao(cardano, jsonMapper, mockk(relaxed = true), MutableStateFlow(null))
         val files = mockk<FileRepository>()
         val encoder = mockk<Argon2PasswordEncoder>()
-        val staking = mockk<JsonAdapter<List<StakeAddressInfo>>>()
-        val tipAdapter = mockk<JsonAdapter<QueryTip>>()
         val coordinator = mockk<ChainIngestionCoordinator> {
             val syncing = ChainReadState("network", "syncing", null, null, null, false, "1")
             every { status(any()) } returns syncing
@@ -70,11 +66,8 @@ class WalletUtilsTest {
             fileRepository = files,
             argon2PasswordEncoder = encoder,
             spendingPasswordHash = "hash",
-            stakingInfoAdapter = staking,
-            queryUtxoJsonAdapter = QueryUtxoJsonAdapter(),
-            regCertAdapter = mockk(),
-            genesisAdapter = mockk(),
-            queryTipAdapter = tipAdapter,
+            jsonMapper = jsonMapper,
+            queryUtxoParser = QueryUtxoParser(),
             chainIngestionCoordinator = coordinator,
             ledgerDao = ledger,
             cardanoRepository = cardano,
@@ -166,7 +159,6 @@ class WalletUtilsTest {
         val tipPoint = ChainPoint("12345", "ab".repeat(32))
         val readyState = ChainReadState("network", "complete", null, tipPoint, tipPoint, true, "2")
         every { f.coordinator.walletIndexState("network") } returns ChainIngestionCoordinator.WalletIndexState(readyState, 500L)
-        every { f.tipAdapter.fromJson(any<String>()) } returns QueryTip("dijkstra", block = 500L, hash = tipPoint.hash, slot = 12345L)
         val indexedUtxo = Utxo("11".repeat(32), 0, BigInteger.valueOf(5_000_000L), emptyList())
         val connection = mockk<HostConnection> {
             every { commandArgs(match { "tip" in it }) } returns """{"era":"Dijkstra","block":500,"hash":"${tipPoint.hash}","slot":12345}"""
@@ -192,7 +184,11 @@ class WalletUtilsTest {
         val indexedUtxo = Utxo("11".repeat(32), 0, BigInteger.valueOf(5_000_000L), emptyList())
         val cliUtxoHash = "22".repeat(32)
         val connection = mockk<HostConnection> {
-            every { commandArgs(match { "tip" in it }) } returns """{"era":"Dijkstra"}"""
+            every { commandArgs(match { "tip" in it }) } returnsMany
+                listOf(
+                    """{"era":"dijkstra","block":501,"hash":"${observedPoint.hash}","slot":12365}""",
+                    """{"era":"dijkstra","block":502,"hash":"${"ef".repeat(32)}","slot":12385}""",
+                )
             every { commandArgs(match { "utxo" in it }) } returns """{"$cliUtxoHash#0":{"value":{"lovelace":9000000}}}"""
         }
         mockkObject(LedgerRepository)
@@ -200,13 +196,11 @@ class WalletUtilsTest {
             every { LedgerRepository.queryUtxos("network", setOf("payment-address")) } returns mapOf("payment-address" to listOf(indexedUtxo))
 
             // 1 block behind tip -> uses indexed PostgreSQL UTxOs without calling CLI query utxo
-            every { f.tipAdapter.fromJson(any<String>()) } returns QueryTip("dijkstra", block = 501L, hash = observedPoint.hash, slot = 12365L)
             val oneBehind = f.utils.getUtxos(f.host, connection, "--mainnet", "--socket-path /node/default/db/socket", "dijkstra", "payment-address")
             assertEquals(listOf(indexedUtxo), oneBehind)
             verify(exactly = 0) { connection.commandArgs(match { "utxo" in it }) }
 
             // 2 blocks behind tip -> falls back to CLI query utxo
-            every { f.tipAdapter.fromJson(any<String>()) } returns QueryTip("dijkstra", block = 502L, hash = "ef".repeat(32), slot = 12385L)
             val twoBehind = f.utils.getUtxos(f.host, connection, "--mainnet", "--socket-path /node/default/db/socket", "dijkstra", "payment-address")
             assertEquals(listOf(Utxo(cliUtxoHash, 0, BigInteger.valueOf(9_000_000L), emptyList())), twoBehind)
             verify(exactly = 1) { connection.commandArgs(match { "utxo" in it }) }
@@ -258,17 +252,6 @@ class WalletUtilsTest {
                 }
             val batchedUtxoJson = "{${utxoJsonEntries.joinToString(",")}}"
 
-            every { f.staking.fromJson(any<String>()) } answers {
-                val raw = firstArg<String>()
-                if (raw == "[]") {
-                    emptyList()
-                } else {
-                    val stakeAddr = raw.substringAfter("addr=").substringBefore(";")
-                    val reward = raw.substringAfter("reward=").toBigInteger()
-                    listOf(StakeAddressInfo(stakeAddr, rewardAccountBalance = reward))
-                }
-            }
-
             val cliCommands = CopyOnWriteArrayList<List<String>>()
             val connection = mockk<HostConnection> {
                 every { commandArgs(any()) } answers {
@@ -279,7 +262,7 @@ class WalletUtilsTest {
                         "stake-address-info" in args -> {
                             val addr = args[args.indexOf("--address") + 1]
                             val groupIdx = addr.substringAfterLast('_').toInt()
-                            if (groupIdx == 5) "[]" else "addr=$addr;reward=${(groupIdx + 1) * 500_000L}"
+                            if (groupIdx == 5) "[]" else """[{"address":"$addr","rewardAccountBalance":${(groupIdx + 1) * 500_000L}}]"""
                         }
                         "tip" in args -> """{"era":"Dijkstra","block":502,"hash":"${"ef".repeat(32)}","slot":12385}"""
                         else -> error("Unexpected CLI command: $args")
@@ -319,7 +302,6 @@ class WalletUtilsTest {
             val observedPoint = ChainPoint("12385", "ef".repeat(32))
             val laggingReadyState = ChainReadState("network", "syncing", "Following adopted chain", observedPoint, completePoint, true, "3")
             every { f.coordinator.walletIndexState("network") } returns ChainIngestionCoordinator.WalletIndexState(laggingReadyState, 500L)
-            every { f.tipAdapter.fromJson(any<String>()) } returns QueryTip("dijkstra", block = 502L, hash = observedPoint.hash, slot = 12385L)
 
             val lagItems = f.utils.getWalletItems("--mainnet", "dijkstra", f.node, f.host, connection)
             assertEquals(syncItems, lagItems)
@@ -336,10 +318,6 @@ class WalletUtilsTest {
             val active = AtomicInteger(0)
             val maxActive = AtomicInteger(0)
             val totalInvocations = AtomicInteger(0)
-            every { f.staking.fromJson(any<String>()) } answers {
-                val addr = firstArg<String>()
-                listOf(StakeAddressInfo(addr, rewardAccountBalance = BigInteger.TEN))
-            }
             val connection = mockk<HostConnection> {
                 every { commandArgs(match { "stake-address-info" in it }) } answers {
                     val args = firstArg<List<String>>()
@@ -349,7 +327,7 @@ class WalletUtilsTest {
                     maxActive.accumulateAndGet(current, ::maxOf)
                     try {
                         Thread.sleep(35L)
-                        addr
+                        """[{"address":"$addr","rewardAccountBalance":10}]"""
                     } finally {
                         active.decrementAndGet()
                     }
@@ -374,7 +352,7 @@ class WalletUtilsTest {
                     val args = firstArg<List<String>>()
                     val addr = args[args.indexOf("--address") + 1]
                     if (addr.endsWith("_3")) throw IOException("stake query failed")
-                    addr
+                    """[{"address":"$addr","rewardAccountBalance":10}]"""
                 }
             }
             assertThrows<IOException> {

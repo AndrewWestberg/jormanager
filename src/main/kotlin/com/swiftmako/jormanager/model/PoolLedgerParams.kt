@@ -1,15 +1,13 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 import java.math.BigInteger
 
-@JsonClass(generateAdapter = true)
 data class PoolLedgerParams(
-    @param:Json(name = "cost")
+    @param:JsonProperty("cost")
     val cost: BigInteger,
-    @param:Json(name = "margin")
+    @param:JsonProperty("margin")
     val margin: Double,
-    @param:Json(name = "pledge")
-    val pledge: BigInteger
+    @param:JsonProperty("pledge")
+    val pledge: BigInteger,
 )

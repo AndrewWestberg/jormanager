@@ -2,22 +2,21 @@ package com.swiftmako.jormanager.utils
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
-import com.squareup.moshi.JsonDataException
-import com.squareup.moshi.JsonReader
+import com.swiftmako.jormanager.jackson.LeaderLogLedgerParser
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.ProtocolParameters
 import com.swiftmako.jormanager.model.StakeFraction
-import com.swiftmako.jormanager.moshi.adapters.LeaderLogLedgerJsonAdapter
 import com.swiftmako.jormanager.spring.config.Configuration
 import java.math.BigDecimal
 import java.math.BigInteger
-import okio.Buffer
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import tools.jackson.core.JacksonException
+import tools.jackson.core.JsonToken
 
 class CardanoLeaderElectionTest {
     private val scale = CardanoFixedPoint.SCALE
-    private val moshi = Configuration().getMoshi()
+    private val jsonMapper = Configuration().getJsonMapper()
 
     @Test
     fun `every node value and near-boundary vector matches prepared production thresholds`() {
@@ -147,41 +146,43 @@ class CardanoLeaderElectionTest {
     }
 
     @Test
-    fun `production Moshi reads and writes exact decimal numbers including scientific notation`() {
-        val decimalAdapter = moshi.adapter(BigDecimal::class.java)
-        val genesisAdapter = moshi.adapter(GenesisShelley::class.java)
+    fun `production JsonMapper reads and writes exact decimal numbers including scientific notation`() {
         for (literal in listOf("0.1234567890123456789", "1.234567890123456789E-1", "0.00001", "1E-19")) {
             val expected = BigDecimal(literal)
-            assertThat(decimalAdapter.fromJson(literal)).isEqualTo(expected)
-            assertNumericDecimal(decimalAdapter.toJson(expected), expected)
-            val genesis = requireNotNull(genesisAdapter.fromJson(genesisJson(literal)))
+            assertThat(jsonMapper.readValue(literal, BigDecimal::class.java)).isEqualTo(expected)
+            assertNumericDecimal(jsonMapper.writeValueAsString(expected), expected)
+            val genesis = requireNotNull(jsonMapper.readValue(genesisJson(literal), GenesisShelley::class.java))
             assertThat(genesis.activeSlotsCoeff).isEqualTo(expected)
             assertThat(CardanoLeaderElection.prepareActiveSlotCoefficient(genesis.activeSlotsCoeff).value).isEqualTo(expected)
-            assertObjectDecimal(genesisAdapter.toJson(genesis), "activeSlotsCoeff", expected)
+            assertObjectDecimal(jsonMapper.writeValueAsString(genesis), "activeSlotsCoeff", expected)
         }
-        assertThat(decimalAdapter.fromJson("null")).isNull()
-        assertThrows<Exception> { decimalAdapter.fromJson("\"not-a-number\"") }
-        assertThrows<JsonDataException> { genesisAdapter.fromJson(genesisJson("null")) }
-        assertThrows<JsonDataException> { genesisAdapter.fromJson(genesisJson("0.05").replace("\"activeSlotsCoeff\":0.05,", "")) }
-        assertThrows<Exception> { genesisAdapter.fromJson(genesisJson("\"invalid\"")) }
+        assertThat(jsonMapper.readValue("null", BigDecimal::class.java)).isNull()
+        assertThrows<Exception> { jsonMapper.readValue("\"not-a-number\"", BigDecimal::class.java) }
+        assertThrows<JacksonException> { jsonMapper.readValue(genesisJson("null"), GenesisShelley::class.java) }
+        assertThrows<JacksonException> {
+            jsonMapper.readValue(genesisJson("0.05").replace("\"activeSlotsCoeff\":0.05,", ""), GenesisShelley::class.java)
+        }
+        assertThrows<Exception> { jsonMapper.readValue(genesisJson("\"invalid\""), GenesisShelley::class.java) }
     }
 
     @Test
     fun `protocol decentralization keeps exact wire name precision and null behavior`() {
-        val adapter = moshi.adapter(ProtocolParameters::class.java)
         for (literal in listOf("0.0004", "4E-4", "0.1234567890123456789")) {
-            val parameters = requireNotNull(adapter.fromJson(protocolJson("\"decentralization\":$literal,")))
+            val parameters = requireNotNull(jsonMapper.readValue(protocolJson("\"decentralization\":$literal,"), ProtocolParameters::class.java))
             assertThat(parameters.decentralisationParam).isEqualTo(BigDecimal(literal))
-            assertObjectDecimal(adapter.toJson(parameters), "decentralization", BigDecimal(literal))
+            assertObjectDecimal(jsonMapper.writeValueAsString(parameters), "decentralization", BigDecimal(literal))
         }
-        assertThat(requireNotNull(adapter.fromJson(protocolJson(""))).decentralisationParam).isNull()
-        assertThat(requireNotNull(adapter.fromJson(protocolJson("\"decentralization\":null,"))).decentralisationParam).isNull()
-        assertThrows<Exception> { adapter.fromJson(protocolJson("\"decentralization\":\"invalid\",")) }
+        assertThat(requireNotNull(jsonMapper.readValue(protocolJson(""), ProtocolParameters::class.java)).decentralisationParam).isNull()
+        assertThat(
+            requireNotNull(jsonMapper.readValue(protocolJson("\"decentralization\":null,"), ProtocolParameters::class.java)).decentralisationParam,
+        ).isNull()
+        assertThrows<Exception> { jsonMapper.readValue(protocolJson("\"decentralization\":\"invalid\","), ProtocolParameters::class.java) }
     }
 
     @Test
     fun `legacy ledger adapter preserves current and proposed decimals and unrounded snapshots`() {
-        val adapter = LeaderLogLedgerJsonAdapter(setOf("pool"))
+        val pools = setOf("pool")
+        val parser = LeaderLogLedgerParser(pools)
         val snapshots = """"esSnapshots":{"pstakeSet":${snapshot(1, 2)},"pstakeMark":${snapshot(2, 1)}}"""
         val current = "0.1234567890123456789"
         val proposed = "4.000000000000000001E-4"
@@ -189,13 +190,13 @@ class CardanoLeaderElectionTest {
         val old = """{"esPp":{"decentralisationParam":$current},$snapshots,"esLState":{"utxoState":{"ppups":{"proposals":{$oldVotes}}}}}"""
         val modern = """{"stateBefore":{"esPp":{"decentralisationParam":$current},$snapshots,"esLState":{"utxoState":{"ppups":{"proposals":[["voter",{"decentralisationParam":$proposed}]]}}}}}"""
         for (json in listOf(old, modern)) {
-            val ledger = requireNotNull(adapter.fromJson(json))
+            val ledger = parser.parse(json)
             assertThat(ledger.decentralizationParameter).isEqualTo(BigDecimal(current))
             assertThat(ledger.futureDecentralizationParameter).isEqualTo(BigDecimal(proposed))
             assertThat(ledger.poolIdToSigma.getValue("pool")).isEqualTo(stake(1, 3))
             assertThat(ledger.futurePoolIdToSigma.getValue("pool")).isEqualTo(stake(2, 3))
         }
-        val unchanged = requireNotNull(adapter.fromJson("""{"esPp":{"decentralisationParam":$current},$snapshots}"""))
+        val unchanged = parser.parse("""{"esPp":{"decentralisationParam":$current},$snapshots}""")
         assertThat(unchanged.futureDecentralizationParameter).isEqualTo(BigDecimal(current))
     }
 
@@ -212,10 +213,11 @@ class CardanoLeaderElectionTest {
         json: String,
         expected: BigDecimal
     ) {
-        JsonReader.of(Buffer().writeUtf8(json)).use { reader ->
-            assertThat(reader.peek()).isEqualTo(JsonReader.Token.NUMBER)
-            assertThat(BigDecimal(reader.nextString())).isEqualTo(expected)
-            assertThat(reader.peek()).isEqualTo(JsonReader.Token.END_DOCUMENT)
+        jsonMapper.createParser(json).use { parser ->
+            val token = parser.nextToken()
+            assertThat(token?.isNumeric).isTrue()
+            assertThat(BigDecimal(parser.string)).isEqualTo(expected)
+            assertThat(parser.nextToken()).isNull()
         }
     }
 
@@ -224,19 +226,20 @@ class CardanoLeaderElectionTest {
         name: String,
         expected: BigDecimal
     ) {
-        JsonReader.of(Buffer().writeUtf8(json)).use { reader ->
+        jsonMapper.createParser(json).use { parser ->
             var found = false
-            reader.beginObject()
-            while (reader.hasNext()) {
-                if (reader.nextName() == name) {
-                    assertThat(reader.peek()).isEqualTo(JsonReader.Token.NUMBER)
-                    assertThat(BigDecimal(reader.nextString())).isEqualTo(expected)
+            assertThat(parser.nextToken()).isEqualTo(JsonToken.START_OBJECT)
+            while (parser.nextToken() != JsonToken.END_OBJECT) {
+                val fieldName = parser.currentName()
+                val valueToken = parser.nextToken()
+                if (fieldName == name) {
+                    assertThat(valueToken?.isNumeric).isTrue()
+                    assertThat(BigDecimal(parser.string)).isEqualTo(expected)
                     found = true
                 } else {
-                    reader.skipValue()
+                    parser.skipChildren()
                 }
             }
-            reader.endObject()
             assertThat(found).isTrue()
         }
     }

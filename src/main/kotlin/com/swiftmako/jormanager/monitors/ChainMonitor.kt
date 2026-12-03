@@ -1,7 +1,5 @@
 package com.swiftmako.jormanager.monitors
 
-import com.squareup.moshi.JsonAdapter
-import com.squareup.moshi.Moshi
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.model.Config
@@ -30,10 +28,12 @@ import io.ktor.network.sockets.TypeOfService
 import io.ktor.network.sockets.aSocket
 import io.ktor.network.sockets.connection
 import kotlinx.coroutines.*
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.SmartLifecycle
 import org.springframework.context.annotation.Lazy
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.stereotype.Component
+import tools.jackson.databind.json.JsonMapper
 
 @Component("chainMonitor")
 @Lazy(false)
@@ -42,13 +42,11 @@ class ChainMonitor(
     private val hostRepository: HostRepository,
     private val nodeRepository: NodeRepository,
     private val fileRepository: FileRepository,
-    private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
-    private val configAdapter: JsonAdapter<Config>,
+    private val jsonMapper: JsonMapper,
+    @param:Qualifier("lenientJsonMapper") private val lenientJsonMapper: JsonMapper,
     private val pooltoolService: PooltoolService,
     private val cardanoRepository: CardanoRepository,
     private val coordinator: ChainIngestionCoordinator,
-    private val byronGenesisAdapter: JsonAdapter<GenesisByron>,
-    private val moshi: Moshi,
 ) : SmartLifecycle {
     private val log = KotlinLogging.logger("ChainMonitor")
     private val lifecycle = ScopedJobMonitorLifecycle()
@@ -105,14 +103,14 @@ class ChainMonitor(
             try {
                 val host = requireNotNull(hostRepository.findByIdOrNull(node.hostId))
                 val genesis = requireNotNull(fileRepository.findByIdOrNull(node.genesisShelleyFileId))
-                val shelley = requireNotNull(shelleyGenesisAdapter.fromJson(genesis.content))
+                val shelley = requireNotNull(jsonMapper.readValue(genesis.content, GenesisShelley::class.java) as GenesisShelley?)
                 val config = requireNotNull(fileRepository.findByIdOrNull(node.configFileId))
                 val byronFile = requireNotNull(fileRepository.findByIdOrNull(node.genesisByronFileId))
-                val byron = requireNotNull(byronGenesisAdapter.fromJson(byronFile.content))
+                val byron = requireNotNull(jsonMapper.readValue(byronFile.content, GenesisByron::class.java) as GenesisByron?)
                 val epochSlots = Math.multiplyExact(byron.protocolConsts.k, 10L)
                 require(epochSlots > 0)
                 session = NetworkChainSession(key, coordinator, node.isDefault, coordinator.beginSession(key), epochSlots)
-                val configValues = moshi.adapter(Map::class.java).lenient().fromJson(config.content)
+                val configValues = lenientJsonMapper.readValue(config.content, Map::class.java) as Map<*, *>?
                 val byronGenesisHash = requireNotNull(configValues?.get("ByronGenesisHash") as? String) { "Byron genesis hash missing" }
                 require(GenesisLedgerDecoder.verifyByronGenesisHash(byronFile.content, byronGenesisHash.hexToByteArray())) { "Byron genesis hash mismatch" }
                 val byronMagic = when (configValues.get("RequiresNetworkMagic")) {
@@ -128,7 +126,10 @@ class ChainMonitor(
                     } else {
                         emptyList()
                     }
-                val genesisHash = requireNotNull(configAdapter.fromJson(config.content)).shelleyGenesisHash.hexToByteArray()
+                val genesisHash =
+                    requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java) as Config?)
+                        .shelleyGenesisHash
+                        .hexToByteArray()
                 require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
                 coordinator.registerNetwork(key, byronGenesisHash.lowercase(), genesisOutputs)
                 aSocket(selector)

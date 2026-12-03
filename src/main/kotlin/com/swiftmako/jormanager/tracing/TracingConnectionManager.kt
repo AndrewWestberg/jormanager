@@ -1,6 +1,5 @@
 package com.swiftmako.jormanager.tracing
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.repositories.FileRepository
@@ -34,6 +33,7 @@ import org.springframework.context.SmartLifecycle
 import org.springframework.context.annotation.Lazy
 import org.springframework.context.annotation.Scope
 import org.springframework.stereotype.Component
+import tools.jackson.databind.json.JsonMapper
 
 @Component("tracingConnectionManager")
 @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
@@ -42,7 +42,7 @@ class TracingConnectionManager(
     private val nodeRepository: NodeRepository,
     private val hostRepository: HostRepository,
     private val fileRepository: FileRepository,
-    private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
+    private val jsonMapper: JsonMapper,
     @param:Qualifier("nodesChannel") private val nodesChannel: MutableSharedFlow<Node>,
     private val connectionRunnerFactory: TraceForwardConnectionRunnerFactory = SocketTraceForwardConnectionRunnerFactory(),
     private val messageSink: TracingRawCaptureService,
@@ -256,7 +256,7 @@ class TracingConnectionManager(
         }
 
         val shelley =
-            runCatching { shelleyGenesisAdapter.fromJson(shelleyGenesisFile.content) }
+            runCatching { jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
                 .onFailure { error ->
                     log.error(error) { "Unable to start tracing for node ${node.name}: failed to parse Shelley genesis file ${shelleyGenesisFile.name}" }
                 }.getOrNull()

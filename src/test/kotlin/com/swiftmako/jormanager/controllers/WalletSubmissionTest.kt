@@ -1,10 +1,10 @@
 package com.swiftmako.jormanager.controllers
 
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.*
 import com.swiftmako.jormanager.entities.File
+import com.swiftmako.jormanager.jackson.JorManagerJackson
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.*
@@ -23,7 +23,6 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
-import tools.jackson.module.kotlin.jacksonObjectMapper
 
 class WalletSubmissionTest {
     private fun n(value: Long) = BigInteger.valueOf(value)
@@ -32,19 +31,23 @@ class WalletSubmissionTest {
         val era: String,
         extraFunds: List<Utxo> = emptyList(),
     ) {
-        val json = jacksonObjectMapper()
+        val json = JorManagerJackson.createJsonMapper()
         val wallets = mockk<WalletUtils>()
         val accounts = mockk<WalletRepository>()
         val files = mockk<FileRepository>()
         val nodes = mockk<NodeRepository>()
         val hosts = mockk<HostRepository>()
-        val tip = mockk<JsonAdapter<QueryTip>>()
-        val genesis = mockk<JsonAdapter<GenesisShelley>>()
         val eras = mockk<CardanoRepository>()
         val parameters = mockk<ProtocolParametersRepository>()
         val node = mockk<Node>(relaxed = true)
         val host = mockk<Host>(relaxed = true)
         val key = File(1, "key", "encrypted")
+        val shelley =
+            File(
+                2,
+                "shelley",
+                """{"activeSlotsCoeff":0.05,"networkId":"mainnet","networkMagic":1,"slotLength":1,"epochLength":432000,"slotsPerKESPeriod":129600,"systemStart":"2017-09-23T21:44:51Z","maxKESEvolutions":62}""",
+            )
         val fundsAddress = Bech32.encode("addr_test", F.address)
         val stakeAddress = Bech32.encode("addr_test", byteArrayOf(0x60) + ByteArray(28) { 0x22 })
         val funds = WalletEntry(1, "funds", "payment", fundsAddress, paymentSkey = key)
@@ -63,21 +66,20 @@ class WalletSubmissionTest {
 
         init {
             every { node.hostId } returns 1
-            every { node.genesisShelleyFileId } returns 1
+            every { node.genesisShelleyFileId } returns 2
             every { node.name } returns "node"
             every { host.cardanoCliPath } returns "cli"
             every { host.nodeHomePath } returns "/node"
             every { nodes.findDefault() } returns node
             every { hosts.findById(1) } returns Optional.of(host)
             every { files.findById(1) } returns Optional.of(key)
+            every { files.findById(2) } returns Optional.of(shelley)
             every { accounts.findById(1) } returns Optional.of(funds)
             every { accounts.findById(2) } returns Optional.of(stake)
-            every { genesis.fromJson(any<String>()) } returns mockk<GenesisShelley> { every { networkId } returns "mainnet" }
-            every { tip.fromJson(any<String>()) } returns QueryTip(era, slot = 100)
             every { eras.getEra(any(), any(), any(), any()) } returns era
             every { eras.networkKey(node) } returns "network"
             every { parameters.query(any(), any(), any(), any(), any(), any()) } returns
-                """{"maxTxSize":16384,"maxValueSize":5000,"stakeAddressDeposit":2000000,"protocolVersion":{"major":12,"minor":0}}"""
+                json.writeValueAsString(ProtocolParameters.conwayDefaults()).dropLast(1) + ",\"maxValueSize\":5000}"
             every { wallets.isValidSpendingPassword("secret") } returns true
             every { wallets.getUtxos(any(), any(), any(), any(), any(), any()) } answers {
                 val address = arg<String>(5)
@@ -88,10 +90,7 @@ class WalletSubmissionTest {
             }
             every { wallets.queryReferenceScriptSize(any(), any(), any(), any(), any(), any()) } returns 0
             every { wallets.getSKeyContent(key, "secret") } returns "signing-key"
-            val protocolAdapter = mockk<JsonAdapter<ProtocolParameters>> {
-                every { fromJson(any<String>()) } returns ProtocolParameters.conwayDefaults()
-            }
-            controller = WalletController(wallets, accounts, files, nodes, hosts, tip, genesis, protocolAdapter, mockk(), eras, parameters, ledger, WalletTransactionBuilder(json, protocolAdapter), json)
+            controller = WalletController(wallets, accounts, files, nodes, hosts, mockk(), eras, parameters, ledger, WalletTransactionBuilder(json), json)
         }
 
         fun balance(address: String) = ledger.liveUtxos("network", address, roots.getValue(address)).sumOf { it.lovelace }
@@ -137,6 +136,7 @@ class WalletSubmissionTest {
                             envelope = """{"cborHex":"$hex"}"""
                             ""
                         }
+                        "tip" in args -> """{"era":"$era","hash":"${"aa".repeat(32)}","slot":100}"""
                         else -> "{}"
                     }
                 }
@@ -237,7 +237,7 @@ class WalletSubmissionTest {
     }
 
     @Test fun decimalStringAmountsDeserializeExactly() {
-        val request = jacksonObjectMapper().readValue("""{"spendingPassword":"secret","fromId":1,"txFee":"18446744073709551615","tokenKeepFee":"0","toAccounts":[{"currency":"ada","account":-1,"address":"destination","amount":"18446744073709551615","percent":null,"tokenFee":"0"}],"isClaim":false,"metadata":null}""", SubmitTransactionRequest::class.java)
+        val request = JorManagerJackson.createJsonMapper().readValue("""{"spendingPassword":"secret","fromId":1,"txFee":"18446744073709551615","tokenKeepFee":"0","toAccounts":[{"currency":"ada","account":-1,"address":"destination","amount":"18446744073709551615","percent":null,"tokenFee":"0"}],"isClaim":false,"metadata":null}""", SubmitTransactionRequest::class.java)
         assertEquals(BigInteger("18446744073709551615"), request.txFee)
         assertEquals(request.txFee, request.toAccounts.single().amount)
     }
@@ -255,12 +255,9 @@ class WalletSubmissionTest {
             mockk(),
             mockk(),
             mockk(),
-            mockk(),
-            mockk(),
-            mockk(),
             ledger,
             mockk(),
-            jacksonObjectMapper()
+            JorManagerJackson.createJsonMapper(),
         )
         val request = SubmitTransactionRequest("wrong", 1, emptyList(), BigInteger.ZERO, BigInteger.ZERO, emptyList(), false, null)
         assertTrue(controller.submitTransaction(request) is SocketResponse.Error)
@@ -320,6 +317,7 @@ class WalletSubmissionTest {
                             f.envelope = """{"cborHex":"$hex"}"""
                             ""
                         }
+                        "tip" in args -> """{"era":"dijkstra","hash":"${"aa".repeat(32)}","slot":100}"""
                         else -> "{}"
                     }
                 }

@@ -133,15 +133,6 @@ object ReversibleChangesTable : JmLongIdTable("reversible_changes") {
     val priorMember = long("prior_member_id").nullable()
 }
 
-object ProtocolSnapshotsTable : JmLongIdTable("protocol_snapshots") {
-    val network = text("network_key")
-    val slot = decimal("slot", 20, 0)
-    val hash = binary("header_hash")
-    val era = integer("era")
-    val raw = text("raw_parameters")
-    val evidence = text("evidence_id")
-}
-
 object LeiosAnnouncementsTable : JmLongIdTable("leios_announcements") {
     val inclusion = long("inclusion_id").references(ChainInclusionsTable.id)
     val hash = binary("eb_hash")

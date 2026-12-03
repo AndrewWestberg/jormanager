@@ -1,22 +1,29 @@
 package com.swiftmako.jormanager.model.metadata.pool
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class Social(
-    @param:Json(name = "twitter_handle")
+    @param:JsonProperty("twitter_handle")
+    @get:JsonProperty("twitter_handle")
     val twitterHandle: String? = null,
-    @param:Json(name = "telegram_handle")
+    @param:JsonProperty("telegram_handle")
+    @get:JsonProperty("telegram_handle")
     val telegramHandle: String? = null,
-    @param:Json(name = "facebook_handle")
+    @param:JsonProperty("facebook_handle")
+    @get:JsonProperty("facebook_handle")
     val facebookHandle: String? = null,
-    @param:Json(name = "youtube_handle")
+    @param:JsonProperty("youtube_handle")
+    @get:JsonProperty("youtube_handle")
     val youtubeHandle: String? = null,
-    @param:Json(name = "twitch_handle")
+    @param:JsonProperty("twitch_handle")
+    @get:JsonProperty("twitch_handle")
     val twitchHandle: String? = null,
-    @param:Json(name = "discord_handle")
+    @param:JsonProperty("discord_handle")
+    @get:JsonProperty("discord_handle")
     val discordHandle: String? = null,
-    @param:Json(name = "github_handle")
-    val githubHandle: String? = null
+    @param:JsonProperty("github_handle")
+    @get:JsonProperty("github_handle")
+    val githubHandle: String? = null,
 )

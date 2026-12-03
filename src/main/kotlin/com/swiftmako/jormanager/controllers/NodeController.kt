@@ -4,7 +4,6 @@ import tools.jackson.databind.JsonNode
 import tools.jackson.databind.SerializationFeature
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.databind.node.ObjectNode
-import com.squareup.moshi.JsonAdapter
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Host
@@ -38,13 +37,9 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.runBlocking
 import okhttp3.CacheControl
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
@@ -57,7 +52,7 @@ import org.springframework.messaging.handler.annotation.SendTo
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Controller
 import org.springframework.transaction.annotation.Transactional
-import retrofit2.Retrofit
+import org.springframework.web.client.RestClientException
 
 @Controller
 @Scope(SCOPE_SINGLETON)
@@ -70,13 +65,9 @@ class NodeController
         private val walletUtils: WalletUtils,
         private val webSocketTemplate: SimpMessagingTemplate,
         @param:Qualifier("nodesChannel") private val nodesChannel: MutableSharedFlow<Node>,
-        private val retrofit: Retrofit,
+        private val metadataService: MetadataService,
         private val okHttpClient: OkHttpClient,
-        private val shelleyGenesisAdapter: JsonAdapter<GenesisShelley>,
-        private val byronGenesisAdapter: JsonAdapter<GenesisByron>,
-        private val extendedMetadataAdapter: JsonAdapter<ExtendedMetadata>,
-        private val metadataAdapter: JsonAdapter<Metadata>,
-        private val keyFileJsonAdapter: JsonAdapter<Key>,
+        private val jsonMapper: JsonMapper,
         private val cardanoRepository: CardanoRepository,
         private val nodeConfigurationFiles: NodeConfigurationFiles,
         private val relayRepository: RelayRepository,
@@ -337,7 +328,7 @@ class NodeController
                 val genesisFile =
                     fileRepository.findByIdOrNull(node.genesisShelleyFileId)
                         ?: throw IOException("Genesis shelley not found!")
-                val genesisShelley = shelleyGenesisAdapter.fromJson(genesisFile.content)!!
+                val genesisShelley = requireNotNull(jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
                 val byronToShelleyEpochs = CardanoNetworkEpochs.byronToShelleyEpochs(genesisShelley)
                 val magicString =
                     if (genesisShelley.networkId.equals("testnet", ignoreCase = true)) {
@@ -349,7 +340,7 @@ class NodeController
                 val genesisByronFile =
                     fileRepository.findByIdOrNull(node.genesisByronFileId)
                         ?: throw IOException("Genesis byron not found!")
-                val genesisByron = byronGenesisAdapter.fromJson(genesisByronFile.content)!!
+                val genesisByron = requireNotNull(jsonMapper.readValue(genesisByronFile.content, GenesisByron::class.java) as GenesisByron?)
 
                 val defaultHost =
                     hostRepository.findByIdOrNull(defaultNode.hostId)
@@ -524,23 +515,29 @@ class NodeController
                         // core node's pool
                         credentials.add(
                             mutableListOf(
-                                keyFileJsonAdapter.fromJson(fileRepository.findByIdOrNull(coreNode.opcertId)!!.content)!!,
-                                keyFileJsonAdapter.fromJson(
-                                    walletUtils.getSKeyContent(
-                                        fileRepository.findByIdOrNull(
-                                            coreNode.vrfSKeyId
-                                        )!!,
-                                        request.spendingPassword
-                                    )
-                                )!!,
-                                keyFileJsonAdapter.fromJson(
-                                    walletUtils.getSKeyContent(
-                                        fileRepository.findByIdOrNull(
-                                            coreNode.kesSKeyId
-                                        )!!,
-                                        request.spendingPassword
-                                    )
-                                )!!,
+                                requireNotNull(jsonMapper.readValue(fileRepository.findByIdOrNull(coreNode.opcertId)!!.content, Key::class.java) as Key?),
+                                requireNotNull(
+                                    jsonMapper.readValue(
+                                        walletUtils.getSKeyContent(
+                                            fileRepository.findByIdOrNull(
+                                                coreNode.vrfSKeyId
+                                            )!!,
+                                            request.spendingPassword
+                                        ),
+                                        Key::class.java,
+                                    ) as Key?
+                                ),
+                                requireNotNull(
+                                    jsonMapper.readValue(
+                                        walletUtils.getSKeyContent(
+                                            fileRepository.findByIdOrNull(
+                                                coreNode.kesSKeyId
+                                            )!!,
+                                            request.spendingPassword
+                                        ),
+                                        Key::class.java,
+                                    ) as Key?
+                                ),
                             )
                         )
                         // all active child pools (including the one being updated)
@@ -551,23 +548,29 @@ class NodeController
                             .forEach { pool ->
                                 credentials.add(
                                     mutableListOf(
-                                        keyFileJsonAdapter.fromJson(fileRepository.findByIdOrNull(pool.opcertId)!!.content)!!,
-                                        keyFileJsonAdapter.fromJson(
-                                            walletUtils.getSKeyContent(
-                                                fileRepository.findByIdOrNull(
-                                                    pool.vrfSKeyId
-                                                )!!,
-                                                request.spendingPassword
-                                            )
-                                        )!!,
-                                        keyFileJsonAdapter.fromJson(
-                                            walletUtils.getSKeyContent(
-                                                fileRepository.findByIdOrNull(
-                                                    pool.kesSKeyId
-                                                )!!,
-                                                request.spendingPassword
-                                            )
-                                        )!!,
+                                        requireNotNull(jsonMapper.readValue(fileRepository.findByIdOrNull(pool.opcertId)!!.content, Key::class.java) as Key?),
+                                        requireNotNull(
+                                            jsonMapper.readValue(
+                                                walletUtils.getSKeyContent(
+                                                    fileRepository.findByIdOrNull(
+                                                        pool.vrfSKeyId
+                                                    )!!,
+                                                    request.spendingPassword
+                                                ),
+                                                Key::class.java,
+                                            ) as Key?
+                                        ),
+                                        requireNotNull(
+                                            jsonMapper.readValue(
+                                                walletUtils.getSKeyContent(
+                                                    fileRepository.findByIdOrNull(
+                                                        pool.kesSKeyId
+                                                    )!!,
+                                                    request.spendingPassword
+                                                ),
+                                                Key::class.java,
+                                            ) as Key?
+                                        ),
                                     )
                                 )
                             }
@@ -612,7 +615,9 @@ class NodeController
                 val metadataResponse = okHttpClient.newCall(metadataRequest).execute()
                 if (metadataResponse.isSuccessful) {
                     val metadata =
-                        requireNotNull(metadataResponse.body).source().use { source -> metadataAdapter.fromJson(source) }
+                        requireNotNull(metadataResponse.body).byteStream().use { stream ->
+                            jsonMapper.readValue(stream, Metadata::class.java) as Metadata?
+                        }
                     val extendedMetadataRequest =
                         Request
                             .Builder()
@@ -623,9 +628,9 @@ class NodeController
                     val extendedMetadataResponse = okHttpClient.newCall(extendedMetadataRequest).execute()
                     if (extendedMetadataResponse.isSuccessful) {
                         val extendedMetadata =
-                            requireNotNull(extendedMetadataResponse.body)
-                                .source()
-                                .use { source -> extendedMetadataAdapter.fromJson(source) }
+                            requireNotNull(extendedMetadataResponse.body).byteStream().use { stream ->
+                                jsonMapper.readValue(stream, ExtendedMetadata::class.java) as ExtendedMetadata?
+                            }
                         webSocketTemplate.convertAndSend(
                             "/topic/messages",
                             SocketResponse.Success(
@@ -653,74 +658,22 @@ class NodeController
             }
         }
 
-        private fun uploadMetadata(metadataJson: String): String =
-            runBlocking {
-                val service =
-                    retrofit
-                        .newBuilder()
-                        .baseUrl("https://1v27dl8wn5.execute-api.us-west-2.amazonaws.com")
-                        .build()
-                        .create(MetadataService::class.java)
-                val metadataPostInfo = service.getMetadataPostInfo()
-
-                val uploadService =
-                    retrofit
-                        .newBuilder()
-                        .baseUrl("https://s3.us-west-2.amazonaws.com")
-                        .build()
-                        .create(MetadataService::class.java)
-
+        private fun uploadMetadata(metadataJson: String): String {
+            try {
+                val metadataPostInfo = metadataService.getMetadataPostInfo()
                 val response =
-                    uploadService.saveMetadataFile(
-                        contentType =
-                            MultipartBody.Part.createFormData(
-                                "content-type",
-                                null,
-                                "application/json".toRequestBody("text/plain".toMediaTypeOrNull())
-                            ),
-                        awsAccessKeyId =
-                            MultipartBody.Part.createFormData(
-                                "AWSAccessKeyId",
-                                null,
-                                metadataPostInfo.fields.awsAccessKeyId.toRequestBody("text/plain".toMediaTypeOrNull())
-                            ),
-                        key =
-                            MultipartBody.Part.createFormData(
-                                "key",
-                                null,
-                                metadataPostInfo.fields.key.toRequestBody("text/plain".toMediaTypeOrNull())
-                            ),
-                        policy =
-                            MultipartBody.Part.createFormData(
-                                "policy",
-                                null,
-                                metadataPostInfo.fields.policy.toRequestBody("text/plain".toMediaTypeOrNull())
-                            ),
-                        signature =
-                            MultipartBody.Part.createFormData(
-                                "signature",
-                                null,
-                                metadataPostInfo.fields.signature.toRequestBody("text/plain".toMediaTypeOrNull())
-                            ),
-                        securityToken =
-                            MultipartBody.Part.createFormData(
-                                "x-amz-security-token",
-                                null,
-                                metadataPostInfo.fields.securityToken.toRequestBody("text/plain".toMediaTypeOrNull())
-                            ),
-                        file =
-                            MultipartBody.Part.createFormData(
-                                "file",
-                                metadataPostInfo.fields.key,
-                                metadataJson.toRequestBody("application/json".toMediaTypeOrNull())
-                            )
+                    metadataService.saveMetadataFile(
+                        metadataPostInfo = metadataPostInfo,
+                        metadataBytes = metadataJson.toByteArray(Charsets.UTF_8),
                     )
-
-                if (response.isSuccessful) {
-                    return@runBlocking "https://cardanostakehouse.com/${metadataPostInfo.fields.key}"
+                if (response.statusCode.is2xxSuccessful) {
+                    return "https://cardanostakehouse.com/${metadataPostInfo.fields.key}"
                 }
                 throw IOException("Could not upload json file!")
+            } catch (e: RestClientException) {
+                throw IOException("Could not upload json file!", e)
             }
+        }
 
         data class PreparedPoolMetadata(
             val url: String,
@@ -837,9 +790,9 @@ class NodeController
                     myPoolIds = listOf(poolId),
                     adapoolsVerify = metadata.extended?.adapoolsVerify,
                 )
-                val extendedUrl = uploadMetadata(extendedMetadataAdapter.indent(" ").toJson(extended))
+                val extendedUrl = uploadMetadata(jsonMapper.writerWithDefaultPrettyPrinter().writeValueAsString(extended))
                 require(rationaleUrlPattern.matches(extendedUrl)) { "Invalid extended metadata URL" }
-                val primary = metadataAdapter.toJson(Metadata(name, description, ticker, homepage, extendedUrl))
+                val primary = jsonMapper.writeValueAsString(Metadata(name, description, ticker, homepage, extendedUrl))
                 val bytes = primary.toByteArray(Charsets.UTF_8)
                 require(bytes.size <= 512) { "Pool metadata exceeds 512 bytes" }
                 val url = uploadMetadata(primary)

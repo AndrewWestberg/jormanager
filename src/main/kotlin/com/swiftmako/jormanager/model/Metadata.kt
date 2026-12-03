@@ -1,8 +1,6 @@
 package com.swiftmako.jormanager.model
 
 import com.fasterxml.jackson.annotation.JsonProperty
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 
 data class Metadata(
     @param:JsonProperty("ticker") val ticker: String?,

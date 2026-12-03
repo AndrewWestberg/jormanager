@@ -1,16 +1,14 @@
 package com.swiftmako.jormanager.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import com.fasterxml.jackson.annotation.JsonProperty
 
-@JsonClass(generateAdapter = true)
 data class RegCert(
-    @param:Json(name = "type")
+    @param:JsonProperty("type")
     val type: String,
-    @param:Json(name = "description")
+    @param:JsonProperty("description")
     val description: String,
-    @param:Json(name = "cborHex")
-    val cborHex: String
+    @param:JsonProperty("cborHex")
+    val cborHex: String,
 )
 // json:
 // {
