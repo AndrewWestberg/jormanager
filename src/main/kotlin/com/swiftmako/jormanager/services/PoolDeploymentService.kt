@@ -302,7 +302,7 @@ class PoolDeploymentService(
                 }
                 require(remoteHash(connection, path) == hash(content)) { "Installed secret hash mismatch" }
             } finally {
-                runCatching { connection.commandArgs(listOf("rm", "-f", temp)) }
+                runBestEffort { connection.commandArgs(listOf("rm", "-f", temp)) }
             }
         }
 
@@ -314,13 +314,13 @@ class PoolDeploymentService(
             var systemdUnitInstalled = false
             rollbackAction = {
                 if (systemd && systemdUnitInstalled) {
-                    runCatching { connection.sudoCommand(listOf("systemctl", "stop", serviceName), sudoPassword) }
-                    runCatching { connection.sudoCommand(listOf("systemctl", "disable", serviceName), sudoPassword) }
-                    runCatching { connection.sudoCommand(listOf("rm", "-f", startup), sudoPassword) }
-                    runCatching { connection.sudoCommand(listOf("systemctl", "daemon-reload"), sudoPassword) }
+                    runBestEffort { connection.sudoCommand(listOf("systemctl", "stop", serviceName), sudoPassword) }
+                    runBestEffort { connection.sudoCommand(listOf("systemctl", "disable", serviceName), sudoPassword) }
+                    runBestEffort { connection.sudoCommand(listOf("rm", "-f", startup), sudoPassword) }
+                    runBestEffort { connection.sudoCommand(listOf("systemctl", "daemon-reload"), sudoPassword) }
                 }
                 if (folderCreated) {
-                    runCatching { connection.commandArgs(listOf("rm", "-rf", folder)) }
+                    runBestEffort { connection.commandArgs(listOf("rm", "-rf", folder)) }
                 }
             }
             cleanupAction = {}
@@ -382,7 +382,7 @@ class PoolDeploymentService(
                         connection.sudoCommand(listOf("install", "-m", "644", temp, startup), sudoPassword)
                         require(remoteHash(connection, startup) == hash(renderedStartup)) { "Installed systemd unit hash mismatch" }
                     } finally {
-                        runCatching { connection.commandArgs(listOf("rm", "-f", temp)) }
+                        runBestEffort { connection.commandArgs(listOf("rm", "-f", temp)) }
                     }
                     connection.sudoCommand(listOf("systemctl", "daemon-reload"), sudoPassword)
                     connection.sudoCommand(listOf("systemctl", "restart", serviceName), sudoPassword)
@@ -420,39 +420,39 @@ class PoolDeploymentService(
             rollbackAction = {
                 if (credentialsModified) {
                     if (hadExistingCredentials && credentialBackupCreated) {
-                        runCatching { connection.commandArgs(listOf("install", "-m", "600", credentialBackup, credentialPath)) }
+                        runBestEffort { connection.commandArgs(listOf("install", "-m", "600", credentialBackup, credentialPath)) }
                     } else if (!hadExistingCredentials) {
-                        runCatching { connection.commandArgs(listOf("rm", "-f", credentialPath)) }
+                        runBestEffort { connection.commandArgs(listOf("rm", "-f", credentialPath)) }
                     }
                 }
                 if (envModified && envBackupCreated) {
-                    runCatching { connection.commandArgs(listOf("cp", "-p", envBackup, envPath)) }
+                    runBestEffort { connection.commandArgs(listOf("cp", "-p", envBackup, envPath)) }
                 }
                 if (startupModified && startupBackupCreated) {
                     if (systemd) {
-                        runCatching { connection.sudoCommand(listOf("install", "-m", "644", startupBackup, startup), sudoPassword) }
+                        runBestEffort { connection.sudoCommand(listOf("install", "-m", "644", startupBackup, startup), sudoPassword) }
                     } else {
-                        runCatching { connection.commandArgs(listOf("install", "-m", "500", startupBackup, startup)) }
+                        runBestEffort { connection.commandArgs(listOf("install", "-m", "500", startupBackup, startup)) }
                     }
                 }
                 if (systemd && (credentialsModified || envModified || startupModified)) {
-                    runCatching { connection.sudoCommand(listOf("systemctl", "daemon-reload"), sudoPassword) }
-                    runCatching { connection.sudoCommand(listOf("systemctl", "restart", serviceName), sudoPassword) }
+                    runBestEffort { connection.sudoCommand(listOf("systemctl", "daemon-reload"), sudoPassword) }
+                    runBestEffort { connection.sudoCommand(listOf("systemctl", "restart", serviceName), sudoPassword) }
                 }
             }
 
             cleanupAction = {
                 if (credentialBackupCreated) {
-                    runCatching { connection.commandArgs(listOf("rm", "-f", credentialBackup)) }
+                    runBestEffort { connection.commandArgs(listOf("rm", "-f", credentialBackup)) }
                 }
                 if (envBackupCreated) {
-                    runCatching { connection.commandArgs(listOf("rm", "-f", envBackup)) }
+                    runBestEffort { connection.commandArgs(listOf("rm", "-f", envBackup)) }
                 }
                 if (startupBackupCreated) {
                     if (systemd) {
-                        runCatching { connection.sudoCommand(listOf("rm", "-f", startupBackup), sudoPassword) }
+                        runBestEffort { connection.sudoCommand(listOf("rm", "-f", startupBackup), sudoPassword) }
                     } else {
-                        runCatching { connection.commandArgs(listOf("rm", "-f", startupBackup)) }
+                        runBestEffort { connection.commandArgs(listOf("rm", "-f", startupBackup)) }
                     }
                 }
             }
@@ -511,7 +511,7 @@ class PoolDeploymentService(
                         }
                         require(remoteHash(connection, startup) == hash(replaced)) { "Updated startup hash mismatch" }
                     } finally {
-                        runCatching { connection.commandArgs(listOf("rm", "-f", temp)) }
+                        runBestEffort { connection.commandArgs(listOf("rm", "-f", temp)) }
                     }
                 }
 
@@ -557,6 +557,13 @@ class PoolDeploymentService(
             rollback = rollbackAction,
             cleanup = cleanupAction,
         )
+    }
+
+    private inline fun runBestEffort(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Throwable) {
+        }
     }
 
     companion object {

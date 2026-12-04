@@ -239,7 +239,7 @@ class TraceForwardAdoptedBlockDecoderTest {
                         }
                     }
 
-                runCatching {
+                try {
                     SocketTraceForwardConnectionRunner(networkMagic = NETWORK_MAGIC)
                         .runConnection("127.0.0.1", serverSocket.localPort)
                         .collect { message ->
@@ -247,6 +247,7 @@ class TraceForwardAdoptedBlockDecoderTest {
                                 replies += message
                             }
                         }
+                } catch (_: Throwable) {
                 }
 
                 check(completion.await(5, TimeUnit.SECONDS)) { "Timed out waiting for decoder trace replies" }

@@ -73,7 +73,7 @@ class WalletMonitor
                         val genesisFile = fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)
                             ?: throw IOException("Genesis file not found for default node")
                         val genesis =
-                            runCatching { jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
+                            runCatching { jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) }
                                 .getOrNull()
                                 ?: throw IOException("Invalid Shelley genesis")
                         val magicString = if (genesis.networkId.equals("testnet", ignoreCase = true)) {

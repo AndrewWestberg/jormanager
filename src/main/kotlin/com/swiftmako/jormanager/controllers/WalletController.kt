@@ -96,7 +96,7 @@ class WalletController
             try {
                 nodeRepository.findDefault()?.let { defaultNode ->
                     fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)?.let { genesisFile ->
-                        val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
+                        val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java))
                         val magicString =
                             if (genesis.networkId.equals("testnet", ignoreCase = true)) {
                                 "--testnet-magic ${genesis.networkMagic}"
@@ -132,7 +132,7 @@ class WalletController
                 val genesisFile =
                     fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)
                         ?: throw IOException("Genesis file for default node not found!")
-                val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
+                val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java))
                 val magicString =
                     if (genesis.networkId.equals("testnet", ignoreCase = true)) {
                         "--testnet-magic ${genesis.networkMagic}"
@@ -279,7 +279,7 @@ class WalletController
                                     socketPath.split(" ") + "--output-json"
                             ),
                             QueryTip::class.java,
-                        ) as QueryTip?
+                        )
                     )
                     require(tip.slot >= 0) { "Invalid node tip" }
                     val validUntil = Math.addExact(tip.slot, 21600L)
@@ -477,7 +477,7 @@ class WalletController
         private fun createStakeWalletEntry(request: CreateWalletEntryRequest): WalletEntry =
             nodeRepository.findDefault()?.let { defaultNode ->
                 fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)?.let { genesisFile ->
-                    val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
+                    val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java))
                     val magicString =
                         if (genesis.networkId.equals("testnet", ignoreCase = true)) {
                             "--testnet-magic ${genesis.networkMagic}"
@@ -497,7 +497,7 @@ class WalletController
                             val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
                             val protocolParamsJson = protocolSnapshots.query(defaultHost, defaultNode, defaultHostConnection, era, magicString, socketPath)
                             val protocolParameters =
-                                runCatching { json.readValue(protocolParamsJson, ProtocolParameters::class.java) as ProtocolParameters? }
+                                runCatching { json.readValue(protocolParamsJson, ProtocolParameters::class.java) }
                                     .getOrNull()
                                     ?: throw IOException("Invalid protocol params!")
 
@@ -579,10 +579,9 @@ class WalletController
                                 } else {
                                     ""
                                 }
-                            defaultHostConnection
-                                .command(
-                                    "${defaultHost.cardanoCliPath} $era stake-address registration-certificate $depositArg--staking-verification-key-file $svkeyPath --out-file $regcertPath"
-                                ).trim()
+                            defaultHostConnection.command(
+                                "${defaultHost.cardanoCliPath} $era stake-address registration-certificate $depositArg--staking-verification-key-file $svkeyPath --out-file $regcertPath"
+                            )
                             val regcertContent = defaultHostConnection.commandReadFile(regcertPath)
                             val savedRegcertFile =
                                 fileRepository.save(
@@ -629,7 +628,7 @@ class WalletController
         private fun createPaymentWalletEntry(request: CreateWalletEntryRequest): WalletEntry =
             nodeRepository.findDefault()?.let { defaultNode ->
                 fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)?.let { genesisFile ->
-                    val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
+                    val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java))
                     val magicString =
                         if (genesis.networkId.equals("testnet", ignoreCase = true)) {
                             "--testnet-magic ${genesis.networkMagic}"
@@ -784,7 +783,7 @@ class WalletController
             val host = hostRepository.findByIdOrNull(node.hostId) ?: throw IOException("Host not found!")
             val genesisContent = requireNotNull(fileRepository.findByIdOrNull(node.genesisShelleyFileId)).content
             val genesis =
-                runCatching { json.readValue(genesisContent, GenesisShelley::class.java) as GenesisShelley? }
+                runCatching { json.readValue(genesisContent, GenesisShelley::class.java) }
                     .getOrNull()
                     ?: throw IOException("Invalid genesis")
             val magic = if (genesis.networkId.equals("testnet", true)) "--testnet-magic ${genesis.networkMagic}" else "--mainnet"
@@ -932,7 +931,7 @@ class WalletController
                     connection.commandArgs(
                         listOf(host.cardanoCliPath, era, "query", "tip") + magic.split(" ") + socket.split(" ") + "--output-json",
                     )
-                val tip = requireNotNull(json.readValue(tipRaw, QueryTip::class.java) as QueryTip?)
+                val tip = requireNotNull(json.readValue(tipRaw, QueryTip::class.java))
                 require(tip.slot >= 0) { "Invalid node tip" }
                 val validUntil = Math.addExact(tip.slot, 21600L)
                 val plan = request?.let {
@@ -1051,7 +1050,7 @@ class WalletController
         ): TransactionPlan? {
             val parameters = if (QueryTip(era).eraNumber >= QueryTip.ERA_BABBAGE && json.readTree(rawParameters).hasNonNull("protocolVersion")) {
                 try {
-                    json.readValue(rawParameters, ProtocolParameters::class.java) as ProtocolParameters?
+                    json.readValue(rawParameters, ProtocolParameters::class.java)
                 } catch (_: JacksonException) {
                     null
                 }

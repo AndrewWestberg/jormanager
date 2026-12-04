@@ -26,6 +26,7 @@ class TransactionMemberRepository(
                 .where { SyncStatesTable.network eq network }
                 .forUpdate()
                 .singleOrNull()
+                .let { /* acquire row lock before reading account history */ }
             val history = (AccountEffectsTable innerJoin TransactionMembersTable innerJoin TransactionBatchesTable innerJoin ChainInclusionsTable)
                 .select(
                     TransactionMembersTable.txId,

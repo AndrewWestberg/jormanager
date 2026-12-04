@@ -14,8 +14,10 @@ if ! command -v bun >/dev/null 2>&1; then
   fi
 fi
 
-if [ ! -d node_modules ]; then
+LOCK_STAMP="node_modules/.bun.lock.synced"
+if [ ! -d node_modules ] || [ ! -f "$LOCK_STAMP" ] || ! cmp -s bun.lock "$LOCK_STAMP"; then
   bun install --frozen-lockfile
+  cp bun.lock "$LOCK_STAMP"
 fi
 
 bun run build

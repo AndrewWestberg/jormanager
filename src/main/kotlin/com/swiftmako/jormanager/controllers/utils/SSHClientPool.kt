@@ -147,7 +147,10 @@ class SSHClientPool(
             verifiedFingerprints[client] = verifiedFp
             return client
         } catch (t: Throwable) {
-            runCatching { client.close() }
+            try {
+                client.close()
+            } catch (_: Throwable) {
+            }
             if (t is HostKeyMismatchException) {
                 throw t
             }

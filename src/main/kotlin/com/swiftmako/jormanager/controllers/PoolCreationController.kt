@@ -880,7 +880,10 @@ class PoolCreationService(
                 bls = bls,
             )
         } finally {
-            runCatching { targetConnection.commandArgs(listOf("rm", "-rf", directory)) }
+            try {
+                targetConnection.commandArgs(listOf("rm", "-rf", directory))
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -1127,7 +1130,10 @@ class PoolCreationService(
                 built.txId
             } finally {
                 if (cleanupPaths.isNotEmpty()) {
-                    runCatching { observerConnection.commandArgs(listOf("rm", "-f") + cleanupPaths) }
+                    try {
+                        observerConnection.commandArgs(listOf("rm", "-f") + cleanupPaths)
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }

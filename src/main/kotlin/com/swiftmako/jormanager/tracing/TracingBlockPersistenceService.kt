@@ -41,11 +41,11 @@ class TracingBlockPersistenceService(
                 ?: error("Unable to read shelley genesis file for node ${node.name}")
 
         val byron =
-            runCatching { jsonMapper.readValue(byronGenesisFile.content, GenesisByron::class.java) as GenesisByron? }
+            runCatching { jsonMapper.readValue(byronGenesisFile.content, GenesisByron::class.java) }
                 .getOrNull()
                 ?: error("Unable to parse byron genesis file for node ${node.name}")
         val shelley =
-            runCatching { jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
+            runCatching { jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) }
                 .getOrNull()
                 ?: error("Unable to parse shelley genesis file for node ${node.name}")
 

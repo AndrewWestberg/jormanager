@@ -103,14 +103,14 @@ class ChainMonitor(
             try {
                 val host = requireNotNull(hostRepository.findByIdOrNull(node.hostId))
                 val genesis = requireNotNull(fileRepository.findByIdOrNull(node.genesisShelleyFileId))
-                val shelley = requireNotNull(jsonMapper.readValue(genesis.content, GenesisShelley::class.java) as GenesisShelley?)
+                val shelley = requireNotNull(jsonMapper.readValue(genesis.content, GenesisShelley::class.java))
                 val config = requireNotNull(fileRepository.findByIdOrNull(node.configFileId))
                 val byronFile = requireNotNull(fileRepository.findByIdOrNull(node.genesisByronFileId))
-                val byron = requireNotNull(jsonMapper.readValue(byronFile.content, GenesisByron::class.java) as GenesisByron?)
+                val byron = requireNotNull(jsonMapper.readValue(byronFile.content, GenesisByron::class.java))
                 val epochSlots = Math.multiplyExact(byron.protocolConsts.k, 10L)
                 require(epochSlots > 0)
                 session = NetworkChainSession(key, coordinator, node.isDefault, coordinator.beginSession(key), epochSlots)
-                val configValues = lenientJsonMapper.readValue(config.content, Map::class.java) as Map<*, *>?
+                val configValues = lenientJsonMapper.readValue(config.content, Map::class.java)
                 val byronGenesisHash = requireNotNull(configValues?.get("ByronGenesisHash") as? String) { "Byron genesis hash missing" }
                 require(GenesisLedgerDecoder.verifyByronGenesisHash(byronFile.content, byronGenesisHash.hexToByteArray())) { "Byron genesis hash mismatch" }
                 val byronMagic = when (configValues.get("RequiresNetworkMagic")) {
@@ -127,7 +127,7 @@ class ChainMonitor(
                         emptyList()
                     }
                 val genesisHash =
-                    requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java) as Config?)
+                    requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java))
                         .shelleyGenesisHash
                         .hexToByteArray()
                 require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
