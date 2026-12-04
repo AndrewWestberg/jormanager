@@ -183,6 +183,7 @@ val buildVue =
             "vue/bun.lock",
             "vue/bunfig.toml",
             "vue/tsconfig.json",
+            "vue/playwright.config.ts",
             "vue/vite.config.ts",
             "vue/deploy.sh",
         )
@@ -286,12 +287,20 @@ abstract class TestVueTask
                     "$bunBinDir${File.pathSeparator}$currentPath"
                 }
 
-            if (!File(vueDir, "node_modules").isDirectory) {
+            val lockfile = File(vueDir, "bun.lock")
+            val nodeModulesDir = File(vueDir, "node_modules")
+            val lockStamp = File(nodeModulesDir, ".bun.lock.synced")
+            val needsInstall =
+                !nodeModulesDir.isDirectory ||
+                    !lockStamp.isFile ||
+                    !lockfile.readBytes().contentEquals(lockStamp.readBytes())
+            if (needsInstall) {
                 execOperations.exec {
                     workingDir = vueDir
                     environment("PATH", updatedPath)
                     commandLine(bunExecutable.absolutePath, "install", "--frozen-lockfile")
                 }
+                lockfile.copyTo(lockStamp, overwrite = true)
             }
 
             execOperations.exec {

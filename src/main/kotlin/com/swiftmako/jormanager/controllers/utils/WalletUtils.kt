@@ -242,7 +242,7 @@ class WalletUtils
             val args = listOf(host.cardanoCliPath, era, "query", "stake-address-info", "--address", address) +
                 magicString.split(" ") + socketPath.split(" ") + listOf("--output-json")
             return runCatching {
-                jsonMapper.readValue(hostConnection.commandArgs(args), stakeAddressInfoListType) as List<StakeAddressInfo>?
+                jsonMapper.readValue(hostConnection.commandArgs(args), stakeAddressInfoListType)
             }.getOrNull()
                 ?: throw IOException("Invalid stake address information")
         }
@@ -268,7 +268,7 @@ class WalletUtils
             val host = hostRepository.findByIdOrNull(node.hostId) ?: throw IOException("Node host unavailable")
             val genesisFile = fileRepository.findByIdOrNull(node.genesisShelleyFileId) ?: throw IOException("Genesis unavailable")
             val genesis =
-                runCatching { jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
+                runCatching { jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) }
                     .getOrNull()
                     ?: throw IOException("Invalid genesis")
             val magic = if (genesis.networkId.equals("testnet", true)) "--testnet-magic ${genesis.networkMagic}" else "--mainnet"
@@ -287,7 +287,7 @@ class WalletUtils
             fun tip(): ChainPoint {
                 val args = listOf(host.cardanoCliPath, era, "query", "tip") + magic.split(" ") + socket.split(" ") + "--output-json"
                 val value =
-                    runCatching { jsonMapper.readValue(connection.commandArgs(args), QueryTip::class.java) as QueryTip? }
+                    runCatching { jsonMapper.readValue(connection.commandArgs(args), QueryTip::class.java) }
                         .getOrNull()
                         ?: throw IOException("Invalid node tip")
                 return ChainPoint(value.slot.toString(), value.hash.lowercase())
@@ -421,7 +421,7 @@ class WalletUtils
                 val tipArgs = listOf(host.cardanoCliPath, era, "query", "tip") +
                     magicString.split(" ") + socketPath.split(" ") + "--output-json"
                 val tipJson =
-                    runCatching { jsonMapper.readValue(hostConnection.commandArgs(tipArgs), QueryTip::class.java) as QueryTip? }
+                    runCatching { jsonMapper.readValue(hostConnection.commandArgs(tipArgs), QueryTip::class.java) }
                         .getOrNull()
                         ?: return null
                 if (tipJson.hash.isBlank()) return null
@@ -494,7 +494,7 @@ class WalletUtils
             protocolParameters: ProtocolParameters
         ): File {
             log.info("Upgrading Shelley staking reg cert to Conway")
-            val regCert = requireNotNull(jsonMapper.readValue(regCertFile.content, RegCert::class.java) as RegCert?)
+            val regCert = requireNotNull(jsonMapper.readValue(regCertFile.content, RegCert::class.java))
             val array =
                 (
                     CborReader

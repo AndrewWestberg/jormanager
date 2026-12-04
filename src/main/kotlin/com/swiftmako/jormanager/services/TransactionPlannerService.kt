@@ -1053,7 +1053,7 @@ class TransactionPlannerService(
     ): Int {
         val maxTxSize = resolveMaxTxSize(protocolParameters)
         val cborHex =
-            runCatching { (jsonMapper.readValue(txSignedJson, TxSigned::class.java) as TxSigned?)?.cborHex }
+            runCatching { jsonMapper.readValue(txSignedJson, TxSigned::class.java)?.cborHex }
                 .getOrNull()
                 ?.trim()
                 .orEmpty()

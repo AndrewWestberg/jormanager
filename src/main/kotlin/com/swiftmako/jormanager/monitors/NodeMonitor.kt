@@ -125,7 +125,7 @@ class NodeMonitor
                     nodeRepository.findDefault()?.let { defaultNode ->
                         fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)?.let { genesisShelleyFile ->
                             val genesisShelley =
-                                requireNotNull(jsonMapper.readValue(genesisShelleyFile.content, GenesisShelley::class.java) as GenesisShelley?)
+                                requireNotNull(jsonMapper.readValue(genesisShelleyFile.content, GenesisShelley::class.java))
                             val magicString =
                                 if (genesisShelley.networkId.equals("testnet", ignoreCase = true)) {
                                     "--testnet-magic ${genesisShelley.networkMagic}"
@@ -382,7 +382,7 @@ class NodeMonitor
         private fun resolveGenesisShelley(genesisShelleyFileId: Long): GenesisShelley? =
             fileRepository
                 .findByIdOrNull(genesisShelleyFileId)
-                ?.let { runCatching { jsonMapper.readValue(it.content, GenesisShelley::class.java) as GenesisShelley? }.getOrNull() }
+                ?.let { runCatching { jsonMapper.readValue(it.content, GenesisShelley::class.java) }.getOrNull() }
 
         private fun nullNodeStats(
             node: Node,

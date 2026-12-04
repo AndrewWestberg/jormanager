@@ -142,13 +142,13 @@ class PooltoolMonitor
                             fileRepository.findByIdOrNull(node.genesisShelleyFileId)
                                 ?: throw IOException("Unable to read shelley genesis file!")
                         val shelley =
-                            requireNotNull(jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
+                            requireNotNull(jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java))
                         val networkMagic = shelley.networkMagic ?: throw IOException("network magic not found!")
                         val configFile =
                             fileRepository.findByIdOrNull(node.configFileId)
                                 ?: throw IOException("Unable to read config file")
                         val shelleyGenesisHash =
-                            requireNotNull(lenientJsonMapper.readValue(configFile.content, Config::class.java) as Config?)
+                            requireNotNull(lenientJsonMapper.readValue(configFile.content, Config::class.java))
                                 .shelleyGenesisHash
                                 .hexToByteArray()
 

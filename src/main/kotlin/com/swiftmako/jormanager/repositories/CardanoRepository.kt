@@ -97,7 +97,7 @@ class CardanoRepository
                 return existing
             }
             val parsed =
-                requireNotNull(jsonMapper.readValue(file.content, GenesisShelley::class.java) as GenesisShelley?) {
+                requireNotNull(jsonMapper.readValue(file.content, GenesisShelley::class.java)) {
                     "Invalid Shelley genesis"
                 }
             val digest = MessageDigest
@@ -135,7 +135,7 @@ class CardanoRepository
             }
             val genesis = shelley.parsed
             val parsed =
-                requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java) as Config?) {
+                requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java)) {
                     "Invalid node configuration"
                 }
             val byronHash = requireNotNull(parsed.byronGenesisHash) { "Byron genesis identity unavailable" }
@@ -220,7 +220,7 @@ class CardanoRepository
                         connection.commandArgs(listOf(host.cardanoCliPath, "query", "tip") + magicArgs + socketArgs + "--output-json")
                     }
                     val tip =
-                        requireNotNull(jsonMapper.readValue(tipJson, QueryTip::class.java) as QueryTip?) {
+                        requireNotNull(jsonMapper.readValue(tipJson, QueryTip::class.java)) {
                             "Node tip unavailable"
                         }
                     val era = tip.era?.lowercase()

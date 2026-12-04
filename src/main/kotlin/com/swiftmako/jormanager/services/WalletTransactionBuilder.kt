@@ -33,7 +33,7 @@ class WalletTransactionBuilder(
             .planAdminTransaction(
                 utxos = candidates,
                 changeAddress = changeAddress,
-                protocolParameters = requireNotNull(json.readValue(protocolParameters, ProtocolParameters::class.java) as ProtocolParameters?),
+                protocolParameters = requireNotNull(json.readValue(protocolParameters, ProtocolParameters::class.java)),
                 deposit = netDeposit.max(BigInteger.ZERO),
                 depositRefund = netDeposit.negate().max(BigInteger.ZERO),
                 ttl = validUntil,

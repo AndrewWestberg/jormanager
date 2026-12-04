@@ -284,13 +284,13 @@ class NodeController
                 log.error("Error Creating Node!", e)
                 if (writing && cleanupConnection != null) {
                     if (cleanupConnection.hasSystemd && cleanupServiceName != null) {
-                        runCatching { cleanupConnection.sudoCommand(listOf("systemctl", "stop", cleanupServiceName), input.sudoPassword) }
-                        runCatching { cleanupConnection.sudoCommand(listOf("systemctl", "disable", cleanupServiceName), input.sudoPassword) }
-                        runCatching { cleanupConnection.sudoCommand(listOf("rm", "-f", "/etc/systemd/system/$cleanupServiceName"), input.sudoPassword) }
-                        runCatching { cleanupConnection.sudoCommand(listOf("systemctl", "daemon-reload"), input.sudoPassword) }
+                        runBestEffort { cleanupConnection.sudoCommand(listOf("systemctl", "stop", cleanupServiceName), input.sudoPassword) }
+                        runBestEffort { cleanupConnection.sudoCommand(listOf("systemctl", "disable", cleanupServiceName), input.sudoPassword) }
+                        runBestEffort { cleanupConnection.sudoCommand(listOf("rm", "-f", "/etc/systemd/system/$cleanupServiceName"), input.sudoPassword) }
+                        runBestEffort { cleanupConnection.sudoCommand(listOf("systemctl", "daemon-reload"), input.sudoPassword) }
                     }
                     if (cleanupFolder != null) {
-                        runCatching { cleanupConnection.commandArgs(listOf("rm", "-rf", cleanupFolder)) }
+                        runBestEffort { cleanupConnection.commandArgs(listOf("rm", "-rf", cleanupFolder)) }
                     }
                 }
                 webSocketTemplate.convertAndSend(
@@ -328,7 +328,7 @@ class NodeController
                 val genesisFile =
                     fileRepository.findByIdOrNull(node.genesisShelleyFileId)
                         ?: throw IOException("Genesis shelley not found!")
-                val genesisShelley = requireNotNull(jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?)
+                val genesisShelley = requireNotNull(jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java))
                 val byronToShelleyEpochs = CardanoNetworkEpochs.byronToShelleyEpochs(genesisShelley)
                 val magicString =
                     if (genesisShelley.networkId.equals("testnet", ignoreCase = true)) {
@@ -340,7 +340,7 @@ class NodeController
                 val genesisByronFile =
                     fileRepository.findByIdOrNull(node.genesisByronFileId)
                         ?: throw IOException("Genesis byron not found!")
-                val genesisByron = requireNotNull(jsonMapper.readValue(genesisByronFile.content, GenesisByron::class.java) as GenesisByron?)
+                val genesisByron = requireNotNull(jsonMapper.readValue(genesisByronFile.content, GenesisByron::class.java))
 
                 val defaultHost =
                     hostRepository.findByIdOrNull(defaultNode.hostId)
@@ -515,7 +515,7 @@ class NodeController
                         // core node's pool
                         credentials.add(
                             mutableListOf(
-                                requireNotNull(jsonMapper.readValue(fileRepository.findByIdOrNull(coreNode.opcertId)!!.content, Key::class.java) as Key?),
+                                requireNotNull(jsonMapper.readValue(fileRepository.findByIdOrNull(coreNode.opcertId)!!.content, Key::class.java)),
                                 requireNotNull(
                                     jsonMapper.readValue(
                                         walletUtils.getSKeyContent(
@@ -525,7 +525,7 @@ class NodeController
                                             request.spendingPassword
                                         ),
                                         Key::class.java,
-                                    ) as Key?
+                                    )
                                 ),
                                 requireNotNull(
                                     jsonMapper.readValue(
@@ -536,7 +536,7 @@ class NodeController
                                             request.spendingPassword
                                         ),
                                         Key::class.java,
-                                    ) as Key?
+                                    )
                                 ),
                             )
                         )
@@ -548,7 +548,7 @@ class NodeController
                             .forEach { pool ->
                                 credentials.add(
                                     mutableListOf(
-                                        requireNotNull(jsonMapper.readValue(fileRepository.findByIdOrNull(pool.opcertId)!!.content, Key::class.java) as Key?),
+                                        requireNotNull(jsonMapper.readValue(fileRepository.findByIdOrNull(pool.opcertId)!!.content, Key::class.java)),
                                         requireNotNull(
                                             jsonMapper.readValue(
                                                 walletUtils.getSKeyContent(
@@ -558,7 +558,7 @@ class NodeController
                                                     request.spendingPassword
                                                 ),
                                                 Key::class.java,
-                                            ) as Key?
+                                            )
                                         ),
                                         requireNotNull(
                                             jsonMapper.readValue(
@@ -569,7 +569,7 @@ class NodeController
                                                     request.spendingPassword
                                                 ),
                                                 Key::class.java,
-                                            ) as Key?
+                                            )
                                         ),
                                     )
                                 )
@@ -616,7 +616,7 @@ class NodeController
                 if (metadataResponse.isSuccessful) {
                     val metadata =
                         requireNotNull(metadataResponse.body).byteStream().use { stream ->
-                            jsonMapper.readValue(stream, Metadata::class.java) as Metadata?
+                            jsonMapper.readValue(stream, Metadata::class.java)
                         }
                     val extendedMetadataRequest =
                         Request
@@ -629,7 +629,7 @@ class NodeController
                     if (extendedMetadataResponse.isSuccessful) {
                         val extendedMetadata =
                             requireNotNull(extendedMetadataResponse.body).byteStream().use { stream ->
-                                jsonMapper.readValue(stream, ExtendedMetadata::class.java) as ExtendedMetadata?
+                                jsonMapper.readValue(stream, ExtendedMetadata::class.java)
                             }
                         webSocketTemplate.convertAndSend(
                             "/topic/messages",
@@ -1544,6 +1544,13 @@ class NodeController
             hostConnection.command("mkdir $nodeFolder")
             hostConnection.command("mkdir $nodeFolder/db")
             hostConnection.command("mkdir $nodeFolder/logs")
+        }
+
+        private inline fun runBestEffort(block: () -> Unit) {
+            try {
+                block()
+            } catch (_: Throwable) {
+            }
         }
 
         companion object {

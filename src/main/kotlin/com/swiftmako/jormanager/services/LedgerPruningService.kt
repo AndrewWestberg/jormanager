@@ -171,7 +171,7 @@ class LedgerPruningService(
                 if (key in result) continue
                 val genesisFile = fileRepository.findByIdOrNull(node.genesisShelleyFileId) ?: continue
                 val genesis =
-                    (jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) as GenesisShelley?) ?: continue
+                    jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) ?: continue
                 if (genesis.slotLength > 0L) {
                     result[key] = genesis.slotLength
                 }

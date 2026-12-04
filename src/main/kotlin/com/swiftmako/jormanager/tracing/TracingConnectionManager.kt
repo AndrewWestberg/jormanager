@@ -123,7 +123,10 @@ class TracingConnectionManager(
             }
         connections.forEach { it.shutdown() }
         connections.forEach { connection ->
-            runCatching { connection.job.cancelAndJoin() }
+            try {
+                connection.job.cancelAndJoin()
+            } catch (_: Throwable) {
+            }
         }
         job.cancelChildren()
     }
@@ -256,7 +259,7 @@ class TracingConnectionManager(
         }
 
         val shelley =
-            runCatching { jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) as GenesisShelley? }
+            runCatching { jsonMapper.readValue(shelleyGenesisFile.content, GenesisShelley::class.java) }
                 .onFailure { error ->
                     log.error(error) { "Unable to start tracing for node ${node.name}: failed to parse Shelley genesis file ${shelleyGenesisFile.name}" }
                 }.getOrNull()
