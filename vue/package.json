@@ -56,7 +56,9 @@
     "vue-tsc": "^3.3.14"
   },
   "overrides": {
+    "cross-spawn": "^7.1.1",
     "glob": "^14.0.2",
-    "minimatch": "^11.0.1"
+    "minimatch": "^11.0.10",
+    "websocket-driver": "^0.8.3"
   }
 }

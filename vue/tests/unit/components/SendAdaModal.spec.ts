@@ -77,12 +77,17 @@ describe('send form fees', () => {
     const metadataCollapse = c.modal.querySelector('#accordion-metadata') as HTMLElement
     expect(entryCollapse.style.display).not.toBe('none')
     expect(metadataCollapse.style.display).toBe('none')
+    const flushCollapseFrame = async () => {
+      await flushPromises()
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      await flushPromises()
+    }
     ;(metadataHeader!.querySelector('button') as HTMLButtonElement).click()
-    await flushPromises()
+    await flushCollapseFrame()
     expect(metadataCollapse.style.display).not.toBe('none')
     expect(entryCollapse.style.display).toBe('none')
     ;(entryHeader!.querySelector('button') as HTMLButtonElement).click()
-    await flushPromises()
+    await flushCollapseFrame()
     expect(entryCollapse.style.display).not.toBe('none')
     expect(metadataCollapse.style.display).toBe('none')
 
