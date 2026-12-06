@@ -32,7 +32,7 @@
           <BFormGroup
             label="Epoch"
             label-cols="3"
-            label-align="right"
+            label-align="end"
             class="mb-0"
           >
             <BFormSelect
@@ -51,7 +51,7 @@
           <BFormGroup
             label="Pool"
             label-cols="3"
-            label-align="right"
+            label-align="end"
             class="mb-0"
           >
             <BFormSelect
@@ -427,14 +427,8 @@ function blockPillClass(value: string): string {
   }
 }
 
-function blockTooltip(value: string) {
-  const variantMap: Record<string, string> = {
-    pending: 'secondary',
-    forged: 'success',
-    orphaned: 'warning',
-    completed: 'primary'
-  }
-  return { title: startCase(value), variant: variantMap[value] ?? 'danger' }
+function blockTooltip(value: string): string {
+  return startCase(value)
 }
 
 onMounted(() => {

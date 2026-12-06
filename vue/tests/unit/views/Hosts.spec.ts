@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isProxy, reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
+import { createBootstrap, vBTooltip } from 'bootstrap-vue-next'
 import { flushPromises, mount } from '@vue/test-utils'
 import Hosts from '@/views/Hosts.vue'
 import AddEditHostModal from '@/components/AddEditHostModal.vue'
@@ -13,6 +14,7 @@ import type { Host, Node } from '@/types'
 const wrappers: { unmount: () => void }[] = []
 afterEach(() => {
   wrappers.splice(0).forEach(w => w.unmount())
+  document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
 
@@ -472,5 +474,37 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
     })
     wrappers.push(localPanel)
     expect(localPanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('Sudo Password Required')
+  })
+
+  it('renders Host Details & Edit tooltip text without leaked variant attributes', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [pinnedHost]
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Hosts, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': true,
+          AddEditHostModal: true
+        },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    wrapper.find('button[aria-label="View or Edit this Host"]').element.dispatchEvent(new Event('pointerenter'))
+    await flushPromises()
+
+    const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
+    expect(tooltips.some(el => el.textContent?.trim() === 'Host Details & Edit')).toBe(true)
+    for (const tooltip of tooltips) {
+      expect(tooltip.getAttribute('variant')).toBeNull()
+    }
   })
 })

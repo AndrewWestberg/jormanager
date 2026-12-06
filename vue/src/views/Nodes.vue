@@ -124,7 +124,7 @@
               >
                 <span>{{ truncatePoolId(item.poolId) }}</span>
                 <button
-                  v-b-tooltip.hover.right="{ title: 'Copy PoolId to clipboard', variant: 'secondary' }"
+                  v-b-tooltip.hover.right="'Copy PoolId to clipboard'"
                   type="button"
                   class="jm-icon-btn cyan jm-mini-copy"
                   aria-label="Copy Pool ID"
@@ -142,7 +142,7 @@
           <template #cell(type)="{ value }">
             <span
               v-if="value === 'relay'"
-              v-b-tooltip.hover.right="{ title: 'Relay Node', variant: 'danger' }"
+              v-b-tooltip.hover.right="'Relay Node'"
               class="jm-pill jm-pill-rose"
             >
               <font-awesome-icon
@@ -153,7 +153,7 @@
             </span>
             <span
               v-else-if="value === 'core'"
-              v-b-tooltip.hover.right="{ title: 'Core Node', variant: 'success' }"
+              v-b-tooltip.hover.right="'Core Node'"
               class="jm-pill jm-pill-emerald"
             >
               <font-awesome-icon
@@ -164,7 +164,7 @@
             </span>
             <span
               v-else-if="value === 'pool'"
-              v-b-tooltip.hover.right="{ title: 'Pool Node', variant: 'primary' }"
+              v-b-tooltip.hover.right="'Pool Node'"
               class="jm-pill jm-pill-cyan"
             >
               <font-awesome-icon
@@ -197,7 +197,7 @@
                 Pending Restart
               </span>
               <button
-                v-b-tooltip.hover.right="{ title: 'Rotate KES Key', variant: 'warning' }"
+                v-b-tooltip.hover.right="'Rotate KES Key'"
                 type="button"
                 class="jm-icon-btn amber"
                 aria-label="Rotate KES Key"
@@ -219,7 +219,7 @@
             <div class="d-flex align-items-center justify-content-end gap-1 flex-nowrap">
               <button
                 v-if="item.type !== 'pool'"
-                v-b-tooltip.hover.left="{ title: 'Restart Node', variant: 'danger' }"
+                v-b-tooltip.hover.left="'Restart Node'"
                 type="button"
                 class="jm-icon-btn rose"
                 aria-label="Restart Node"
@@ -232,7 +232,7 @@
               </button>
               <button
                 v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="{ title: 'Edit Pool Config', variant: 'warning' }"
+                v-b-tooltip.hover.left="'Edit Pool Config'"
                 type="button"
                 class="jm-icon-btn amber"
                 aria-label="Edit Pool Config"
@@ -245,7 +245,7 @@
               </button>
               <button
                 v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="{ title: 'Edit Metadata', variant: 'primary' }"
+                v-b-tooltip.hover.left="'Edit Metadata'"
                 type="button"
                 class="jm-icon-btn cyan"
                 aria-label="Edit Metadata"
@@ -258,7 +258,7 @@
               </button>
               <button
                 v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="{ title: 'Edit Relays', variant: 'success' }"
+                v-b-tooltip.hover.left="'Edit Relays'"
                 type="button"
                 class="jm-icon-btn emerald"
                 aria-label="Edit Relays"
@@ -271,7 +271,7 @@
               </button>
               <button
                 v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="{ title: 'Leios key status', variant: 'info' }"
+                v-b-tooltip.hover.left="'Leios key status'"
                 type="button"
                 class="jm-icon-btn indigo"
                 aria-label="Leios key status"
@@ -284,7 +284,7 @@
               </button>
               <button
                 v-if="item.type === 'core' && mp"
-                v-b-tooltip.hover.left="{ title: 'Add Pool', variant: 'primary' }"
+                v-b-tooltip.hover.left="'Add Pool'"
                 type="button"
                 class="jm-icon-btn cyan"
                 aria-label="Add Pool"
@@ -301,7 +301,7 @@
                   aria-hidden="true"
                 />
                 <button
-                  v-b-tooltip.hover.left="{ title: 'Retire Pool', variant: 'danger' }"
+                  v-b-tooltip.hover.left="'Retire Pool'"
                   type="button"
                   class="jm-icon-btn rose"
                   aria-label="Retire Pool"

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { createBootstrap } from 'bootstrap-vue-next'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AddNodeWizard from '@/components/AddNodeWizard.vue'
@@ -341,6 +342,44 @@ describe('node file selection', () => {
     expect(modalStore.action).toBe('create-node')
     modalStore.cancel()
     await pendingConfirm
+
+    wrapper.unmount()
+  })
+
+  it('trims surrounding whitespace on blur across BFormInput fields without leaking trim attributes', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+
+    const wrapper = mount(AddNodeWizard, {
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': true,
+          StepWizard: {
+            template: '<div><slot name="basics" /><slot name="metadata" /></div>'
+          }
+        }
+      }
+    })
+    const state = wrapper.vm as unknown as WizardState
+
+    expect(wrapper.findAll('input[trim]')).toHaveLength(0)
+
+    const nameInput = wrapper.get('input[placeholder="e.g. tickr, relay2, etc..."]')
+    const homepageInput = wrapper.get('input[placeholder="e.g. https://flippin-stakes.com"]')
+    await nameInput.setValue('  tickr  ')
+    await nameInput.trigger('blur')
+    await homepageInput.setValue('  https://flippin-stakes.com  ')
+    await homepageInput.trigger('blur')
+    await flushPromises()
+
+    expect((nameInput.element as HTMLInputElement).value).toBe('tickr')
+    expect(state.formNode.name).toBe('tickr')
+    expect((homepageInput.element as HTMLInputElement).value).toBe('https://flippin-stakes.com')
+    expect((state.formNode.metadata as { homepage: string | null }).homepage).toBe('https://flippin-stakes.com')
 
     wrapper.unmount()
   })

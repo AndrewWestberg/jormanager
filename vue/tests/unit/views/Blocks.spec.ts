@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { createBootstrap, vBTooltip } from 'bootstrap-vue-next'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import Blocks from '@/views/Blocks.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
@@ -8,6 +9,7 @@ import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 const wrappers: { unmount: () => void }[] = []
 afterEach(() => {
   wrappers.splice(0).forEach(w => w.unmount())
+  document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
 
@@ -18,6 +20,51 @@ type BlocksState = {
 }
 
 describe('Blocks.vue leader logs authorization', () => {
+  it('renders .text-end filter labels and plain status tooltips without leaked variant attributes', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.epoch = 512
+    store.blocks = [
+      {
+        id: 1,
+        at: '2026-12-06T00:00:00Z',
+        epoch: 512,
+        slotInEpoch: 1200,
+        slot: 10001200,
+        pool: 'TICKR',
+        status: 'forged',
+        hash: 'abcdef1234567890'
+      }
+    ] as unknown as typeof store.blocks
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Blocks, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: { 'font-awesome-icon': true },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.findAll('.text-end').length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.findAll('.text-right')).toHaveLength(0)
+
+    const statusPill = wrapper.find('tbody .jm-pill')
+    statusPill.element.dispatchEvent(new Event('pointerenter'))
+    await flushPromises()
+
+    const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
+    expect(tooltips.some(el => el.textContent?.trim() === 'Forged')).toBe(true)
+    for (const tooltip of tooltips) {
+      expect(tooltip.getAttribute('variant')).toBeNull()
+    }
+  })
+
   it('shows pool and epoch context in spending password modal and closes leader logs modal only after success', async () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()

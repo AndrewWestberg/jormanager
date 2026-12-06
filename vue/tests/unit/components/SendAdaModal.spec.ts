@@ -54,6 +54,58 @@ async function entry(ctx: { modal: HTMLElement; select: (index: number, value: s
 }
 
 describe('send form fees', () => {
+  it('renders clean BootstrapVueNext DOM markup, end-aligned horizontal labels, blur-trimmed inputs, and coordinated accordions', async () => {
+    const c = await setup()
+    const validAddr = `addr1${'q'.repeat(53)}`
+
+    // Card headers render semantic <header> tags with zero leaked BootstrapVue 2 attributes
+    const entryHeader = c.modal.querySelector('header.card-header.p-0[role="tab"]')
+    const metadataHeader = c.modal.querySelector('header.card-header.p-1[role="tab"]')
+    expect(entryHeader).not.toBeNull()
+    expect(metadataHeader).not.toBeNull()
+    expect(c.modal.querySelector('[header-tag]')).toBeNull()
+    expect(c.modal.querySelector('[block]')).toBeNull()
+    expect(c.modal.querySelector('[accordion]')).toBeNull()
+    expect(c.modal.querySelector('[trim]')).toBeNull()
+
+    // Horizontal BFormGroup labels/legends use Bootstrap 5 .text-md-end rather than .text-md-right
+    expect(c.modal.querySelectorAll('.text-md-end').length).toBeGreaterThanOrEqual(9)
+    expect(c.modal.querySelectorAll('.text-md-right')).toHaveLength(0)
+
+    // Entry and metadata accordions remain mutually exclusive without the removed accordion prop
+    const entryCollapse = c.modal.querySelector('#accordion-0') as HTMLElement
+    const metadataCollapse = c.modal.querySelector('#accordion-metadata') as HTMLElement
+    expect(entryCollapse.style.display).not.toBe('none')
+    expect(metadataCollapse.style.display).toBe('none')
+    ;(metadataHeader!.querySelector('button') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(metadataCollapse.style.display).not.toBe('none')
+    expect(entryCollapse.style.display).toBe('none')
+    ;(entryHeader!.querySelector('button') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(entryCollapse.style.display).not.toBe('none')
+    expect(metadataCollapse.style.display).toBe('none')
+
+    // Destination address and amount BFormInput fields strip surrounding whitespace on blur
+    ;(c.modal.querySelector('input[value="address"]') as HTMLInputElement).click()
+    ;(c.modal.querySelector('input[value="amount"]') as HTMLInputElement).click()
+    await nextTick()
+    const addrInput = c.modal.querySelector('input[placeholder="e.g. addr1v805z8cn8z...xrrqj4t30l"]') as HTMLInputElement
+    const amtInput = c.modal.querySelector('input[placeholder="e.g. 10.000000"]') as HTMLInputElement
+    c.input(addrInput, `  ${validAddr}  `)
+    addrInput.dispatchEvent(new Event('blur', { bubbles: true }))
+    c.input(amtInput, '  12.5  ')
+    amtInput.dispatchEvent(new Event('blur', { bubbles: true }))
+    await flushPromises()
+
+    expect(addrInput.value).toBe(validAddr)
+    expect(amtInput.value).toBe('12.5')
+    expect(c.send).toHaveBeenLastCalledWith('/jormanager/calculatefee', expect.objectContaining({
+      toAccounts: [expect.objectContaining({ address: validAddr, amount: '12500000' })]
+    }))
+    c.cleanup()
+  })
+
   it('gates a fixed exact amount on a matching fee and dispatches once with inline retry support', async () => {
     const c = await setup()
     const submit = vi.spyOn(c.store, 'submitTransaction')

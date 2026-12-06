@@ -78,12 +78,11 @@
 
             <BFormGroup label="Name (TICKER)">
               <BFormInput
-                v-model="formNode.name"
+                v-model.trim="formNode.name"
                 :state="nameState"
                 maxlength="6"
                 placeholder="e.g. tickr, relay2, etc..."
                 class="jm-mono"
-                trim
               />
               <BFormInvalidFeedback>{{ nameError }}</BFormInvalidFeedback>
             </BFormGroup>
@@ -146,12 +145,11 @@
           <div class="jm-form-grid">
             <BFormGroup label="Listen Address">
               <BFormInput
-                v-model="formNode.listen"
+                v-model.trim="formNode.listen"
                 :disabled="parentId != null"
                 :state="listenState"
                 placeholder="e.g. 0.0.0.0, 127.0.0.1, 192.168.16.12"
                 class="jm-mono"
-                trim
               />
             </BFormGroup>
 
@@ -561,21 +559,19 @@
           <div class="jm-form-grid">
             <BFormGroup label="Pledge (lovelace)">
               <BFormInput
-                v-model="formNode.poolPledge"
+                v-model.trim="formNode.poolPledge"
                 :state="poolPledgeState"
                 placeholder="e.g. 250000000000"
                 class="jm-mono"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Cost (lovelace)">
               <BFormInput
-                v-model="formNode.poolCost"
+                v-model.trim="formNode.poolCost"
                 :state="poolCostState"
                 placeholder="e.g. 340000000"
                 class="jm-mono"
-                trim
               />
             </BFormGroup>
 
@@ -660,11 +656,10 @@
           <div class="jm-form-grid">
             <BFormGroup label="Address">
               <BFormInput
-                v-model="relay.addr"
+                v-model.trim="relay.addr"
                 :state="relayAddrState(relay.addr)"
                 placeholder="e.g. 240.116.25.34, relay1.mystakepool.com"
                 class="jm-mono"
-                trim
               />
             </BFormGroup>
             <BFormGroup label="Port">
@@ -692,22 +687,20 @@
           <div class="jm-form-grid">
             <BFormGroup label="Ticker">
               <BFormInput
-                v-model="formNode.metadata.ticker"
+                v-model.trim="formNode.metadata.ticker"
                 :state="tickerState"
                 placeholder="e.g. TICKR, ABC1, etc..."
                 maxlength="5"
                 class="jm-mono"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Name">
               <BFormInput
-                v-model="formNode.metadata.name"
+                v-model.trim="formNode.metadata.name"
                 :state="metadataNameState"
                 placeholder="e.g. My Awesome Stakepool"
                 maxlength="50"
-                trim
               />
             </BFormGroup>
 
@@ -716,11 +709,10 @@
               class="jm-grid-span-2"
             >
               <BFormInput
-                v-model="formNode.metadata.description"
+                v-model.trim="formNode.metadata.description"
                 :state="metadataDescriptionState"
                 placeholder="e.g. The best stakepool located in Flippin, Arkansas!"
                 maxlength="255"
-                trim
               />
             </BFormGroup>
 
@@ -729,11 +721,10 @@
               class="jm-grid-span-2"
             >
               <BFormInput
-                v-model="formNode.metadata.homepage"
+                v-model.trim="formNode.metadata.homepage"
                 :state="metadataHomepageState"
                 placeholder="e.g. https://flippin-stakes.com"
                 class="jm-mono"
-                trim
               />
             </BFormGroup>
           </div>
@@ -779,163 +770,143 @@
           <div class="jm-form-grid">
             <BFormGroup label="Icon 64x64 URL">
               <BFormInput
-                v-model="formNode.metadata.extended.info.icon64"
+                v-model.trim="formNode.metadata.extended.info.icon64"
                 :state="metadataIcon64State"
                 placeholder="e.g. https://flippin-stakes.com/icon64.png"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Logo URL">
               <BFormInput
-                v-model="formNode.metadata.extended.info.logo"
+                v-model.trim="formNode.metadata.extended.info.logo"
                 :state="metadataLogoState"
                 placeholder="e.g. https://flippin-stakes.com/logo512.png"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Location">
               <BFormInput
-                v-model="formNode.metadata.extended.info.location"
+                v-model.trim="formNode.metadata.extended.info.location"
                 placeholder="e.g. United States, North America"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="RSS">
               <BFormInput
-                v-model="formNode.metadata.extended.info.rss"
+                v-model.trim="formNode.metadata.extended.info.rss"
                 placeholder="e.g. https://flippin-stakes/feed.atom"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Twitter">
               <BFormInput
-                v-model="formNode.metadata.extended.info.social.twitter"
+                v-model.trim="formNode.metadata.extended.info.social.twitter"
                 placeholder="e.g. IOHK_Charles"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Telegram">
               <BFormInput
-                v-model="formNode.metadata.extended.info.social.telegram"
+                v-model.trim="formNode.metadata.extended.info.social.telegram"
                 placeholder="e.g. flippin_stakes_group"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Facebook">
               <BFormInput
-                v-model="formNode.metadata.extended.info.social.facebook"
+                v-model.trim="formNode.metadata.extended.info.social.facebook"
                 placeholder="e.g. flippin_stakes"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="YouTube">
               <BFormInput
-                v-model="formNode.metadata.extended.info.social.youtube"
+                v-model.trim="formNode.metadata.extended.info.social.youtube"
                 placeholder="e.g. flippin_stakes"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Twitch">
               <BFormInput
-                v-model="formNode.metadata.extended.info.social.twitch"
+                v-model.trim="formNode.metadata.extended.info.social.twitch"
                 placeholder="e.g. flippin_stakes"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Discord">
               <BFormInput
-                v-model="formNode.metadata.extended.info.social.discord"
+                v-model.trim="formNode.metadata.extended.info.social.discord"
                 placeholder="e.g. FlippinStakes"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="GitHub">
               <BFormInput
-                v-model="formNode.metadata.extended.info.social.github"
+                v-model.trim="formNode.metadata.extended.info.social.github"
                 placeholder="e.g. FlippinStakes"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Telegram Admin">
               <BFormInput
-                v-model="formNode.metadata.extended.telegramAdminHandle"
+                v-model.trim="formNode.metadata.extended.telegramAdminHandle"
                 placeholder="e.g. CottonEyedJoe"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Company Name">
               <BFormInput
-                v-model="formNode.metadata.extended.info.company.name"
+                v-model.trim="formNode.metadata.extended.info.company.name"
                 placeholder="e.g. Flippin Stakes, LLC."
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Company Address">
               <BFormInput
-                v-model="formNode.metadata.extended.info.company.addr"
+                v-model.trim="formNode.metadata.extended.info.company.addr"
                 placeholder="e.g. 123 Backflip Lane"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Company City">
               <BFormInput
-                v-model="formNode.metadata.extended.info.company.city"
+                v-model.trim="formNode.metadata.extended.info.company.city"
                 placeholder="e.g. Flippin, AK"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Company Country">
               <BFormInput
-                v-model="formNode.metadata.extended.info.company.country"
+                v-model.trim="formNode.metadata.extended.info.company.country"
                 placeholder="e.g. United States"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="Company ID">
               <BFormInput
-                v-model="formNode.metadata.extended.info.company.company_id"
+                v-model.trim="formNode.metadata.extended.info.company.company_id"
                 placeholder="e.g. 27-0641272"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="VAT ID">
               <BFormInput
-                v-model="formNode.metadata.extended.info.company.vat_id"
+                v-model.trim="formNode.metadata.extended.info.company.vat_id"
                 placeholder="e.g. J-30595991-8"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="About Me">
               <BFormInput
-                v-model="formNode.metadata.extended.info.about.me"
+                v-model.trim="formNode.metadata.extended.info.about.me"
                 placeholder="e.g. 10-year veteran as a DevOps Engineer"
-                trim
               />
             </BFormGroup>
 
             <BFormGroup label="About Server">
               <BFormInput
-                v-model="formNode.metadata.extended.info.about.server"
+                v-model.trim="formNode.metadata.extended.info.about.server"
                 placeholder="e.g. Cloud Hosted at AWS around the world."
-                trim
               />
             </BFormGroup>
 
@@ -944,9 +915,8 @@
               class="jm-grid-span-2"
             >
               <BFormInput
-                v-model="formNode.metadata.extended.info.about.company"
+                v-model.trim="formNode.metadata.extended.info.about.company"
                 placeholder="e.g. Founded in 2020 for stakepool operations..."
-                trim
               />
             </BFormGroup>
           </div>

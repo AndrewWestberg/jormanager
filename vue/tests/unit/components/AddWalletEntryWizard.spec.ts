@@ -117,9 +117,16 @@ describe('AddWalletEntryWizard.vue', () => {
     expect(store.toastError).toEqual({ title: 'Error', message: 'You must fill out all fields.' })
     expect(modalStore.isVisible).toBe(false)
 
-    // Valid 98-char Shelley base address passes validation and opens password modal with truncated summary
-    await wrapper.get('#address-input').setValue(VALID_SHELLEY_LONG)
+    // Valid 98-char Shelley base address with surrounding whitespace trims on blur, passes validation, and leaks no trim attribute
+    expect(wrapper.get('#name-input').attributes('trim')).toBeUndefined()
+    expect(wrapper.get('#address-input').attributes('trim')).toBeUndefined()
+    await wrapper.get('#name-input').setValue('  watch_addr  ')
+    await wrapper.get('#name-input').trigger('blur')
+    await wrapper.get('#address-input').setValue(`  ${VALID_SHELLEY_LONG}  `)
+    await wrapper.get('#address-input').trigger('blur')
     await flushPromises()
+    expect((wrapper.get('#name-input').element as HTMLInputElement).value).toBe('watch_addr')
+    expect((wrapper.get('#address-input').element as HTMLInputElement).value).toBe(VALID_SHELLEY_LONG)
     expect(wrapper.get('#address-input').classes()).toContain('is-valid')
     await createBtn.trigger('click')
     await flushPromises()
