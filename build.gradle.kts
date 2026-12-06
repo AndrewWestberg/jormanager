@@ -80,8 +80,7 @@ dependencies {
 
     implementation("com.hierynomus:sshj:${Versions.SSHJ}")
     implementation("org.jsoup:jsoup:${Versions.JSOUP}")
-    implementation("com.squareup.okhttp3:okhttp:${Versions.OKHTTP}")
-    implementation("com.squareup.okhttp3:logging-interceptor:${Versions.OKHTTP}")
+    implementation("com.squareup.okio:okio:${Versions.OKIO}")
 
     implementation("io.ktor:ktor-network:${Versions.KTOR}")
 

@@ -17,11 +17,11 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import okhttp3.Call
-import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Test
 import org.slf4j.Logger
 import org.springframework.context.SmartLifecycle
+import org.springframework.http.client.ClientHttpRequestFactory
+import org.springframework.web.client.RestClient
 
 class MonitorLifecycleTest {
     @Test
@@ -311,18 +311,17 @@ class MonitorLifecycleTest {
         awaitStop(walletMonitor)
         assertThat(walletMonitor.isRunning()).isFalse()
 
-        val call = mockk<Call>()
-        every { call.execute() } throws IOException("offline")
-        val builtClient = mockk<OkHttpClient>()
-        every { builtClient.newCall(any()) } returns call
-        val builder = mockk<OkHttpClient.Builder>()
-        every { builder.followRedirects(false) } returns builder
-        every { builder.followSslRedirects(false) } returns builder
-        every { builder.build() } returns builtClient
-        val okHttpClient = mockk<OkHttpClient>()
-        every { okHttpClient.newBuilder() } returns builder
+        val offlineRequestFactory =
+            ClientHttpRequestFactory { _, _ ->
+                throw IOException("offline")
+            }
+        val noRedirectRestClientBuilder = RestClient.builder().requestFactory(offlineRequestFactory)
 
-        val environmentMonitor = EnvironmentMonitor(okHttpClient = okHttpClient, fileRepository = mockk(relaxed = true))
+        val environmentMonitor =
+            EnvironmentMonitor(
+                noRedirectRestClientBuilder = noRedirectRestClientBuilder,
+                fileRepository = mockk(relaxed = true),
+            )
         assertThat(environmentMonitor.isRunning()).isFalse()
         environmentMonitor.start()
         waitUntil { environmentMonitor.isRunning() }

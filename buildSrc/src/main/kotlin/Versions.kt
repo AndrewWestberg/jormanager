@@ -21,7 +21,7 @@ object Versions {
     const val LIBSODIUM_JNA = "1.2.0-NEWM"
     const val LIQUIBASE = "5.0.4"
     const val MOCKK = "1.14.13"
-    const val OKHTTP = "5.5.1"
+    const val OKIO = "3.18.1"
     const val POSTGRESQL = "42.7.15"
     const val SPRING_BOOT = "4.2.0"
     const val SPRING_DEPENDENCY = "1.1.7"

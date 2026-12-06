@@ -4,8 +4,6 @@ import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.services.SmashService
 import com.swiftmako.jormanager.spring.config.Configuration
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 
@@ -13,15 +11,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 class SmashTest {
     private val configuration = Configuration()
 
-    private fun createService(baseUrl: String): SmashService {
-        val client =
-            OkHttpClient
-                .Builder()
-                .addNetworkInterceptor(
-                    HttpLoggingInterceptor(HttpLoggingInterceptor.Logger.DEFAULT).setLevel(HttpLoggingInterceptor.Level.BODY),
-                ).build()
-        return SmashService.create(baseUrl, configuration.getRestClientBuilder(client))
-    }
+    private fun createService(baseUrl: String): SmashService = SmashService.create(baseUrl, configuration.getRestClientBuilder())
 
     @Test
     fun testSmashMainnetSuccess() =

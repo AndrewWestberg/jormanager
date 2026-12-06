@@ -12,17 +12,19 @@ import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
-import com.swiftmako.jormanager.utils.Blake2b
 import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
+import com.swiftmako.jormanager.spring.config.Configuration
+import com.swiftmako.jormanager.spring.config.JdkBackedRestClientBuilder
+import com.swiftmako.jormanager.utils.Blake2b
 import com.swiftmako.jormanager.utils.CborSpans
 import java.math.BigInteger
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.time.Duration
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.data.repository.findByIdOrNull
+import org.springframework.http.client.JdkClientHttpRequestFactory
 import org.springframework.stereotype.Service
+import org.springframework.web.client.RestClient
 
 /** Reconstructs the selected future/current pool parameters, never silently replacing a scheduled key. */
 @Service
@@ -34,6 +36,8 @@ class PoolRegistrationCertificateBuilder(
     private val walletUtils: WalletUtils,
     private val eras: CardanoRepository,
     private val snapshots: ProtocolParametersRepository,
+    @Qualifier("noRedirectRestClientBuilder")
+    restClientBuilder: RestClient.Builder = Configuration.createNoRedirectRestClientBuilder(),
 ) {
     data class Result(
         val certPath: String,
@@ -47,11 +51,19 @@ class PoolRegistrationCertificateBuilder(
 
     private val decimal = Regex("0|[1-9][0-9]*")
     private val hex28 = Regex("[0-9a-fA-F]{56}")
-    private val http = HttpClient
-        .newBuilder()
-        .connectTimeout(Duration.ofSeconds(10))
-        .followRedirects(HttpClient.Redirect.NEVER)
-        .build()
+    private val http: RestClient =
+        restClientBuilder
+            .clone()
+            .also { builder ->
+                (builder as? JdkBackedRestClientBuilder)?.httpClient?.let { httpClient ->
+                    builder.requestFactory(
+                        JdkClientHttpRequestFactory(httpClient).apply {
+                            setReadTimeout(Duration.ofSeconds(15))
+                            enableCompression(false)
+                        },
+                    )
+                }
+            }.build()
 
     fun build(
         host: Host,
@@ -244,16 +256,17 @@ class PoolRegistrationCertificateBuilder(
                 val uri = URI(url)
                 if (changes?.has("metadata") == true) {
                     require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null)
-                    val response = http.send(
-                        HttpRequest
-                            .newBuilder(uri)
-                            .timeout(Duration.ofSeconds(15))
-                            .GET()
-                            .build(),
-                        HttpResponse.BodyHandlers.ofInputStream()
-                    )
-                    val bytes = response.body().use { it.readNBytes(513) }
-                    require(response.statusCode() == 200 && bytes.size <= 512)
+                    val bytes =
+                        http
+                            .get()
+                            .uri(uri)
+                            .exchange { _, response ->
+                                response.use {
+                                    val bodyBytes = it.body.use { stream -> stream.readNBytes(513) }
+                                    require(it.statusCode.value() == 200 && bodyBytes.size <= 512)
+                                    bodyBytes
+                                }
+                            } ?: error("Empty pool metadata response")
                     require(Blake2b.hash256(bytes).toHexString() == hash)
                     json.readTree(bytes)
                 }

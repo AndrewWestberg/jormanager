@@ -1,9 +1,8 @@
 package com.swiftmako.jormanager.services
 
-import com.swiftmako.jormanager.jackson.JorManagerJackson
 import com.swiftmako.jormanager.model.SmashExistsResponse
+import com.swiftmako.jormanager.spring.config.Configuration
 import org.springframework.http.MediaType
-import org.springframework.http.client.JdkClientHttpRequestFactory
 import org.springframework.web.client.RestClient
 
 class SmashService(
@@ -21,13 +20,7 @@ class SmashService(
     companion object {
         fun create(
             baseUrl: String,
-            restClientBuilder: RestClient.Builder =
-                RestClient
-                    .builder()
-                    .requestFactory(JdkClientHttpRequestFactory())
-                    .configureMessageConverters { converters ->
-                        converters.withJsonConverter(JorManagerJackson.createHttpMessageConverter())
-                    },
+            restClientBuilder: RestClient.Builder = Configuration.createRestClientBuilder(),
         ): SmashService =
             SmashService(
                 restClientBuilder
