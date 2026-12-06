@@ -5,8 +5,6 @@ import com.swiftmako.jormanager.services.MetadataService
 import com.swiftmako.jormanager.spring.config.Configuration
 import java.io.File
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 
@@ -15,16 +13,9 @@ class MetadataUploadTest {
     @Test
     fun testUploadMetadata() =
         runBlocking {
-            val client =
-                OkHttpClient
-                    .Builder()
-                    .addNetworkInterceptor(
-                        HttpLoggingInterceptor(HttpLoggingInterceptor.Logger.DEFAULT).setLevel(HttpLoggingInterceptor.Level.BODY),
-                    ).build()
-
             val service =
                 MetadataService(
-                    restClientBuilder = Configuration().getRestClientBuilder(client),
+                    restClientBuilder = Configuration().getRestClientBuilder(),
                     postInfoBaseUrl = "https://1v27dl8wn5.execute-api.us-west-2.amazonaws.com",
                     uploadBaseUrl = "https://s3.us-west-2.amazonaws.com",
                 )

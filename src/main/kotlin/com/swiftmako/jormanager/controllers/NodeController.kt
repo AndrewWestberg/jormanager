@@ -30,16 +30,17 @@ import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.services.NodeConfigurationFiles
 import com.swiftmako.jormanager.services.MetadataService
+import com.swiftmako.jormanager.spring.config.Configuration
+import com.swiftmako.jormanager.spring.config.JdkBackedRestClientBuilder
 import com.swiftmako.jormanager.utils.CardanoNetworkEpochs
 import com.swiftmako.jormanager.utils.Blake2b
 import java.io.File
 import java.io.IOException
+import java.net.URI
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
-import okhttp3.CacheControl
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
@@ -47,11 +48,14 @@ import org.springframework.beans.factory.config.ConfigurableBeanFactory.SCOPE_SI
 import org.springframework.context.annotation.Scope
 import org.springframework.data.domain.Sort
 import org.springframework.data.repository.findByIdOrNull
+import org.springframework.http.HttpHeaders
+import org.springframework.http.client.JdkClientHttpRequestFactory
 import org.springframework.messaging.handler.annotation.MessageMapping
 import org.springframework.messaging.handler.annotation.SendTo
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Controller
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.client.RestClient
 import org.springframework.web.client.RestClientException
 
 @Controller
@@ -66,7 +70,9 @@ class NodeController
         private val webSocketTemplate: SimpMessagingTemplate,
         @param:Qualifier("nodesChannel") private val nodesChannel: MutableSharedFlow<Node>,
         private val metadataService: MetadataService,
-        private val okHttpClient: OkHttpClient,
+        restClientBuilder: RestClient.Builder,
+        @Qualifier("noRedirectRestClientBuilder")
+        noRedirectRestClientBuilder: RestClient.Builder = Configuration.createNoRedirectRestClientBuilder(),
         private val jsonMapper: JsonMapper,
         private val cardanoRepository: CardanoRepository,
         private val nodeConfigurationFiles: NodeConfigurationFiles,
@@ -78,13 +84,23 @@ class NodeController
         private val objectMapper by lazy {
             JsonMapper.builder().enable(SerializationFeature.INDENT_OUTPUT).build()
         }
-        private val rationaleHttpClient by lazy {
-            okHttpClient
-                .newBuilder()
-                .followRedirects(false)
-                .followSslRedirects(false)
+        private val metadataHttpClient: RestClient =
+            restClientBuilder
+                .clone()
                 .build()
-        }
+        private val rationaleHttpClient: RestClient =
+            noRedirectRestClientBuilder
+                .clone()
+                .also { builder ->
+                    (builder as? JdkBackedRestClientBuilder)?.httpClient?.let { httpClient ->
+                        builder.requestFactory(
+                            JdkClientHttpRequestFactory(httpClient).apply {
+                                setReadTimeout(Duration.ofSeconds(Configuration.DEFAULT_HTTP_TIMEOUT_SECONDS))
+                                enableCompression(false)
+                            },
+                        )
+                    }
+                }.build()
         private val rationaleUrlPattern =
             Regex("""https://cardanostakehouse\.com/(?:[A-Za-z0-9._~/-]|%[0-9A-Fa-f]{2})+""")
 
@@ -605,50 +621,56 @@ class NodeController
         fun getMetadata(nodeId: Long) {
             try {
                 val node = nodeRepository.findByIdOrNull(nodeId) ?: throw IOException("Node id not found!")
-                val metadataRequest =
-                    Request
-                        .Builder()
-                        .get()
-                        .cacheControl(CacheControl.FORCE_NETWORK)
-                        .url(node.metadataUrl!!)
-                        .build()
-                val metadataResponse = okHttpClient.newCall(metadataRequest).execute()
-                if (metadataResponse.isSuccessful) {
-                    val metadata =
-                        requireNotNull(metadataResponse.body).byteStream().use { stream ->
-                            jsonMapper.readValue(stream, Metadata::class.java)
-                        }
-                    val extendedMetadataRequest =
-                        Request
-                            .Builder()
+                val metadata =
+                    try {
+                        metadataHttpClient
                             .get()
-                            .cacheControl(CacheControl.FORCE_NETWORK)
-                            .url(node.extendedMetadataUrl!!)
-                            .build()
-                    val extendedMetadataResponse = okHttpClient.newCall(extendedMetadataRequest).execute()
-                    if (extendedMetadataResponse.isSuccessful) {
-                        val extendedMetadata =
-                            requireNotNull(extendedMetadataResponse.body).byteStream().use { stream ->
-                                jsonMapper.readValue(stream, ExtendedMetadata::class.java)
-                            }
-                        webSocketTemplate.convertAndSend(
-                            "/topic/messages",
-                            SocketResponse.Success(
-                                type = "getmetadata",
-                                data =
-                                    mapOf(
-                                        "nodeId" to nodeId,
-                                        "metadata" to metadata,
-                                        "extendedMetadata" to extendedMetadata
-                                    )
-                            )
-                        )
-                    } else {
-                        throw IOException("Unable to download extendedmetadata!")
+                            .uri(URI.create(node.metadataUrl!!))
+                            .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                            .exchange { _, response ->
+                                response.use {
+                                    if (!it.statusCode.is2xxSuccessful) {
+                                        throw IOException("Unable to download metadata!")
+                                    }
+                                    it.body.use { stream ->
+                                        jsonMapper.readValue(stream, Metadata::class.java)
+                                    }
+                                }
+                            } ?: throw IOException("Unable to download metadata!")
+                    } catch (e: RestClientException) {
+                        throw IOException("Unable to download metadata!", e)
                     }
-                } else {
-                    throw IOException("Unable to download metadata!")
-                }
+                val extendedMetadata =
+                    try {
+                        metadataHttpClient
+                            .get()
+                            .uri(URI.create(node.extendedMetadataUrl!!))
+                            .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                            .exchange { _, response ->
+                                response.use {
+                                    if (!it.statusCode.is2xxSuccessful) {
+                                        throw IOException("Unable to download extendedmetadata!")
+                                    }
+                                    it.body.use { stream ->
+                                        jsonMapper.readValue(stream, ExtendedMetadata::class.java)
+                                    }
+                                }
+                            } ?: throw IOException("Unable to download extendedmetadata!")
+                    } catch (e: RestClientException) {
+                        throw IOException("Unable to download extendedmetadata!", e)
+                    }
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(
+                        type = "getmetadata",
+                        data =
+                            mapOf(
+                                "nodeId" to nodeId,
+                                "metadata" to metadata,
+                                "extendedMetadata" to extendedMetadata,
+                            ),
+                    ),
+                )
             } catch (e: Throwable) {
                 log.error("Error fetching metadata!", e)
                 webSocketTemplate.convertAndSend(
@@ -797,17 +819,20 @@ class NodeController
                 require(bytes.size <= 512) { "Pool metadata exceeds 512 bytes" }
                 val url = uploadMetadata(primary)
                 require(rationaleUrlPattern.matches(url) && url.toByteArray(Charsets.UTF_8).size <= 64) { "Invalid pool metadata URL" }
-                val actual = rationaleHttpClient
-                    .newCall(
-                        Request
-                            .Builder()
-                            .url(url)
-                            .cacheControl(CacheControl.FORCE_NETWORK)
-                            .build()
-                    ).execute()
-                    .use { response ->
-                        check(response.isSuccessful) { "Could not retrieve pool metadata" }
-                        response.body.byteStream().use { it.readNBytes(bytes.size + 1) }
+                val actual =
+                    try {
+                        rationaleHttpClient
+                            .get()
+                            .uri(URI.create(url))
+                            .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                            .exchange { _, response ->
+                                response.use {
+                                    check(it.statusCode.is2xxSuccessful) { "Could not retrieve pool metadata" }
+                                    it.body.use { stream -> stream.readNBytes(bytes.size + 1) }
+                                }
+                            } ?: error("Could not retrieve pool metadata")
+                    } catch (e: RestClientException) {
+                        throw IOException("Could not retrieve pool metadata", e)
                     }
                 check(actual.contentEquals(bytes)) { "Uploaded pool metadata differs from submitted document" }
                 val hash = Blake2b.hash256(bytes).toHexString()
@@ -949,19 +974,22 @@ class NodeController
                 throw IOException("Invalid rationale anchor URL returned by metadata storage!")
             }
 
-            val request =
-                Request
-                    .Builder()
-                    .url(url)
-                    .cacheControl(CacheControl.FORCE_NETWORK)
-                    .build()
             val actualBytes =
-                rationaleHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("Could not retrieve uploaded rationale!")
-                    }
-                    val body = response.body
-                    body.byteStream().use { it.readNBytes(expectedBytes.size + 1) }
+                try {
+                    rationaleHttpClient
+                        .get()
+                        .uri(URI.create(url))
+                        .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                        .exchange { _, response ->
+                            response.use {
+                                if (!it.statusCode.is2xxSuccessful) {
+                                    throw IOException("Could not retrieve uploaded rationale!")
+                                }
+                                it.body.use { stream -> stream.readNBytes(expectedBytes.size + 1) }
+                            }
+                        } ?: throw IOException("Could not retrieve uploaded rationale!")
+                } catch (e: RestClientException) {
+                    throw IOException("Could not retrieve uploaded rationale!", e)
                 }
             if (!actualBytes.contentEquals(expectedBytes)) {
                 throw IOException("Uploaded rationale does not match the submitted document!")

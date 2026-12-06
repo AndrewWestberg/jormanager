@@ -27,22 +27,29 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.unmockkConstructor
 import io.mockk.verify
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.URI
 import java.util.Optional
-import okhttp3.Interceptor
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.Buffer
 import org.bouncycastle.crypto.digests.Blake2bDigest
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
-import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.data.domain.Sort
 import org.springframework.data.repository.findByIdOrNull
+import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpMethod
+import org.springframework.http.HttpStatusCode
+import org.springframework.http.MediaType
+import org.springframework.http.client.AbstractClientHttpRequest
+import org.springframework.http.client.ClientHttpRequest
+import org.springframework.http.client.ClientHttpRequestFactory
+import org.springframework.http.client.ClientHttpResponse
+import org.springframework.messaging.simp.SimpMessagingTemplate
+import org.springframework.web.client.ResourceAccessException
 
 class NodeControllerTest {
     private val config = Configuration()
@@ -196,7 +203,7 @@ class NodeControllerTest {
     }
 
     private fun createTarget(
-        httpClient: OkHttpClient = OkHttpClient.Builder().build(),
+        requestFactory: ClientHttpRequestFactory? = null,
         nodeRepository: NodeRepository = mockk(relaxed = true),
         relayRepository: RelayRepository = mockk(relaxed = true),
         hostRepository: HostRepository = mockk(relaxed = true),
@@ -210,97 +217,146 @@ class NodeControllerTest {
         nodeConfigurationFiles: NodeConfigurationFiles = mockk(relaxed = true),
         kesPendingRestartNodeIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap
             .newKeySet(),
-    ) = NodeController(
-        nodeRepository = nodeRepository,
-        relayRepository = relayRepository,
-        hostRepository = hostRepository,
-        fileRepository = fileRepository,
-        walletUtils = walletUtils,
-        webSocketTemplate = webSocketTemplate,
-        nodesChannel = mockk(relaxed = true),
-        metadataService = MetadataService(config.getRestClientBuilder(httpClient, jsonMapper)),
-        okHttpClient = httpClient,
-        jsonMapper = jsonMapper,
-        cardanoRepository = cardanoRepository,
-        nodeConfigurationFiles = nodeConfigurationFiles,
-        kesPendingRestartNodeIds = kesPendingRestartNodeIds,
-    )
+    ): NodeController {
+        val restClientBuilder =
+            config.getRestClientBuilder(jsonMapper).let { builder ->
+                if (requestFactory != null) builder.clone().requestFactory(requestFactory) else builder
+            }
+        val noRedirectRestClientBuilder =
+            config.noRedirectRestClientBuilder(jsonMapper).let { builder ->
+                if (requestFactory != null) builder.clone().requestFactory(requestFactory) else builder
+            }
+        return NodeController(
+            nodeRepository = nodeRepository,
+            relayRepository = relayRepository,
+            hostRepository = hostRepository,
+            fileRepository = fileRepository,
+            walletUtils = walletUtils,
+            webSocketTemplate = webSocketTemplate,
+            nodesChannel = mockk(relaxed = true),
+            metadataService = MetadataService(restClientBuilder),
+            restClientBuilder = restClientBuilder,
+            noRedirectRestClientBuilder = noRedirectRestClientBuilder,
+            jsonMapper = jsonMapper,
+            cardanoRepository = cardanoRepository,
+            nodeConfigurationFiles = nodeConfigurationFiles,
+            kesPendingRestartNodeIds = kesPendingRestartNodeIds,
+        )
+    }
+
+    private class StubClientHttpResponse(
+        private val code: Int,
+        private val bodyBytes: ByteArray = ByteArray(0),
+        private val responseHeaders: HttpHeaders = HttpHeaders(),
+    ) : ClientHttpResponse {
+        var closed = false
+            private set
+
+        override fun getStatusCode(): HttpStatusCode = HttpStatusCode.valueOf(code)
+
+        override fun getStatusText(): String = code.toString()
+
+        override fun close() {
+            closed = true
+        }
+
+        override fun getBody(): InputStream = ByteArrayInputStream(bodyBytes)
+
+        override fun getHeaders(): HttpHeaders = responseHeaders
+    }
 
     private class RationaleHttpFixture(
         var key: String = "rationale.json",
         var uploadCode: Int = 204,
         var getCode: Int = 200,
         var getBytes: (ByteArray) -> ByteArray = { it },
-    ) : Interceptor {
+    ) : ClientHttpRequestFactory {
         var requestCount = 0
         var retrievalCount = 0
         var uploadedBytes: ByteArray? = null
         var uploadCount = 0
         val documents = mutableListOf<ByteArray>()
+        val responses = mutableListOf<StubClientHttpResponse>()
 
-        override fun intercept(chain: Interceptor.Chain): Response {
-            requestCount++
-            val request = chain.request()
-            val body =
-                when (request.url.host) {
-                    "1v27dl8wn5.execute-api.us-west-2.amazonaws.com" ->
-                        """
-                        {
-                          "fields": {
-                            "AWSAccessKeyId": "test",
-                            "key": "$key",
-                            "policy": "test",
-                            "signature": "test",
-                            "x-amz-security-token": "test"
-                          },
-                          "url": "https://s3.us-west-2.amazonaws.com"
+        override fun createRequest(
+            uri: URI,
+            httpMethod: HttpMethod,
+        ): ClientHttpRequest =
+            object : AbstractClientHttpRequest() {
+                private val requestBody = ByteArrayOutputStream()
+
+                override fun getMethod(): HttpMethod = httpMethod
+
+                override fun getURI(): URI = uri
+
+                override fun getBodyInternal(headers: HttpHeaders): OutputStream = requestBody
+
+                override fun executeInternal(headers: HttpHeaders): ClientHttpResponse {
+                    requestCount++
+                    return when (uri.host) {
+                        "1v27dl8wn5.execute-api.us-west-2.amazonaws.com" ->
+                            response(
+                                code = 200,
+                                body =
+                                    """
+                                    {
+                                      "fields": {
+                                        "AWSAccessKeyId": "test",
+                                        "key": "$key",
+                                        "policy": "test",
+                                        "signature": "test",
+                                        "x-amz-security-token": "test"
+                                      },
+                                      "url": "https://s3.us-west-2.amazonaws.com"
+                                    }
+                                    """.trimIndent().toByteArray(Charsets.UTF_8),
+                                contentType = MediaType.APPLICATION_JSON,
+                            )
+
+                        "s3.us-west-2.amazonaws.com" -> {
+                            val rawBytes = requestBody.toByteArray()
+                            val boundary = checkNotNull(headers.contentType?.getParameter("boundary"))
+                            val rawLatin1 = String(rawBytes, Charsets.ISO_8859_1)
+                            val markerIndex = rawLatin1.indexOf("""name="file"""")
+                            check(markerIndex >= 0) { "Missing file part in multipart upload" }
+                            val bodyStart = rawLatin1.indexOf("\r\n\r\n", markerIndex).also { check(it >= 0) } + 4
+                            val bodyEnd = rawLatin1.indexOf("\r\n--$boundary", bodyStart).also { check(it >= 0) }
+                            uploadCount++
+                            uploadedBytes = rawBytes.copyOfRange(bodyStart, bodyEnd)
+                            documents += checkNotNull(uploadedBytes)
+                            response(code = uploadCode)
                         }
-                        """.trimIndent().toResponseBody("application/json".toMediaType())
 
-                    "s3.us-west-2.amazonaws.com" -> {
-                        val rawBuffer = Buffer()
-                        checkNotNull(request.body).writeTo(rawBuffer)
-                        val rawBytes = rawBuffer.readByteArray()
-                        val boundary = checkNotNull(request.body?.contentType()?.parameter("boundary"))
-                        val rawLatin1 = String(rawBytes, Charsets.ISO_8859_1)
-                        val markerIndex = rawLatin1.indexOf("""name="file"""")
-                        check(markerIndex >= 0) { "Missing file part in multipart upload" }
-                        val bodyStart = rawLatin1.indexOf("\r\n\r\n", markerIndex).also { check(it >= 0) } + 4
-                        val bodyEnd = rawLatin1.indexOf("\r\n--$boundary", bodyStart).also { check(it >= 0) }
-                        uploadCount++
-                        uploadedBytes = rawBytes.copyOfRange(bodyStart, bodyEnd)
-                        documents += checkNotNull(uploadedBytes)
-                        return response(request, uploadCode)
+                        "cardanostakehouse.com" -> {
+                            retrievalCount++
+                            check(headers.getFirst(HttpHeaders.CACHE_CONTROL) == "no-cache") {
+                                "Expected Cache-Control: no-cache on verification request"
+                            }
+                            response(
+                                code = getCode,
+                                body = getBytes(checkNotNull(uploadedBytes)),
+                                contentType = MediaType.APPLICATION_JSON,
+                            )
+                        }
+
+                        else -> error("Unexpected HTTP request: $httpMethod $uri")
                     }
-
-                    "cardanostakehouse.com" -> {
-                        retrievalCount++
-                        return response(
-                            request,
-                            getCode,
-                            getBytes(checkNotNull(uploadedBytes)).toResponseBody("application/json".toMediaType()),
-                        )
-                    }
-
-                    else -> error("Unexpected HTTP request: ${request.method} ${request.url}")
                 }
-            return response(request, 200, body)
-        }
+            }
 
         private fun response(
-            request: okhttp3.Request,
             code: Int,
-            body: okhttp3.ResponseBody = ByteArray(0).toResponseBody(),
-        ) = Response
-            .Builder()
-            .request(request)
-            .protocol(Protocol.HTTP_1_1)
-            .code(code)
-            .message(code.toString())
-            .body(body)
-            .build()
-
-        fun client(): OkHttpClient = OkHttpClient.Builder().addInterceptor(this).build()
+            body: ByteArray = ByteArray(0),
+            contentType: MediaType? = null,
+        ): StubClientHttpResponse {
+            val headers =
+                HttpHeaders().apply {
+                    if (contentType != null) {
+                        this.contentType = contentType
+                    }
+                }
+            return StubClientHttpResponse(code, body, headers).also { responses += it }
+        }
     }
 
     @Test
@@ -349,7 +405,7 @@ class NodeControllerTest {
                 }
             }
             val result = createTarget(
-                fixture.client(),
+                fixture,
                 hostRepository = hosts,
                 fileRepository = files,
                 walletUtils = wallet,
@@ -365,7 +421,7 @@ class NodeControllerTest {
             fixture.getBytes = { it + 0 }
             assertThrows<IllegalStateException> {
                 createTarget(
-                    fixture.client(),
+                    fixture,
                     hostRepository = hosts,
                     fileRepository = files,
                     walletUtils = wallet,
@@ -462,7 +518,7 @@ class NodeControllerTest {
 
             val target =
                 createTarget(
-                    fixture.client(),
+                    fixture,
                     nodeRepository = nodes,
                     hostRepository = hosts,
                     fileRepository = files,
@@ -567,7 +623,7 @@ class NodeControllerTest {
 
             val target =
                 createTarget(
-                    fixture.client(),
+                    fixture,
                     nodeRepository = nodes,
                     hostRepository = hosts,
                     walletUtils = wallet,
@@ -590,7 +646,7 @@ class NodeControllerTest {
     @Test
     fun blankGovernanceRationalesDoNotUseHosting() {
         val fixture = RationaleHttpFixture()
-        val target = createTarget(fixture.client())
+        val target = createTarget(fixture)
 
         assertThat(target.uploadGovernanceRationale(null)).isNull()
         assertThat(target.uploadGovernanceRationale("")).isNull()
@@ -601,7 +657,7 @@ class NodeControllerTest {
     @Test
     fun governanceRationalePublishesExactCommentAndHashesDocumentBytes() {
         val fixture = RationaleHttpFixture()
-        val target = createTarget(fixture.client())
+        val target = createTarget(fixture)
         val rationale = "First line\n\"café\" ${'$'}(touch /tmp/should-not-exist)"
 
         val anchor = target.uploadGovernanceRationale(rationale)
@@ -617,6 +673,7 @@ class NodeControllerTest {
         digest.doFinal(expectedHash, 0)
         assertThat(anchor?.second).isEqualTo(expectedHash.joinToString("") { "%02x".format(it) })
         assertThat(fixture.requestCount).isEqualTo(3)
+        assertThat(fixture.responses.all { it.closed }).isTrue()
     }
 
     @Test
@@ -633,8 +690,9 @@ class NodeControllerTest {
 
         fixtures.forEach { fixture ->
             assertThrows<IOException> {
-                createTarget(fixture.client()).uploadGovernanceRationale("Publish this")
+                createTarget(fixture).uploadGovernanceRationale("Publish this")
             }
+            assertThat(fixture.responses.all { it.closed }).isTrue()
         }
     }
 
@@ -645,16 +703,148 @@ class NodeControllerTest {
         val tooLong = RationaleHttpFixture(key = "a".repeat(129 - prefix.length))
         val unsafe = RationaleHttpFixture(key = "unsafe?query")
 
-        assertThat(createTarget(accepted.client()).uploadGovernanceRationale("Accepted")).isNotNull()
+        assertThat(createTarget(accepted).uploadGovernanceRationale("Accepted")).isNotNull()
         assertThat(accepted.retrievalCount).isEqualTo(1)
         listOf(tooLong, unsafe).forEach { fixture ->
             val exception =
                 assertThrows<IOException> {
-                    createTarget(fixture.client()).uploadGovernanceRationale("Rejected")
+                    createTarget(fixture).uploadGovernanceRationale("Rejected")
                 }
             assertThat(exception).hasMessageThat().isEqualTo("Invalid rationale anchor URL returned by metadata storage!")
             assertThat(fixture.retrievalCount).isEqualTo(0)
         }
+    }
+
+    @Test
+    fun getMetadataDownloadsModelsWithNoCacheClosesErrorStreamsAndTranslatesRestClientException() {
+        val node =
+            Node(
+                id = 7L,
+                hostId = 1L,
+                color = "#000000",
+                type = "core",
+                processorThreads = 2,
+                name = "pool-core",
+                listen = "127.0.0.1",
+                port = 3001,
+                promPort = 12798,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 5L,
+                isDefault = false,
+                metadataUrl = "https://example.org/pool.json",
+                extendedMetadataUrl = "https://example.org/extended.json",
+            )
+        val nodes = mockk<NodeRepository> { every { findById(7L) } returns Optional.of(node) }
+        val capturedCacheControls = mutableListOf<String?>()
+        val createdResponses = mutableListOf<StubClientHttpResponse>()
+
+        val successFactory =
+            ClientHttpRequestFactory { uri, method ->
+                object : AbstractClientHttpRequest() {
+                    override fun getMethod(): HttpMethod = method
+
+                    override fun getURI(): URI = uri
+
+                    override fun getBodyInternal(headers: HttpHeaders): OutputStream = ByteArrayOutputStream()
+
+                    override fun executeInternal(headers: HttpHeaders): ClientHttpResponse {
+                        capturedCacheControls += headers.getFirst(HttpHeaders.CACHE_CONTROL)
+                        val payload =
+                            when (uri.path) {
+                                "/pool.json" ->
+                                    """{"name":"Pool","description":"Desc","ticker":"TICK","homepage":"https://example.org","extended":"https://example.org/extended.json"}"""
+                                "/extended.json" ->
+                                    """{"info":{"location":"Earth"},"telegram-admin-handle":["admin"],"my-pool-ids":["pool1test"]}"""
+                                else -> error("Unexpected URI: $uri")
+                            }
+                        return StubClientHttpResponse(
+                            code = 200,
+                            bodyBytes = payload.toByteArray(Charsets.UTF_8),
+                        ).also { createdResponses += it }
+                    }
+                }
+            }
+        val sentMessages = mutableListOf<Any>()
+        val ws =
+            mockk<SimpMessagingTemplate>(relaxed = true) {
+                every { convertAndSend("/topic/messages", any<Any>()) } answers {
+                    sentMessages += secondArg<Any>()
+                }
+            }
+
+        createTarget(requestFactory = successFactory, nodeRepository = nodes, webSocketTemplate = ws).getMetadata(7L)
+
+        assertThat(capturedCacheControls).containsExactly("no-cache", "no-cache").inOrder()
+        assertThat(createdResponses).hasSize(2)
+        assertThat(createdResponses.all { it.closed }).isTrue()
+        val successMsg = sentMessages.single() as SocketResponse.Success<*>
+        assertThat(successMsg.type).isEqualTo("getmetadata")
+        val dataMap = successMsg.data as Map<*, *>
+        assertThat(dataMap["nodeId"]).isEqualTo(7L)
+
+        val non2xxResponses = mutableListOf<StubClientHttpResponse>()
+        val metadata500Factory =
+            ClientHttpRequestFactory { uri, method ->
+                object : AbstractClientHttpRequest() {
+                    override fun getMethod(): HttpMethod = method
+
+                    override fun getURI(): URI = uri
+
+                    override fun getBodyInternal(headers: HttpHeaders): OutputStream = ByteArrayOutputStream()
+
+                    override fun executeInternal(headers: HttpHeaders): ClientHttpResponse = StubClientHttpResponse(code = 500, bodyBytes = "boom".toByteArray()).also { non2xxResponses += it }
+                }
+            }
+        sentMessages.clear()
+        createTarget(requestFactory = metadata500Factory, nodeRepository = nodes, webSocketTemplate = ws).getMetadata(7L)
+        assertThat(non2xxResponses.single().closed).isTrue()
+        val error500 = (sentMessages.single() as SocketResponse.Error).exception
+        assertThat(error500.code).isEqualTo("IOException")
+        assertThat(error500.operation).isEqualTo("getmetadata")
+
+        val extendedNon2xxResponses = mutableListOf<StubClientHttpResponse>()
+        val extended500Factory =
+            ClientHttpRequestFactory { uri, method ->
+                object : AbstractClientHttpRequest() {
+                    override fun getMethod(): HttpMethod = method
+
+                    override fun getURI(): URI = uri
+
+                    override fun getBodyInternal(headers: HttpHeaders): OutputStream = ByteArrayOutputStream()
+
+                    override fun executeInternal(headers: HttpHeaders): ClientHttpResponse =
+                        if (uri.path == "/pool.json") {
+                            StubClientHttpResponse(
+                                code = 200,
+                                bodyBytes =
+                                    """{"name":"Pool","description":"Desc","ticker":"TICK","homepage":"https://example.org","extended":"https://example.org/extended.json"}"""
+                                        .toByteArray(Charsets.UTF_8),
+                            ).also { extendedNon2xxResponses += it }
+                        } else {
+                            StubClientHttpResponse(code = 502, bodyBytes = "bad gateway".toByteArray()).also { extendedNon2xxResponses += it }
+                        }
+                }
+            }
+        sentMessages.clear()
+        createTarget(requestFactory = extended500Factory, nodeRepository = nodes, webSocketTemplate = ws).getMetadata(7L)
+        assertThat(extendedNon2xxResponses).hasSize(2)
+        assertThat(extendedNon2xxResponses.all { it.closed }).isTrue()
+        val extendedError = (sentMessages.single() as SocketResponse.Error).exception
+        assertThat(extendedError.code).isEqualTo("IOException")
+        assertThat(extendedError.operation).isEqualTo("getmetadata")
+
+        val restClientFailureFactory =
+            ClientHttpRequestFactory { _, _ ->
+                throw ResourceAccessException("connection reset")
+            }
+        sentMessages.clear()
+        createTarget(requestFactory = restClientFailureFactory, nodeRepository = nodes, webSocketTemplate = ws).getMetadata(7L)
+        val translatedError = (sentMessages.single() as SocketResponse.Error).exception
+        assertThat(translatedError.code).isEqualTo("IOException")
+        assertThat(translatedError.operation).isEqualTo("getmetadata")
     }
 
     @Test
@@ -1721,8 +1911,9 @@ class NodeControllerTest {
                 },
                 webSocketTemplate = mockk(relaxed = true),
                 nodesChannel = mockk(relaxed = true),
-                metadataService = MetadataService(config.getRestClientBuilder(OkHttpClient.Builder().build(), jsonMapper)),
-                okHttpClient = OkHttpClient.Builder().build(),
+                metadataService = MetadataService(config.getRestClientBuilder(jsonMapper)),
+                restClientBuilder = config.getRestClientBuilder(jsonMapper),
+                noRedirectRestClientBuilder = config.noRedirectRestClientBuilder(jsonMapper),
                 jsonMapper = jsonMapper,
                 cardanoRepository = mockk(relaxed = true),
                 nodeConfigurationFiles = mockk(relaxed = true),

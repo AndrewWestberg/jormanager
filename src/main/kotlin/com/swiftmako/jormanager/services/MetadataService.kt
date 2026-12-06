@@ -1,7 +1,7 @@
 package com.swiftmako.jormanager.services
 
-import com.swiftmako.jormanager.jackson.JorManagerJackson
 import com.swiftmako.jormanager.model.metadata.MetadataPostInfo
+import com.swiftmako.jormanager.spring.config.Configuration
 import java.io.IOException
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.core.io.ByteArrayResource
@@ -10,7 +10,6 @@ import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatusCode
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
-import org.springframework.http.client.JdkClientHttpRequestFactory
 import org.springframework.stereotype.Service
 import org.springframework.util.LinkedMultiValueMap
 import org.springframework.web.client.RestClient
@@ -97,15 +96,11 @@ class MetadataService(
         fun createDefault(
             postInfoBaseUrl: String = DEFAULT_POST_INFO_BASE_URL,
             uploadBaseUrl: String = DEFAULT_UPLOAD_BASE_URL,
-        ): MetadataService {
-            val builder =
-                RestClient
-                    .builder()
-                    .requestFactory(JdkClientHttpRequestFactory())
-                    .configureMessageConverters { converters ->
-                        converters.withJsonConverter(JorManagerJackson.createHttpMessageConverter())
-                    }
-            return MetadataService(builder, postInfoBaseUrl, uploadBaseUrl)
-        }
+        ): MetadataService =
+            MetadataService(
+                restClientBuilder = Configuration.createRestClientBuilder(),
+                postInfoBaseUrl = postInfoBaseUrl,
+                uploadBaseUrl = uploadBaseUrl,
+            )
     }
 }

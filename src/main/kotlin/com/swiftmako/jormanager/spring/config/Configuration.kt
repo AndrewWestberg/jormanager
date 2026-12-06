@@ -7,16 +7,16 @@ import com.swiftmako.jormanager.services.PooltoolService
 import com.swiftmako.jormanager.services.RestClientPooltoolService
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import java.net.URI
+import java.net.http.HttpClient
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import liquibase.integration.spring.SpringLiquibase
-import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 import org.jetbrains.exposed.v1.jdbc.Database
-import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.beans.factory.config.ConfigurableBeanFactory
 import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomizer
@@ -24,10 +24,35 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Primary
 import org.springframework.context.annotation.Scope
+import org.springframework.http.client.ClientHttpRequestFactory
+import org.springframework.http.client.JdkClientHttpRequestFactory
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder
 import org.springframework.transaction.annotation.EnableTransactionManagement
 import org.springframework.web.client.RestClient
 import tools.jackson.databind.json.JsonMapper
+
+internal class JdkBackedRestClientBuilder(
+    private val delegate: RestClient.Builder,
+    internal var httpClient: HttpClient?,
+) : RestClient.Builder by delegate {
+    override fun baseUrl(baseUrl: String): RestClient.Builder {
+        delegate.baseUrl(baseUrl)
+        return this
+    }
+
+    override fun baseUrl(baseUrl: URI): RestClient.Builder {
+        delegate.baseUrl(baseUrl)
+        return this
+    }
+
+    override fun requestFactory(requestFactory: ClientHttpRequestFactory): RestClient.Builder {
+        httpClient = null
+        delegate.requestFactory(requestFactory)
+        return this
+    }
+
+    override fun clone(): RestClient.Builder = JdkBackedRestClientBuilder(delegate.clone(), httpClient)
+}
 
 @Configuration
 @EnableTransactionManagement
@@ -87,36 +112,13 @@ class Configuration {
     fun getLenientJsonMapper(): JsonMapper = JorManagerJackson.createLenientJsonMapper()
 
     @Bean
+    @Primary
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
-    fun getOkHttpClient(): OkHttpClient =
-        OkHttpClient
-            .Builder()
-            .addNetworkInterceptor(
-                HttpLoggingInterceptor(
-                    object : HttpLoggingInterceptor.Logger {
-                        private val log by lazy { LoggerFactory.getLogger("NETWORK") }
+    fun getRestClientBuilder(jsonMapper: JsonMapper = getJsonMapper()): RestClient.Builder = createRestClientBuilder(jsonMapper)
 
-                        override fun log(message: String) {
-                            log.info(message)
-                        }
-                    },
-                ).setLevel(
-                    HttpLoggingInterceptor.Level.NONE,
-                ),
-            ).build()
-
-    @Bean
+    @Bean("noRedirectRestClientBuilder")
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
-    fun getRestClientBuilder(
-        okHttpClient: OkHttpClient = getOkHttpClient(),
-        jsonMapper: JsonMapper = getJsonMapper(),
-    ): RestClient.Builder =
-        RestClient
-            .builder()
-            .requestFactory(OkHttpClientHttpRequestFactory(okHttpClient))
-            .configureMessageConverters { converters ->
-                converters.withJsonConverter(JorManagerJackson.createHttpMessageConverter(jsonMapper))
-            }
+    fun noRedirectRestClientBuilder(jsonMapper: JsonMapper = getJsonMapper()): RestClient.Builder = createNoRedirectRestClientBuilder(jsonMapper)
 
     @Bean
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
@@ -147,4 +149,48 @@ class Configuration {
     @Bean("kesPendingRestartNodeIds")
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
     fun getKesPendingRestartNodeIds(): MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    companion object {
+        const val DEFAULT_HTTP_TIMEOUT_SECONDS = 10L
+
+        fun createRestClientBuilder(
+            jsonMapper: JsonMapper = JorManagerJackson.createJsonMapper(),
+        ): RestClient.Builder =
+            createJdkRestClientBuilder(
+                redirectPolicy = HttpClient.Redirect.ALWAYS,
+                jsonMapper = jsonMapper,
+            )
+
+        fun createNoRedirectRestClientBuilder(
+            jsonMapper: JsonMapper = JorManagerJackson.createJsonMapper(),
+        ): RestClient.Builder =
+            createJdkRestClientBuilder(
+                redirectPolicy = HttpClient.Redirect.NEVER,
+                jsonMapper = jsonMapper,
+            )
+
+        private fun createJdkRestClientBuilder(
+            redirectPolicy: HttpClient.Redirect,
+            jsonMapper: JsonMapper,
+        ): RestClient.Builder {
+            val httpClient =
+                HttpClient
+                    .newBuilder()
+                    .connectTimeout(Duration.ofSeconds(DEFAULT_HTTP_TIMEOUT_SECONDS))
+                    .followRedirects(redirectPolicy)
+                    .build()
+            val requestFactory =
+                JdkClientHttpRequestFactory(httpClient).apply {
+                    setReadTimeout(Duration.ofSeconds(DEFAULT_HTTP_TIMEOUT_SECONDS))
+                }
+            val builder =
+                RestClient
+                    .builder()
+                    .requestFactory(requestFactory)
+                    .configureMessageConverters { converters ->
+                        converters.withJsonConverter(JorManagerJackson.createHttpMessageConverter(jsonMapper))
+                    }
+            return JdkBackedRestClientBuilder(builder, httpClient)
+        }
+    }
 }
