@@ -978,11 +978,11 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     vi.restoreAllMocks()
   })
 
-  it('returns relative /jormanager-websocket and /jormanager_backup.zip URLs in all modes', () => {
+  it('returns relative /jormanager-websocket and /jormanager_backup.tar.age URLs in all modes', () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
     expect(store.websocketUrl).toBe('/jormanager-websocket')
-    expect(store.backupDownloadUrl).toBe('/jormanager_backup.zip')
+    expect(store.backupDownloadUrl).toBe('/jormanager_backup.tar.age')
   })
 
   it('computes bounded exponential backoff with jitter clamped between 1s and 30s', () => {
@@ -1157,5 +1157,67 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     expect(store.toastError).not.toBeNull()
     expect(store.toastError?.title).not.toMatch(/stomp|sockjs/i)
     expect(store.toastError?.message).not.toMatch(/stomp|sockjs/i)
+  })
+
+  it('downloads jormanager_backup.tar.age via POST fetch + Blob anchor without window.open and surfaces 401/500 errors', async () => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    const windowOpenSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-tar-age')
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    // 1. HTTP 401 rejects with INVALID_PASSWORD code
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'INVALID_PASSWORD', message: 'Invalid spending password!' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    await expect(store.downloadBackup('wrong-pass')).rejects.toMatchObject({
+      message: 'Invalid spending password!',
+      code: 'INVALID_PASSWORD'
+    })
+    expect(windowOpenSpy).not.toHaveBeenCalled()
+    expect(anchorClickSpy).not.toHaveBeenCalled()
+
+    // 2. HTTP 500 rejects with SERVER_ERROR / BACKUP_FAILED
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'BACKUP_FAILED', message: 'Failed to generate key backup archive.' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    await expect(store.downloadBackup('valid-pass')).rejects.toMatchObject({
+      message: 'Failed to generate key backup archive.',
+      code: 'BACKUP_FAILED'
+    })
+    expect(anchorClickSpy).not.toHaveBeenCalled()
+
+    // 3. HTTP 200 downloads Blob as jormanager_backup.tar.age without window.open
+    const agePayload = new Uint8Array(Buffer.from('age-encryption.org/v1\n-> scrypt mock\n'))
+    fetchMock.mockResolvedValueOnce(
+      new Response(agePayload, {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream' }
+      })
+    )
+    await expect(store.downloadBackup('valid-pass')).resolves.toBe('jormanager_backup.tar.age')
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/jormanager_backup.tar.age',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ spendingPassword: 'valid-pass' })
+      })
+    )
+    expect(windowOpenSpy).not.toHaveBeenCalled()
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+    vi.runAllTimers()
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-tar-age')
   })
 })

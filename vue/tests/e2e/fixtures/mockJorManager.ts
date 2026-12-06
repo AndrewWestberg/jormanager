@@ -399,11 +399,54 @@ export async function installMockJorManager(
     })
   })
 
-  await page.route('**/jormanager_backup.zip**', async (route) => {
+  await page.route('**/jormanager_backup.tar.age**', async (route) => {
+    const request = route.request()
+    if (request.method() !== 'POST') {
+      await route.fulfill({ status: 405, body: 'Method Not Allowed' })
+      return
+    }
+    let bodyPassword = ''
+    try {
+      const parsed = JSON.parse(request.postData() || '{}') as { spendingPassword?: unknown }
+      if (typeof parsed.spendingPassword === 'string') {
+        bodyPassword = parsed.spendingPassword
+      }
+    } catch {
+      bodyPassword = ''
+    }
+
+    if (bodyPassword === '__simulate_500__') {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'BACKUP_FAILED',
+          message: 'Failed to generate key backup archive.'
+        })
+      })
+      return
+    }
+
+    if (bodyPassword !== state.spendingPassword) {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'INVALID_PASSWORD',
+          message: 'Invalid spending password!'
+        })
+      })
+      return
+    }
+
     await route.fulfill({
       status: 200,
-      contentType: 'application/zip',
-      body: 'PK\u0005\u0006\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000'
+      contentType: 'application/octet-stream',
+      headers: {
+        'Content-Disposition': 'attachment; filename="jormanager_backup.tar.age"',
+        'Cache-Control': 'no-store'
+      },
+      body: 'age-encryption.org/v1\n-> scrypt LZquhzcNWDEc0VnXnKDz2g 18\n+kMrmaPKuEJcWzqjJ8E8He9P0LFVmXHhJNgGg0JeMEA\n--- lcwFFkHKnYRs6+4RnWYu/+JjpwFKojnhN2XrVHYwDSI\nmock-encrypted-tar-payload'
     })
   })
 

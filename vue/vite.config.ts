@@ -21,7 +21,7 @@ export default defineConfig({
         changeOrigin: true,
         ws: true
       },
-      '/jormanager_backup.zip': {
+      '/jormanager_backup.tar.age': {
         target: 'http://127.0.0.1:8787',
         changeOrigin: true
       }

@@ -131,6 +131,7 @@ tasks.withType<DependencyUpdatesTask> {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    maxHeapSize = "1g"
     jvmArgs("-XX:-OmitStackTraceInFastThrow")
 }
 
