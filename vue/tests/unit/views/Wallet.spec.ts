@@ -36,6 +36,8 @@ describe('wallet', () => {
     await wrapper.find('[data-icon="unlink"]').trigger('click')
     await flushPromises()
     const modal = document.querySelector('#modal-staking-address')!
+    expect(modal.querySelectorAll('.text-end').length).toBeGreaterThanOrEqual(1)
+    expect(modal.querySelectorAll('.text-right')).toHaveLength(0)
     const select = modal.querySelector('select')!
     select.value = '1'
     select.dispatchEvent(new Event('change', { bubbles: true }))
@@ -295,6 +297,16 @@ describe('wallet', () => {
     expect(balanceRows[0].findAll('.jm-balance-actions > button')).toHaveLength(1)
     expect(balanceRows[1].findAll('.jm-balance-actions > button')).toHaveLength(2)
     expect(balanceRows[1].find('[data-testid="defragment-utxos-btn"]').classes()).toContain('jm-balance-action-defrag')
+
+    // Action tooltips render plain string text with zero leaked variant attributes on [role="tooltip"].
+    balanceRows[1].find('[data-testid="defragment-utxos-btn"]').element.dispatchEvent(new Event('pointerenter'))
+    await flushPromises()
+    const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
+    expect(tooltips.some(el => el.textContent?.trim() === 'Defragment UTxOs')).toBe(true)
+    expect(tooltips.some(el => el.textContent?.trim() === '2 unspent UTxO(s)')).toBe(true)
+    for (const tooltip of tooltips) {
+      expect(tooltip.getAttribute('variant')).toBeNull()
+    }
 
     // Every row reserves the same rewards action track when at least one wallet has claimable rewards.
     const rewardsRows = wrapper.findAll('.jm-rewards-row')

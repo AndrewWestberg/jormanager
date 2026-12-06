@@ -165,7 +165,7 @@
             <div class="jm-addr-chip jm-mono">
               <span>{{ String(value).substring(0, 14) }}...</span>
               <button
-                v-b-tooltip.hover.right.body="{ title: 'Copy to clipboard', variant: 'secondary' }"
+                v-b-tooltip.hover.right.body="'Copy to clipboard'"
                 type="button"
                 class="jm-icon-btn cyan jm-mini-copy"
                 aria-label="Copy payment address"
@@ -182,7 +182,7 @@
           <template #cell(paymentAddrUtxoCount)="{ item }">
             <span
               v-if="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 0"
-              v-b-tooltip.hover.bottom.body="{ title: `${(item as WalletItem).paymentAddrUtxoCount} unspent UTxO(s)`, variant: 'secondary' }"
+              v-b-tooltip.hover.bottom.body="`${(item as WalletItem).paymentAddrUtxoCount} unspent UTxO(s)`"
               class="jm-pill jm-mono jm-utxo-pill"
               :class="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 20 ? 'jm-pill-amber' : 'jm-pill-slate'"
             >
@@ -207,7 +207,7 @@
               >
                 <button
                   v-if="canSend(item)"
-                  v-b-tooltip.hover.bottom.body="{ title: 'Send', variant: 'success' }"
+                  v-b-tooltip.hover.bottom.body="'Send'"
                   type="button"
                   class="jm-icon-btn emerald jm-balance-action-send"
                   aria-label="Send ADA"
@@ -220,7 +220,7 @@
                 </button>
                 <button
                   v-if="canDefragment(item)"
-                  v-b-tooltip.hover.bottom.body="{ title: 'Defragment UTxOs', variant: 'info' }"
+                  v-b-tooltip.hover.bottom.body="'Defragment UTxOs'"
                   type="button"
                   class="jm-icon-btn cyan jm-balance-action-defrag"
                   aria-label="Defragment UTxOs"
@@ -263,7 +263,7 @@
               <span class="jm-addr-chip jm-mono">{{ String(value).substring(0, 15) }}...</span>
               <span
                 v-if="balanceReady(item) && item.stakingAddrRegistered === true"
-                v-b-tooltip.hover.bottom.body="{ title: 'Registered on chain. Click to de-register.', variant: 'success' }"
+                v-b-tooltip.hover.bottom.body="'Registered on chain. Click to de-register.'"
                 class="jm-pill jm-pill-emerald clickable"
                 @click="deregisterStakingAddress(item.name)"
               >
@@ -275,7 +275,7 @@
               </span>
               <span
                 v-if="balanceReady(item) && item.stakingAddrRegistered === false"
-                v-b-tooltip.hover.bottom.body="{ title: 'Not registered on chain. Click to register.', variant: 'warning' }"
+                v-b-tooltip.hover.bottom.body="'Not registered on chain. Click to register.'"
                 class="jm-pill jm-pill-amber clickable"
                 @click="registerStakingAddress(item.name)"
               >
@@ -318,7 +318,7 @@
               >
                 <button
                   v-if="canClaim(item)"
-                  v-b-tooltip.hover.bottom.body="{ title: 'Claim Rewards', variant: 'success' }"
+                  v-b-tooltip.hover.bottom.body="'Claim Rewards'"
                   type="button"
                   class="jm-icon-btn emerald jm-rewards-action-claim"
                   aria-label="Claim Rewards"
@@ -331,7 +331,7 @@
                 </button>
                 <BFormCheckbox
                   v-if="canClaim(item)"
-                  v-b-tooltip.hover.bottom.body="{ title: 'Select for multi-claim', variant: 'info' }"
+                  v-b-tooltip.hover.bottom.body="'Select for multi-claim'"
                   :model-value="selectedClaimIds.has(item.id)"
                   class="rewards-checkbox jm-rewards-action-select"
                   @update:model-value="toggleClaimSelection(item.id)"
@@ -342,7 +342,7 @@
 
           <template #cell(edit)="{ item }">
             <button
-              v-b-tooltip.hover.left.body="{ title: 'Delete this Entry', variant: 'danger' }"
+              v-b-tooltip.hover.left.body="'Delete this Entry'"
               type="button"
               class="jm-icon-btn rose"
               aria-label="Delete this Entry"
@@ -418,7 +418,7 @@
           label="Fees Account"
           label-for="staking-fees-account-select"
           label-cols-md="3"
-          label-align="right"
+          label-align="end"
         >
           <BFormSelect
             v-model="stakingAddressForm.stakingFeesAccount"

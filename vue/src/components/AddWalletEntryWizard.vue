@@ -35,12 +35,11 @@
           >
             <BFormInput
               id="name-input"
-              v-model="formWallet.name"
+              v-model.trim="formWallet.name"
               :state="nameState"
               aria-describedby="name-input-live-feedback"
               placeholder="e.g. tickr_owner, funds, etc..."
               class="jm-mono"
-              trim
             />
             <BFormInvalidFeedback id="name-input-live-feedback">
               Enter at least 3 letters with no spaces
@@ -87,12 +86,11 @@
           >
             <BFormInput
               id="address-input"
-              v-model="formWallet.paymentAddr"
+              v-model.trim="formWallet.paymentAddr"
               :state="paymentAddrState"
               aria-describedby="address-input-live-feedback"
               placeholder="e.g. addr1v805z8cn8z...xrrqj4t30l"
               class="jm-mono"
-              trim
             />
             <BFormInvalidFeedback id="address-input-live-feedback">
               Wallet address that can only receive payments or monitor funds it holds

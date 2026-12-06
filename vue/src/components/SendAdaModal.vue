@@ -108,7 +108,7 @@
               label="Coin Selection"
               label-for="wallet-selection-mode"
               label-cols-md="3"
-              label-align-md="right"
+              label-align-md="end"
               class="mb-1"
             >
               <BFormRadioGroup
@@ -222,12 +222,11 @@
               class="mb-3"
             >
               <BCardHeader
-                header-tag="header"
+                tag="header"
                 class="p-0"
                 role="tab"
               >
                 <BButton
-                  block
                   :variant="headerVariant(index, toAccount)"
                   class="text-start d-flex align-items-center justify-content-between w-100 p-2 px-3 text-wrap"
                   @click="toggleAccordion(index)"
@@ -263,7 +262,7 @@
                   <BFormGroup
                     label="Currency"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-3"
                   >
                     <BFormSelect
@@ -277,7 +276,7 @@
                   <BFormGroup
                     label="Destination"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-3"
                   >
                     <BFormRadioGroup
@@ -302,7 +301,7 @@
                     v-show="toAccount.destination === 'account'"
                     label="To Account"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-3"
                   >
                     <BFormSelect
@@ -325,15 +324,14 @@
                     v-show="toAccount.destination === 'address'"
                     label="To Address"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-3"
                   >
                     <BFormInput
-                      v-model="toAccount.address"
+                      v-model.trim="toAccount.address"
                       :state="addressState(toAccount)"
                       placeholder="e.g. addr1v805z8cn8z...xrrqj4t30l"
                       class="jm-mono"
-                      trim
                     />
                     <BFormInvalidFeedback>Enter a valid wallet address.</BFormInvalidFeedback>
                   </BFormGroup>
@@ -341,7 +339,7 @@
                   <BFormGroup
                     label="Entry Type"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-3"
                   >
                     <BFormRadioGroup
@@ -366,15 +364,14 @@
                     v-show="toAccount.type === 'amount'"
                     label="Amount"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-3"
                   >
                     <BFormInput
-                      v-model="toAccount.amount"
+                      v-model.trim="toAccount.amount"
                       :state="amountState(index, toAccount.amount, toAccount.currency)"
                       :placeholder="amountPlaceholder(toAccount.currency)"
                       class="jm-mono"
-                      trim
                     />
                     <BFormInvalidFeedback>
                       Enter an amount between {{ minAmountLabel(toAccount.currency) }} and {{ amountRemainingLabel(index, toAccount.currency) }}
@@ -385,7 +382,7 @@
                     v-show="toAccount.type === 'percent'"
                     label="Percent"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-3"
                   >
                     <BFormInput
@@ -410,12 +407,11 @@
               class="mb-1"
             >
               <BCardHeader
-                header-tag="header"
+                tag="header"
                 class="p-1"
                 role="tab"
               >
                 <BButton
-                  block
                   :variant="metadataState ? 'outline-success' : 'outline-danger'"
                   class="text-start d-flex align-items-center justify-content-between w-100 p-2 px-3"
                   @click="toggleMetadata"
@@ -431,14 +427,13 @@
               <BCollapse
                 id="accordion-metadata"
                 v-model="metadataOpen"
-                accordion="accounts-accordion"
                 role="tabpanel"
               >
                 <BCardBody>
                   <BFormGroup
                     label="Metadata"
                     label-cols-md="3"
-                    label-align-md="right"
+                    label-align-md="end"
                     class="mb-0"
                   >
                     <BFormTextarea

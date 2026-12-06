@@ -334,7 +334,7 @@
 
                 <td class="text-end">
                   <button
-                    v-b-tooltip.hover.left="{ title: 'Host Details & Edit', variant: 'warning' }"
+                    v-b-tooltip.hover.left="'Host Details & Edit'"
                     type="button"
                     class="jm-icon-btn amber"
                     aria-label="View or Edit this Host"

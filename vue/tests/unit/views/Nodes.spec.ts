@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { createBootstrap, vBTooltip } from 'bootstrap-vue-next'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import Nodes from '@/views/Nodes.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
@@ -22,7 +23,7 @@ function makeStatEvent(overrides: Partial<NodeStatEvent> & Pick<NodeStatEvent, '
 }
 
 const wrappers: { unmount: () => void }[] = []
-afterEach(() => { wrappers.splice(0).forEach(item => item.unmount()); vi.restoreAllMocks() })
+afterEach(() => { wrappers.splice(0).forEach(item => item.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks() })
 type NodeState = {
   poolChangeFeeAccount: number | null
   editMetadataForm: { name: string }
@@ -332,5 +333,49 @@ describe('KES Pending Restart indicator', () => {
     expect(vm.isKesPendingRestart(store.displayNodes[0])).toBe(false)
     expect(vm.kesPillClass(futureExpiry, store.displayNodes[0])).toBe('jm-pill-emerald')
     expect(wrapper.text()).not.toContain('Pending Restart')
+  })
+
+  it('renders plain tooltip text on node role pills and action buttons without leaked variant attributes', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [{ id: 2, hostname: 'prod-1.internal' }] as unknown as typeof store.hosts
+    store.nodes = [{
+      id: 1,
+      name: 'alpha-core',
+      type: 'core',
+      hostId: 2,
+      poolId: 'pool1alphacore000000000000000000000000',
+      color: '#38bdf8',
+      kesExpireTimeSec: Math.floor(Date.now() / 1000) + 30 * 86400
+    }] as unknown as typeof store.nodes
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Nodes, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': true,
+          LeiosKeyPanel: true,
+          AddNodeWizard: true,
+          GovernanceVoteModal: true
+        },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    wrapper.find('button[aria-label="Edit Metadata"]').element.dispatchEvent(new Event('pointerenter'))
+    await flushPromises()
+
+    const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
+    expect(tooltips.some(el => el.textContent?.trim() === 'Core Node')).toBe(true)
+    expect(tooltips.some(el => el.textContent?.trim() === 'Edit Metadata')).toBe(true)
+    for (const tooltip of tooltips) {
+      expect(tooltip.getAttribute('variant')).toBeNull()
+    }
   })
 })
