@@ -332,4 +332,90 @@ describe('wallet', () => {
 
     wrapper.unmount()
   })
+
+  it('prompts for Encrypted Key Archive (jormanager_backup.tar.age), surfaces HTTP 401 and 500 inline in SpendingPasswordConfirmModal, and downloads Blob on 200', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    const modalStore = useSpendingPasswordModalStore()
+    store.connected = true
+    vi.spyOn(store, 'fetchWalletItems').mockImplementation(() => {})
+    const windowOpenSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:wallet-backup')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    let clickedDownloadName = ''
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedDownloadName = this.download
+    })
+
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mount(Wallet, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        components: { FontAwesomeIcon },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    const passwordModal = mount(SpendingPasswordConfirmModal, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        components: { FontAwesomeIcon }
+      }
+    })
+    await flushPromises()
+
+    const saveBackupBtn = wrapper.findAll('button').find(btn => btn.text().includes('Save Backup'))!
+    await saveBackupBtn.trigger('click')
+    await flushPromises()
+
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.actionLabel).toBe('Download Key Backup')
+    expect(modalStore.targetLabel).toBe('Encrypted Key Archive (jormanager_backup.tar.age)')
+
+    // 1. HTTP 401 keeps SpendingPasswordConfirmModal open and shows inline password error
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'INVALID_PASSWORD', message: 'Invalid spending password!' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    await expect(modalStore.submitPassword('bad-password')).resolves.toBe(false)
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.errorKind).toBe('password')
+    expect(document.querySelector('[data-testid="spending-password-error"]')?.textContent).toContain('Invalid spending password!')
+
+    // 2. HTTP 500 keeps SpendingPasswordConfirmModal open and shows inline server error
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'BACKUP_FAILED', message: 'Failed to generate key backup archive.' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    await expect(modalStore.submitPassword('correct-password')).resolves.toBe(false)
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(true)
+    expect(modalStore.errorKind).toBe('server')
+    expect(document.querySelector('[data-testid="spending-password-error"]')?.textContent).toContain('Failed to generate key backup archive.')
+
+    // 3. HTTP 200 triggers jormanager_backup.tar.age Blob download and closes modal
+    fetchMock.mockResolvedValueOnce(
+      new Response(new Uint8Array([0x61, 0x67, 0x65]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream' }
+      })
+    )
+    await expect(modalStore.submitPassword('correct-password')).resolves.toBe(true)
+    await flushPromises()
+    expect(clickedDownloadName).toBe('jormanager_backup.tar.age')
+    expect(windowOpenSpy).not.toHaveBeenCalled()
+    expect(modalStore.isVisible).toBe(false)
+
+    passwordModal.unmount()
+    wrapper.unmount()
+  })
 })

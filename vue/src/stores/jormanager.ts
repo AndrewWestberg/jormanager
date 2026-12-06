@@ -410,7 +410,7 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     backupDownloadUrl(): string {
-      return '/jormanager_backup.zip'
+      return '/jormanager_backup.tar.age'
     },
 
     blocksCount: (state): number => state.blocks.length,
@@ -1034,18 +1034,6 @@ export const useJorManagerStore = defineStore('jormanager', {
           }
           break
         }
-        case 'backup': {
-          if (message.data) {
-            const token = String(message.data)
-            window.open(`${this.backupDownloadUrl}?token=${token}`, '_jm_download')
-            this.settleLegacyRequest('backup', { data: token })
-          } else {
-            const errMessage = message.exception?.message || 'Operation failed'
-            this.toastError = { title: 'Download Backup Error', message: errMessage }
-            this.settleLegacyRequest('backup', { error: errMessage, code: message.exception?.code })
-          }
-          break
-        }
         case 'updatenodecolor':
           if (message.data) {
             this.toastSuccess = { title: 'Update Color...', message: message.data as string }
@@ -1645,7 +1633,90 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     downloadBackup(spendingPassword: string): Promise<string> {
-      return this.legacyStompRequest('/jormanager/backup', 'backup', spendingPassword)
+      const filename = 'jormanager_backup.tar.age'
+      const promise = (async (): Promise<string> => {
+        let response: Response
+        try {
+          response = await fetch(this.backupDownloadUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/octet-stream, application/json'
+            },
+            body: JSON.stringify({ spendingPassword })
+          })
+        } catch (err) {
+          const message = err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Network error while requesting key backup.'
+          this.toastError = { title: 'Download Backup Error', message }
+          throw err instanceof Error ? err : new Error(message)
+        }
+
+        if (!response.ok) {
+          let errorMessage = ''
+          let errorCode: string | undefined
+          const contentType = response.headers.get('content-type') || ''
+          try {
+            if (contentType.includes('application/json')) {
+              const payload = (await response.json()) as { message?: unknown; code?: unknown }
+              if (typeof payload?.message === 'string' && payload.message.trim()) {
+                errorMessage = payload.message.trim()
+              }
+              if (typeof payload?.code === 'string' && payload.code.trim()) {
+                errorCode = payload.code.trim()
+              }
+            } else {
+              const text = (await response.text()).trim()
+              if (text && !text.startsWith('<')) {
+                errorMessage = text
+              }
+            }
+          } catch {
+            // Fall back to HTTP status message below
+          }
+
+          const isUnauthorized = response.status === 401 || response.status === 403
+          if (!errorMessage) {
+            errorMessage = isUnauthorized
+              ? 'Invalid spending password!'
+              : `Failed to download key backup (HTTP ${response.status}).`
+          }
+          const error = new Error(errorMessage) as Error & { code?: string; status?: number }
+          error.code = errorCode || (isUnauthorized ? 'UNAUTHORIZED' : 'SERVER_ERROR')
+          error.status = response.status
+          this.toastError = { title: 'Download Backup Error', message: errorMessage }
+          throw error
+        }
+
+        const blob = await response.blob()
+        if (blob.size === 0) {
+          const emptyMessage = 'Received empty key backup archive from server.'
+          this.toastError = { title: 'Download Backup Error', message: emptyMessage }
+          const emptyError = new Error(emptyMessage) as Error & { code?: string }
+          emptyError.code = 'SERVER_ERROR'
+          throw emptyError
+        }
+
+        const objectUrl = URL.createObjectURL(blob)
+        try {
+          const anchor = document.createElement('a')
+          anchor.href = objectUrl
+          anchor.download = filename
+          anchor.rel = 'noopener'
+          anchor.style.display = 'none'
+          document.body.appendChild(anchor)
+          anchor.click()
+          document.body.removeChild(anchor)
+        } finally {
+          window.setTimeout(() => {
+            URL.revokeObjectURL(objectUrl)
+          }, 0)
+        }
+
+        return filename
+      })()
+      return toSafeActionPromise(promise)
     },
 
     updateNodeColor(updateColorForm: unknown) {
