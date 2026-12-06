@@ -765,7 +765,7 @@ async function backupClicked() {
   await modalStore.requestConfirmation({
     action: 'backup',
     actionLabel: 'Download Key Backup',
-    targetLabel: 'Encrypted Key Archive (jormanager_backup.zip)',
+    targetLabel: 'Encrypted Key Archive (jormanager_backup.tar.age)',
     summaryLabel: 'Archive Scope',
     summaryValue: `Export ${walletItems.value.length} wallet entr${walletItems.value.length === 1 ? 'y' : 'ies'} & pool keys`,
     summaryTone: 'amber',

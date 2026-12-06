@@ -166,4 +166,45 @@ test.describe('Interactive Mission Control modals, wizards, and spending-passwor
     await expect(page.getByRole('heading', { name: 'Wallet & Treasury' })).toBeVisible()
     await expect(page.getByRole('region', { name: 'Wallet Entries' })).toContainText('ops_reserve')
   })
+
+  test('downloads encrypted jormanager_backup.tar.age via Blob and surfaces HTTP 401/500 errors inline in SpendingPasswordConfirmModal', async ({
+    page,
+    jormanager
+  }) => {
+    void jormanager
+    await page.goto('/wallet')
+    await expect(page.getByRole('heading', { name: 'Wallet & Treasury' })).toBeVisible()
+
+    const spModal = page.locator('#modal-spending-password-confirm')
+    await page.getByRole('button', { name: 'Save Backup' }).click()
+    await expect(spModal).toBeVisible()
+    await expect(spModal.getByTestId('spending-password-action')).toHaveText('Download Key Backup')
+    await expect(spModal.getByTestId('spending-password-target')).toHaveText(
+      'Encrypted Key Archive (jormanager_backup.tar.age)'
+    )
+
+    // HTTP 401 wrong password stays in modal with inline error
+    await spModal.locator('#spending-password-input').fill('wrong-backup-password')
+    await spModal.locator('#modal-confirm').click()
+    await expect(spModal.getByTestId('spending-password-error')).toContainText(
+      'Invalid spending password!'
+    )
+    await expect(spModal).toBeVisible()
+
+    // HTTP 500 server error stays in modal with inline error
+    await spModal.locator('#spending-password-input').fill('__simulate_500__')
+    await spModal.locator('#modal-confirm').click()
+    await expect(spModal.getByTestId('spending-password-error')).toContainText(
+      'Failed to generate key backup archive.'
+    )
+    await expect(spModal).toBeVisible()
+
+    // Valid password triggers jormanager_backup.tar.age Blob download and closes modal
+    const downloadPromise = page.waitForEvent('download')
+    await spModal.locator('#spending-password-input').fill(VALID_SPENDING_PASSWORD)
+    await spModal.locator('#modal-confirm').click()
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toBe('jormanager_backup.tar.age')
+    await expect(spModal).toBeHidden()
+  })
 })
