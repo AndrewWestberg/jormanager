@@ -659,6 +659,152 @@ class LedgerPruningIntegrationTest {
             }
         }
 
+    @Test
+    fun archivalPruningUsesIndexesAndMonitorStopCancelsActivePostgresStatementCleanly() =
+        withDatabase { dataSource, _ ->
+            // Verify all 7 indexes from 052-archival-prune-indexes.xml exist and match archival SQL predicates
+            val expectedIndexes = setOf(
+                "ix_chain_inclusions_network_slot_id",
+                "ix_transaction_members_parent_id",
+                "ix_derived_account_governance_states_inclusion",
+                "ix_derived_account_governance_states_member",
+                "ix_reversible_changes_prior_inclusion",
+                "ix_reversible_changes_prior_member",
+                "ix_leios_content_references_batch",
+            )
+            val existingIndexes =
+                transaction {
+                    val conn = TransactionManager.current().connection.connection as Connection
+                    val names = HashSet<String>()
+                    conn
+                        .prepareStatement("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
+                        .use { stmt ->
+                            stmt.executeQuery().use { rs ->
+                                while (rs.next()) names += rs.getString(1)
+                            }
+                        }
+                    names
+                }
+            assertThat(existingIndexes).containsAtLeastElementsIn(expectedIndexes)
+
+            // With enable_seqscan = off, PostgreSQL can only pick a partial index if the SQL predicates strictly imply it
+            fun explainWithIndexesOnly(
+                sql: String,
+                bind: (java.sql.PreparedStatement, Connection) -> Unit = { _, _ -> },
+            ): String =
+                transaction {
+                    val conn = TransactionManager.current().connection.connection as Connection
+                    conn.createStatement().use { it.execute("SET LOCAL enable_seqscan = off") }
+                    conn.prepareStatement("EXPLAIN (FORMAT TEXT) $sql").use { stmt ->
+                        bind(stmt, conn)
+                        stmt.executeQuery().use { rs ->
+                            buildString {
+                                while (rs.next()) appendLine(rs.getString(1))
+                            }
+                        }
+                    }
+                }
+
+            val ledgerUtxoNullPlan =
+                explainWithIndexesOnly(
+                    "UPDATE ledger_utxos SET output_occurrence_id = NULL WHERE output_occurrence_id IS NOT NULL AND output_occurrence_id = ANY(?)",
+                ) { stmt, conn ->
+                    val arr = conn.createArrayOf("bigint", arrayOf(1L, 2L))
+                    stmt.setArray(1, arr)
+                }
+            assertThat(ledgerUtxoNullPlan).contains("uq_projection_occurrence")
+
+            val inputOccNullPlan =
+                explainWithIndexesOnly(
+                    "UPDATE input_occurrences SET resolved_output_id = NULL WHERE resolved_output_id IS NOT NULL AND resolved_output_id = ANY(?)",
+                ) { stmt, conn ->
+                    val arr = conn.createArrayOf("bigint", arrayOf(1L, 2L))
+                    stmt.setArray(1, arr)
+                }
+            assertThat(inputOccNullPlan).contains("ix_input_occurrences_resolved_output")
+
+            val derivedMemberPlan =
+                explainWithIndexesOnly(
+                    "UPDATE derived_account_governance_states SET member_id = NULL WHERE member_id IS NOT NULL AND member_id = ANY(?)",
+                ) { stmt, conn ->
+                    val arr = conn.createArrayOf("bigint", arrayOf(1L, 2L))
+                    stmt.setArray(1, arr)
+                }
+            assertThat(derivedMemberPlan).contains("ix_derived_account_governance_states_member")
+
+            val reversiblePriorMemberPlan =
+                explainWithIndexesOnly(
+                    "UPDATE reversible_changes SET prior_member_id = NULL WHERE prior_member_id IS NOT NULL AND prior_member_id = ANY(?)",
+                ) { stmt, conn ->
+                    val arr = conn.createArrayOf("bigint", arrayOf(1L, 2L))
+                    stmt.setArray(1, arr)
+                }
+            assertThat(reversiblePriorMemberPlan).contains("ix_reversible_changes_prior_member")
+
+            val reversiblePriorInclusionPlan =
+                explainWithIndexesOnly(
+                    "DELETE FROM reversible_changes WHERE prior_inclusion_id IS NOT NULL AND prior_inclusion_id = ANY(?)",
+                ) { stmt, conn ->
+                    val arr = conn.createArrayOf("bigint", arrayOf(1L, 2L))
+                    stmt.setArray(1, arr)
+                }
+            assertThat(reversiblePriorInclusionPlan).contains("ix_reversible_changes_prior_inclusion")
+
+            val leiosBatchPlan =
+                explainWithIndexesOnly(
+                    "UPDATE leios_content_references SET batch_id = NULL WHERE batch_id IS NOT NULL AND batch_id = ANY(?)",
+                ) { stmt, conn ->
+                    val arr = conn.createArrayOf("bigint", arrayOf(1L, 2L))
+                    stmt.setArray(1, arr)
+                }
+            assertThat(leiosBatchPlan).contains("ix_leios_content_references_batch")
+
+            // Verify real PostgreSQL Statement.cancel() aborts an active blocking statement via LedgerPruneMonitor.stop()
+            val queryStarted = CountDownLatch(1)
+            val service = mockk<LedgerPruningService>()
+            every { service.pruneOnce(any(), any()) } answers {
+                val cancellation = firstArg<PruneCancellation>()
+                transaction {
+                    val conn = TransactionManager.current().connection.connection as Connection
+                    conn.prepareStatement("SELECT pg_sleep(30)").use { stmt ->
+                        queryStarted.countDown()
+                        cancellation.withCancellableStatement(stmt) { it.executeQuery() }.use { rs ->
+                            rs.next()
+                        }
+                    }
+                }
+                LedgerPruningService.SweepResult(
+                    skipped = false,
+                    networksEvaluated = 1,
+                    spentUtxosDeleted = 0L,
+                    orphanedAddressesDeleted = 0L,
+                    vacuumCompleted = false,
+                    durationMillis = 0L,
+                )
+            }
+
+            val monitor = LedgerPruneMonitor(
+                ledgerPruningService = service,
+                enabled = true,
+                initialDelayMs = 0L,
+                intervalMs = 60_000L,
+            )
+            monitor.start()
+            assertThat(queryStarted.await(5, TimeUnit.SECONDS)).isTrue()
+            // Give pg_sleep a moment to enter active execution on the backend
+            Thread.sleep(150L)
+
+            val stopped = CountDownLatch(1)
+            val stopStartedNanos = System.nanoTime()
+            monitor.stop { stopped.countDown() }
+
+            assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue()
+            val elapsedMs = (System.nanoTime() - stopStartedNanos) / 1_000_000L
+            assertThat(elapsedMs).isLessThan(5_000L)
+            assertThat(monitor.isRunning).isFalse()
+            assertThat((dataSource as HikariDataSource).hikariPoolMXBean.activeConnections).isEqualTo(0)
+        }
+
     private data class StorageSizes(
         val databaseBytes: Long,
         val ledgerTablesBytes: Long,

@@ -11,6 +11,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import java.math.BigDecimal
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
+import kotlinx.coroutines.CancellationException
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.select
@@ -31,6 +32,8 @@ class LedgerPruningService(
     private val inactivityMinutes: Long = DEFAULT_INACTIVITY_MINUTES,
     @param:Value("\${jormanager.ledger.prune.batch-size:${LedgerRepository.DEFAULT_PRUNE_BATCH_SIZE}}")
     private val batchSize: Int = LedgerRepository.DEFAULT_PRUNE_BATCH_SIZE,
+    @param:Value("\${jormanager.ledger.prune.archival-batch-size:${LedgerRepository.DEFAULT_ARCHIVAL_PRUNE_BATCH_SIZE}}")
+    private val archivalBatchSize: Int = LedgerRepository.DEFAULT_ARCHIVAL_PRUNE_BATCH_SIZE,
     @param:Value("\${jormanager.ledger.prune.vacuum-enabled:true}")
     private val vacuumEnabled: Boolean = true,
     @param:Value("\${jormanager.ledger.prune.archival-enabled:false}")
@@ -64,9 +67,15 @@ class LedgerPruningService(
         require(batchSize > 0) {
             "batchSize ($batchSize) must be positive"
         }
+        require(archivalBatchSize > 0) {
+            "archivalBatchSize ($archivalBatchSize) must be positive"
+        }
     }
 
-    fun pruneOnce(onBatchCompleted: () -> Unit = {}): SweepResult {
+    fun pruneOnce(
+        cancellation: PruneCancellation = PruneCancellation(),
+        onBatchCompleted: () -> Unit = {},
+    ): SweepResult {
         if (!running.compareAndSet(false, true)) {
             log.debug { "Skipping ledger pruning sweep because another sweep is already in progress" }
             return SweepResult(
@@ -78,14 +87,20 @@ class LedgerPruningService(
                 durationMillis = 0L,
             )
         }
+        val checkpoint: () -> Unit = {
+            cancellation.checkCancelled()
+            onBatchCompleted()
+        }
         val startedNanos = System.nanoTime()
         return try {
+            checkpoint()
             val slotLengthsByNetwork = resolveNetworkSlotLengths()
+            checkpoint()
             val syncedNetworks = readSyncedNetworkSlots()
             var spentDeleted = 0L
             var archivalPruned = 0L
             for ((network, completeSlot) in syncedNetworks) {
-                onBatchCompleted()
+                checkpoint()
                 val slotLengthSeconds = slotLengthsByNetwork[network] ?: DEFAULT_SLOT_LENGTH_SECONDS
                 val beforeSlot = beforeSlotFor(completeSlot, inactivityMinutes, slotLengthSeconds)
                 if (beforeSlot != null) {
@@ -93,7 +108,8 @@ class LedgerPruningService(
                         network = network,
                         beforeSlot = beforeSlot,
                         batchSize = batchSize,
-                        onBatchCompleted = onBatchCompleted,
+                        onBatchCompleted = checkpoint,
+                        cancellation = cancellation,
                     )
                 }
                 if (archivalPruningEnabled) {
@@ -102,35 +118,38 @@ class LedgerPruningService(
                         archivalPruned += LedgerRepository.pruneArchivalHistory(
                             network = network,
                             beforeSlot = archivalBeforeSlot,
-                            batchSize = batchSize,
-                            onBatchCompleted = onBatchCompleted,
+                            batchSize = archivalBatchSize,
+                            onBatchCompleted = checkpoint,
+                            cancellation = cancellation,
                         )
                     }
                 }
             }
             var legacyDeleted = 0L
             if (legacyPruningEnabled && hasCompleteNetwork()) {
-                onBatchCompleted()
+                checkpoint()
                 legacyDeleted = LedgerRepository.pruneLegacyUnassignedUtxos(
                     batchSize = batchSize,
-                    onBatchCompleted = onBatchCompleted,
+                    onBatchCompleted = checkpoint,
+                    cancellation = cancellation,
                 )
             }
-            onBatchCompleted()
+            checkpoint()
             val orphansDeleted = LedgerRepository.pruneOrphanedAddresses(
                 batchSize = batchSize,
-                onBatchCompleted = onBatchCompleted,
+                onBatchCompleted = checkpoint,
+                cancellation = cancellation,
             )
             val shouldVacuum = vacuumEnabled && (spentDeleted > 0L || orphansDeleted > 0L || legacyDeleted > 0L)
             val vacuumed = if (shouldVacuum) {
-                onBatchCompleted()
-                vacuumLedgerTables()
+                checkpoint()
+                vacuumLedgerTables(cancellation)
             } else {
                 false
             }
             if (vacuumEnabled && archivalPruned > 0L) {
-                onBatchCompleted()
-                vacuumArchivalTables()
+                checkpoint()
+                vacuumArchivalTables(cancellation)
             }
             val elapsedMillis = (System.nanoTime() - startedNanos) / 1_000_000L
             if (spentDeleted > 0L || orphansDeleted > 0L || archivalPruned > 0L || legacyDeleted > 0L) {
@@ -161,6 +180,8 @@ class LedgerPruningService(
         val result = LinkedHashMap<String, Long>()
         val nodes = try {
             nodeRepository.findAll().filterNot { it.isDeleted }.sortedByDescending { it.isDefault }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             log.warn(e) { "Unable to enumerate nodes for slot length resolution; falling back to ${DEFAULT_SLOT_LENGTH_SECONDS}s" }
             return emptyMap()
@@ -175,6 +196,8 @@ class LedgerPruningService(
                 if (genesis.slotLength > 0L) {
                     result[key] = genesis.slotLength
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 log.warn(e) { "Unable to resolve Shelley slotLength for node ${node.id}; using default if needed" }
             }
@@ -194,8 +217,9 @@ class LedgerPruningService(
                 .map { it[SyncStatesTable.network] to it[ChainInclusionsTable.slot] }
         }
 
-    internal fun vacuumLedgerTables(): Boolean =
+    internal fun vacuumLedgerTables(cancellation: PruneCancellation = PruneCancellation()): Boolean =
         try {
+            cancellation.checkCancelled()
             dataSource.connection.use { connection ->
                 val previousAutoCommit = connection.autoCommit
                 try {
@@ -204,9 +228,15 @@ class LedgerPruningService(
                         connection.autoCommit = true
                     }
                     connection.createStatement().use { statement ->
-                        statement.execute("VACUUM (ANALYZE) ledger_utxo_assets")
-                        statement.execute("VACUUM (ANALYZE) ledger_utxos")
-                        statement.execute("VACUUM (ANALYZE) ledger")
+                        listOf(
+                            "ledger_utxo_assets",
+                            "ledger_utxos",
+                            "ledger",
+                        ).forEach { table ->
+                            cancellation.withCancellableStatement(statement) {
+                                it.execute("VACUUM (ANALYZE) $table")
+                            }
+                        }
                     }
                     true
                 } finally {
@@ -215,7 +245,12 @@ class LedgerPruningService(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            if (cancellation.isCancelled && PruneCancellation.isQueryCancelled(e)) {
+                throw CancellationException("Ledger VACUUM cancelled", e)
+            }
             log.warn(e) { "Non-blocking VACUUM (ANALYZE) after ledger pruning did not complete" }
             false
         }
@@ -229,8 +264,9 @@ class LedgerPruningService(
                 .any()
         }
 
-    internal fun vacuumArchivalTables(): Boolean =
+    internal fun vacuumArchivalTables(cancellation: PruneCancellation = PruneCancellation()): Boolean =
         try {
+            cancellation.checkCancelled()
             dataSource.connection.use { connection ->
                 val previousAutoCommit = connection.autoCommit
                 try {
@@ -251,7 +287,9 @@ class LedgerPruningService(
                             "transaction_batches",
                             "chain_inclusions",
                         ).forEach { table ->
-                            statement.execute("VACUUM (ANALYZE) $table")
+                            cancellation.withCancellableStatement(statement) {
+                                it.execute("VACUUM (ANALYZE) $table")
+                            }
                         }
                     }
                     true
@@ -261,7 +299,12 @@ class LedgerPruningService(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            if (cancellation.isCancelled && PruneCancellation.isQueryCancelled(e)) {
+                throw CancellationException("Archival VACUUM cancelled", e)
+            }
             log.warn(e) { "Non-blocking VACUUM (ANALYZE) after archival pruning did not complete" }
             false
         }
