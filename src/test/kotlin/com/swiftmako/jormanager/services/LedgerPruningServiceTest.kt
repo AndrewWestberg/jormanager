@@ -4,12 +4,17 @@ import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.monitors.LedgerPruneMonitor
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
+import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.spring.config.Configuration
 import io.mockk.every
 import io.mockk.mockk
 import java.math.BigDecimal
+import java.sql.Array as SqlArray
 import java.sql.Connection
+import java.sql.DatabaseMetaData
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Statement
 import java.util.concurrent.CountDownLatch
@@ -19,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
 import kotlinx.coroutines.CancellationException
+import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
@@ -384,5 +391,94 @@ class LedgerPruningServiceTest {
         worker.join(3_000L)
 
         assertThat(overlapSkipped.get()).isTrue()
+    }
+
+    @Test
+    fun pruneArchivalHistoryDeletesChildTransactionMembersBeforeParentsWithoutNullingParentId() {
+        val executedUpdates = mutableListOf<String>()
+        val sqlArray = mockk<SqlArray>(relaxed = true)
+
+        fun singleLongResultSet(values: List<Long>): ResultSet {
+            val rs = mockk<ResultSet>(relaxed = true)
+            var index = -1
+            every { rs.next() } answers {
+                index++
+                index < values.size
+            }
+            every { rs.getLong(1) } answers { values[index] }
+            return rs
+        }
+
+        val metadata = mockk<DatabaseMetaData>(relaxed = true)
+        every { metadata.url } returns "jdbc:postgresql://localhost:5432/test"
+        every { metadata.driverName } returns "PostgreSQL JDBC Driver"
+        every { metadata.databaseProductName } returns "PostgreSQL"
+        every { metadata.databaseMajorVersion } returns 16
+        every { metadata.databaseMinorVersion } returns 0
+        every { metadata.driverVersion } returns "42.7"
+        every { metadata.storesLowerCaseIdentifiers() } returns true
+        every { metadata.storesMixedCaseIdentifiers() } returns false
+        every { metadata.storesUpperCaseIdentifiers() } returns false
+        every { metadata.supportsMixedCaseIdentifiers() } returns false
+        every { metadata.supportsMixedCaseQuotedIdentifiers() } returns true
+        every { metadata.identifierQuoteString } returns "\""
+        every { metadata.sqlKeywords } returns ""
+        every { metadata.extraNameCharacters } returns ""
+
+        val connection = mockk<Connection>(relaxed = true)
+        every { connection.metaData } returns metadata
+        every { connection.autoCommit } returns false
+        every { connection.isClosed } returns false
+        every { connection.createArrayOf(any(), any()) } returns sqlArray
+        every { connection.prepareStatement(any()) } answers {
+            val sql = firstArg<String>().trim()
+            val stmt = mockk<PreparedStatement>(relaxed = true)
+            every { stmt.executeQuery() } answers {
+                when {
+                    sql.startsWith("WITH protected AS") -> singleLongResultSet(listOf(100L))
+                    sql.startsWith("SELECT id FROM transaction_batches") -> singleLongResultSet(listOf(200L))
+                    sql.startsWith("SELECT id FROM transaction_members") -> singleLongResultSet(listOf(300L, 301L))
+                    sql.startsWith("SELECT id FROM output_occurrences") -> singleLongResultSet(listOf(400L))
+                    else -> singleLongResultSet(emptyList())
+                }
+            }
+            every { stmt.executeUpdate() } answers {
+                executedUpdates += sql
+                if (sql.startsWith("DELETE FROM chain_inclusions")) 1 else 0
+            }
+            stmt
+        }
+
+        val dataSource = mockk<DataSource>()
+        every { dataSource.connection } returns connection
+
+        val db = Database.connect(dataSource)
+        try {
+            val pruned = LedgerRepository.pruneArchivalHistory(
+                network = "mainnet",
+                beforeSlot = BigDecimal.valueOf(500L),
+                minRetainedInclusions = 1,
+                batchSize = 10,
+            )
+            assertThat(pruned).isEqualTo(1L)
+        } finally {
+            TransactionManager.closeAndUnregister(db)
+        }
+
+        // Must never UPDATE transaction_members.parent_id to NULL (violates transaction_members_check and uq_batch_parent)
+        assertThat(executedUpdates.none { it.startsWith("UPDATE transaction_members") }).isTrue()
+
+        val deleteChildrenIndex = executedUpdates.indexOf(
+            "DELETE FROM transaction_members WHERE batch_id = ANY(?) AND parent_id IS NOT NULL",
+        )
+        val deleteParentsIndex = executedUpdates.indexOf(
+            "DELETE FROM transaction_members WHERE batch_id = ANY(?)",
+        )
+        val deleteBatchesIndex = executedUpdates.indexOf(
+            "DELETE FROM transaction_batches WHERE inclusion_id = ANY(?)",
+        )
+        assertThat(deleteChildrenIndex).isAtLeast(0)
+        assertThat(deleteParentsIndex).isGreaterThan(deleteChildrenIndex)
+        assertThat(deleteBatchesIndex).isGreaterThan(deleteParentsIndex)
     }
 }
