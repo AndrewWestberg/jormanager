@@ -19,6 +19,8 @@ import com.swiftmako.jormanager.tables.LedgerTable
 import com.swiftmako.jormanager.tables.LedgerUtxoAssetsTable
 import com.swiftmako.jormanager.tables.LedgerUtxosTable
 import com.swiftmako.jormanager.tables.SyncStatesTable
+import com.swiftmako.jormanager.tables.TransactionBatchesTable
+import com.swiftmako.jormanager.tables.TransactionMembersTable
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.mockk.every
@@ -803,6 +805,92 @@ class LedgerPruningIntegrationTest {
             assertThat(elapsedMs).isLessThan(5_000L)
             assertThat(monitor.isRunning).isFalse()
             assertThat((dataSource as HikariDataSource).hikariPoolMXBean.activeConnections).isEqualTo(0)
+        }
+
+    @Test
+    fun prunesArchivalHistoryWithNestedDijkstraTransactionMembers() =
+        withDatabase { _, coordinator ->
+            val network = "dijkstra-nested-prune"
+            val genesisHash = "ee".repeat(32)
+            val parentSeedAddr = addressBytes(501)
+            val child1SeedAddr = addressBytes(502)
+            val child2SeedAddr = addressBytes(503)
+            val parentDestAddr = addressBytes(504)
+            val child1DestAddr = addressBytes(505)
+            val child2DestAddr = addressBytes(506)
+
+            val genesisOutputs = listOf(
+                DecodedGenesisOutput(txHash(501), parentSeedAddr, BigInteger.valueOf(15_000_000L)),
+                DecodedGenesisOutput(txHash(502), child1SeedAddr, BigInteger.valueOf(10_000_000L)),
+                DecodedGenesisOutput(txHash(503), child2SeedAddr, BigInteger.valueOf(12_000_000L)),
+            )
+            coordinator.registerNetwork(network, genesisHash, genesisOutputs)
+            val generation = coordinator.beginSession(network)
+
+            val child1Tx = CatchupFixtures.transaction(
+                inputs = listOf(CatchupFixtures.input(txHash(502), 0)),
+                outputs = listOf(CatchupFixtures.output(child1DestAddr, 9_500_000L)),
+            )
+            val child2Tx = CatchupFixtures.transaction(
+                inputs = listOf(CatchupFixtures.input(txHash(503), 0)),
+                outputs = listOf(CatchupFixtures.output(child2DestAddr, 11_500_000L)),
+            )
+            val parentTx = CatchupFixtures.transaction(
+                inputs = listOf(CatchupFixtures.input(txHash(501), 0)),
+                outputs = listOf(CatchupFixtures.output(parentDestAddr, 14_000_000L)),
+                fee = 1_000_000L,
+                children = listOf(child1Tx, child2Tx),
+            )
+
+            val block1Bytes = CatchupFixtures.block(7, 100L, null, listOf(parentTx))
+            val block1Hash = CatchupFixtures.blockHash(block1Bytes)
+            val block1Point = ChainPoint("100", block1Hash.toHexString())
+            coordinator.observeTip(network, block1Point, generation)
+            coordinator.adopt(network, generation, 7, LedgerBlockDecoder.decode(7, block1Bytes), block1Point)
+
+            val block2Bytes = CatchupFixtures.block(7, 200_000L, block1Hash, emptyList())
+            val block2Hash = CatchupFixtures.blockHash(block2Bytes)
+            val block2Point = ChainPoint("200000", block2Hash.toHexString())
+            coordinator.observeTip(network, block2Point, generation)
+            coordinator.adopt(network, generation, 7, LedgerBlockDecoder.decode(7, block2Bytes), block2Point)
+
+            // Confirm the nested batch created 1 parent member (parent_id IS NULL) and 2 child members (parent_id IS NOT NULL)
+            transaction {
+                val members = TransactionMembersTable.selectAll().toList()
+                assertThat(members).hasSize(3)
+                assertThat(members.count { it[TransactionMembersTable.parent] == null && it[TransactionMembersTable.childPosition] == null })
+                    .isEqualTo(1)
+                assertThat(members.count { it[TransactionMembersTable.parent] != null && it[TransactionMembersTable.childPosition] != null })
+                    .isEqualTo(2)
+            }
+
+            // Prune spent UTxOs from block 1 first so block 1 is no longer referenced by spending_inclusion_id
+            val spentDeleted = LedgerRepository.pruneSpentUtxos(network, BigDecimal.valueOf(190_000L))
+            assertThat(spentDeleted).isEqualTo(3L)
+
+            // Archival pruning must delete child and parent transaction_members without violating transaction_members_check or uq_batch_parent
+            val archivalPruned = LedgerRepository.pruneArchivalHistory(
+                network = network,
+                beforeSlot = BigDecimal.valueOf(100_000L),
+                minRetainedInclusions = 1,
+            )
+            assertThat(archivalPruned).isEqualTo(1L)
+
+            transaction {
+                assertThat(TransactionMembersTable.selectAll().count()).isEqualTo(0L)
+                assertThat(TransactionBatchesTable.selectAll().count()).isEqualTo(0L)
+                val remainingSlots = ChainInclusionsTable.selectAll().map { it[ChainInclusionsTable.slot].toLong() }
+                assertThat(remainingSlots).containsExactly(200_000L)
+            }
+
+            // All 3 live outputs created by the parent and both child sub-transactions must remain intact
+            val parentDest = LedgerRepository.addressText(parentDestAddr)
+            val child1Dest = LedgerRepository.addressText(child1DestAddr)
+            val child2Dest = LedgerRepository.addressText(child2DestAddr)
+            val live = LedgerRepository.queryUtxos(network, setOf(parentDest, child1Dest, child2Dest))
+            assertThat(live.getValue(parentDest).single().lovelace).isEqualTo(BigInteger.valueOf(14_000_000L))
+            assertThat(live.getValue(child1Dest).single().lovelace).isEqualTo(BigInteger.valueOf(9_500_000L))
+            assertThat(live.getValue(child2Dest).single().lovelace).isEqualTo(BigInteger.valueOf(11_500_000L))
         }
 
     private data class StorageSizes(

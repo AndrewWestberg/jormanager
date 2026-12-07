@@ -659,8 +659,9 @@ object LedgerRepository {
                                         cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                     }
                                 connection
-                                    .prepareStatement("UPDATE transaction_members SET parent_id = NULL WHERE batch_id = ANY(?)")
-                                    .use { stmt ->
+                                    .prepareStatement(
+                                        "DELETE FROM transaction_members WHERE batch_id = ANY(?) AND parent_id IS NOT NULL",
+                                    ).use { stmt ->
                                         stmt.setArray(1, batchArray)
                                         cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                     }
