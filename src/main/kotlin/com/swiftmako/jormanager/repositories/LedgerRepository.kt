@@ -5,6 +5,7 @@ import com.swiftmako.jormanager.model.DecodedInput
 import com.swiftmako.jormanager.model.DecodedOutput
 import com.swiftmako.jormanager.model.NativeAsset
 import com.swiftmako.jormanager.model.Utxo
+import com.swiftmako.jormanager.services.PruneCancellation
 import com.swiftmako.jormanager.tables.*
 import com.swiftmako.jormanager.utils.Bech32
 import com.swiftmako.jormanager.utils.CborSpan
@@ -20,6 +21,7 @@ import java.sql.Connection
 /** Maintained projections only. The coordinator owns every adoption/rollback transaction. */
 object LedgerRepository {
     const val DEFAULT_PRUNE_BATCH_SIZE = 1_000
+    const val DEFAULT_ARCHIVAL_PRUNE_BATCH_SIZE = 50
     const val DEFAULT_MIN_RETAINED_INCLUSIONS = 64
 
     data class PruningStats(
@@ -283,6 +285,7 @@ object LedgerRepository {
         network: String,
         beforeSlot: BigDecimal,
         batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+        cancellation: PruneCancellation = PruneCancellation(),
         onBatchCompleted: () -> Unit = {},
     ): Long {
         require(network.isNotBlank()) { "network must not be blank" }
@@ -291,6 +294,7 @@ object LedgerRepository {
 
         var totalDeleted = 0L
         while (true) {
+            cancellation.checkCancelled()
             val (candidateCount, deletedCount) = transaction {
                 val connection = TransactionManager.current().connection.connection as Connection
                 val candidateIds = ArrayList<Long>(batchSize)
@@ -310,7 +314,7 @@ object LedgerRepository {
                         statement.setBigDecimal(1, beforeSlot)
                         statement.setString(2, network)
                         statement.setInt(3, batchSize)
-                        statement.executeQuery().use { rs ->
+                        cancellation.withCancellableStatement(statement) { it.executeQuery() }.use { rs ->
                             while (rs.next()) {
                                 candidateIds.add(rs.getLong(1))
                             }
@@ -334,7 +338,7 @@ object LedgerRepository {
                                 statement.setArray(1, idArray)
                                 statement.setString(2, network)
                                 statement.setBigDecimal(3, beforeSlot)
-                                statement.executeUpdate()
+                                cancellation.withCancellableStatement(statement) { it.executeUpdate() }
                             }
                     } finally {
                         idArray.free()
@@ -355,6 +359,7 @@ object LedgerRepository {
 
     fun pruneOrphanedAddresses(
         batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+        cancellation: PruneCancellation = PruneCancellation(),
         onBatchCompleted: () -> Unit = {},
     ): Long {
         require(batchSize > 0) { "batchSize ($batchSize) must be positive" }
@@ -362,6 +367,7 @@ object LedgerRepository {
         var cursor = Long.MIN_VALUE
         var totalDeleted = 0L
         while (true) {
+            cancellation.checkCancelled()
             val (nextCursor, windowCount, deletedCount) = transaction {
                 val connection = TransactionManager.current().connection.connection as Connection
                 var maxId = cursor
@@ -376,7 +382,7 @@ object LedgerRepository {
                         statement.setLong(1, cursor)
                         statement.setLong(2, cursor)
                         statement.setInt(3, batchSize)
-                        statement.executeQuery().use { rs ->
+                        cancellation.withCancellableStatement(statement) { it.executeQuery() }.use { rs ->
                             if (rs.next()) {
                                 maxId = rs.getLong(1)
                                 count = rs.getInt(2)
@@ -405,7 +411,7 @@ object LedgerRepository {
                             statement.setLong(2, maxId)
                             statement.setLong(3, cursor)
                             statement.setLong(4, maxId)
-                            statement.executeQuery().use { rs ->
+                            cancellation.withCancellableStatement(statement) { it.executeQuery() }.use { rs ->
                                 while (rs.next()) {
                                     candidateIds.add(rs.getLong(1))
                                 }
@@ -427,7 +433,7 @@ object LedgerRepository {
                                     """.trimIndent(),
                                 ).use { statement ->
                                     statement.setArray(1, idArray)
-                                    statement.executeUpdate()
+                                    cancellation.withCancellableStatement(statement) { it.executeUpdate() }
                                 }
                         } finally {
                             idArray.free()
@@ -457,7 +463,8 @@ object LedgerRepository {
         network: String,
         beforeSlot: BigDecimal,
         minRetainedInclusions: Int = DEFAULT_MIN_RETAINED_INCLUSIONS,
-        batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+        batchSize: Int = DEFAULT_ARCHIVAL_PRUNE_BATCH_SIZE,
+        cancellation: PruneCancellation = PruneCancellation(),
         onBatchCompleted: () -> Unit = {},
     ): Long {
         require(network.isNotBlank()) { "network must not be blank" }
@@ -467,6 +474,7 @@ object LedgerRepository {
 
         var totalPruned = 0L
         while (true) {
+            cancellation.checkCancelled()
             val (candidateCount, prunedCount) = transaction {
                 val connection = TransactionManager.current().connection.connection as Connection
                 val candidateIds = ArrayList<Long>(batchSize)
@@ -489,13 +497,20 @@ object LedgerRepository {
                               SELECT 1 FROM sync_states s WHERE s.complete_inclusion_id = c.id
                           )
                           AND NOT EXISTS (
-                              SELECT 1 FROM ledger_utxos u WHERE u.spending_inclusion_id = c.id
+                              SELECT 1 FROM ledger_utxos u
+                              WHERE u.spending_inclusion_id IS NOT NULL
+                                AND u.spending_inclusion_id = c.id
                           )
                           AND (
                               octet_length(c.raw_body) > 0
                               OR octet_length(c.raw_header) > 0
                               OR EXISTS (SELECT 1 FROM transaction_batches b WHERE b.inclusion_id = c.id)
-                              OR EXISTS (SELECT 1 FROM reversible_changes r WHERE r.inclusion_id = c.id OR r.prior_inclusion_id = c.id)
+                              OR EXISTS (SELECT 1 FROM reversible_changes r WHERE r.inclusion_id = c.id)
+                              OR EXISTS (
+                                  SELECT 1 FROM reversible_changes r
+                                  WHERE r.prior_inclusion_id IS NOT NULL
+                                    AND r.prior_inclusion_id = c.id
+                              )
                               OR EXISTS (SELECT 1 FROM leios_announcements a WHERE a.inclusion_id = c.id)
                               OR EXISTS (SELECT 1 FROM leios_certifications lc WHERE lc.inclusion_id = c.id)
                               OR NOT EXISTS (SELECT 1 FROM derived_account_governance_states d WHERE d.inclusion_id = c.id)
@@ -510,7 +525,7 @@ object LedgerRepository {
                         statement.setString(3, network)
                         statement.setBigDecimal(4, beforeSlot)
                         statement.setInt(5, batchSize)
-                        statement.executeQuery().use { rs ->
+                        cancellation.withCancellableStatement(statement) { it.executeQuery() }.use { rs ->
                             while (rs.next()) {
                                 candidateIds.add(rs.getLong(1))
                             }
@@ -526,7 +541,7 @@ object LedgerRepository {
                             .prepareStatement("SELECT id FROM transaction_batches WHERE inclusion_id = ANY(?)")
                             .use { stmt ->
                                 stmt.setArray(1, inclusionArray)
-                                stmt.executeQuery().use { rs ->
+                                cancellation.withCancellableStatement(stmt) { it.executeQuery() }.use { rs ->
                                     while (rs.next()) batchIds.add(rs.getLong(1))
                                 }
                             }
@@ -538,7 +553,7 @@ object LedgerRepository {
                                     .prepareStatement("SELECT id FROM transaction_members WHERE batch_id = ANY(?)")
                                     .use { stmt ->
                                         stmt.setArray(1, batchArray)
-                                        stmt.executeQuery().use { rs ->
+                                        cancellation.withCancellableStatement(stmt) { it.executeQuery() }.use { rs ->
                                             while (rs.next()) memberIds.add(rs.getLong(1))
                                         }
                                     }
@@ -550,7 +565,7 @@ object LedgerRepository {
                                             .prepareStatement("SELECT id FROM output_occurrences WHERE member_id = ANY(?)")
                                             .use { stmt ->
                                                 stmt.setArray(1, memberArray)
-                                                stmt.executeQuery().use { rs ->
+                                                cancellation.withCancellableStatement(stmt) { it.executeQuery() }.use { rs ->
                                                     while (rs.next()) outputIds.add(rs.getLong(1))
                                                 }
                                             }
@@ -558,38 +573,62 @@ object LedgerRepository {
                                             val outputArray = connection.createArrayOf("bigint", outputIds.toTypedArray())
                                             try {
                                                 connection
-                                                    .prepareStatement("UPDATE ledger_utxos SET output_occurrence_id = NULL WHERE output_occurrence_id = ANY(?)")
-                                                    .use { stmt ->
+                                                    .prepareStatement(
+                                                        """
+                                                        UPDATE ledger_utxos
+                                                        SET output_occurrence_id = NULL
+                                                        WHERE output_occurrence_id IS NOT NULL
+                                                          AND output_occurrence_id = ANY(?)
+                                                        """.trimIndent(),
+                                                    ).use { stmt ->
                                                         stmt.setArray(1, outputArray)
-                                                        stmt.executeUpdate()
+                                                        cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                                     }
                                                 connection
-                                                    .prepareStatement("UPDATE input_occurrences SET resolved_output_id = NULL WHERE resolved_output_id = ANY(?)")
-                                                    .use { stmt ->
+                                                    .prepareStatement(
+                                                        """
+                                                        UPDATE input_occurrences
+                                                        SET resolved_output_id = NULL
+                                                        WHERE resolved_output_id IS NOT NULL
+                                                          AND resolved_output_id = ANY(?)
+                                                        """.trimIndent(),
+                                                    ).use { stmt ->
                                                         stmt.setArray(1, outputArray)
-                                                        stmt.executeUpdate()
+                                                        cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                                     }
                                                 connection
                                                     .prepareStatement("DELETE FROM output_assets WHERE output_id = ANY(?)")
                                                     .use { stmt ->
                                                         stmt.setArray(1, outputArray)
-                                                        stmt.executeUpdate()
+                                                        cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                                     }
                                             } finally {
                                                 outputArray.free()
                                             }
                                         }
                                         connection
-                                            .prepareStatement("UPDATE derived_account_governance_states SET member_id = NULL WHERE member_id = ANY(?)")
-                                            .use { stmt ->
+                                            .prepareStatement(
+                                                """
+                                                UPDATE derived_account_governance_states
+                                                SET member_id = NULL
+                                                WHERE member_id IS NOT NULL
+                                                  AND member_id = ANY(?)
+                                                """.trimIndent(),
+                                            ).use { stmt ->
                                                 stmt.setArray(1, memberArray)
-                                                stmt.executeUpdate()
+                                                cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                             }
                                         connection
-                                            .prepareStatement("UPDATE reversible_changes SET prior_member_id = NULL WHERE prior_member_id = ANY(?)")
-                                            .use { stmt ->
+                                            .prepareStatement(
+                                                """
+                                                UPDATE reversible_changes
+                                                SET prior_member_id = NULL
+                                                WHERE prior_member_id IS NOT NULL
+                                                  AND prior_member_id = ANY(?)
+                                                """.trimIndent(),
+                                            ).use { stmt ->
                                                 stmt.setArray(1, memberArray)
-                                                stmt.executeUpdate()
+                                                cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                             }
                                         listOf(
                                             "DELETE FROM member_data WHERE member_id = ANY(?)",
@@ -600,7 +639,7 @@ object LedgerRepository {
                                         ).forEach { sql ->
                                             connection.prepareStatement(sql).use { stmt ->
                                                 stmt.setArray(1, memberArray)
-                                                stmt.executeUpdate()
+                                                cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                             }
                                         }
                                     } finally {
@@ -608,34 +647,40 @@ object LedgerRepository {
                                     }
                                 }
                                 connection
-                                    .prepareStatement("UPDATE leios_content_references SET batch_id = NULL WHERE batch_id = ANY(?)")
-                                    .use { stmt ->
+                                    .prepareStatement(
+                                        """
+                                        UPDATE leios_content_references
+                                        SET batch_id = NULL
+                                        WHERE batch_id IS NOT NULL
+                                          AND batch_id = ANY(?)
+                                        """.trimIndent(),
+                                    ).use { stmt ->
                                         stmt.setArray(1, batchArray)
-                                        stmt.executeUpdate()
+                                        cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                     }
                                 connection
                                     .prepareStatement("UPDATE transaction_members SET parent_id = NULL WHERE batch_id = ANY(?)")
                                     .use { stmt ->
                                         stmt.setArray(1, batchArray)
-                                        stmt.executeUpdate()
+                                        cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                     }
                                 connection
                                     .prepareStatement("DELETE FROM transaction_members WHERE batch_id = ANY(?)")
                                     .use { stmt ->
                                         stmt.setArray(1, batchArray)
-                                        stmt.executeUpdate()
+                                        cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                     }
                             } finally {
                                 batchArray.free()
                             }
                         }
                         listOf(
-                            "DELETE FROM reversible_changes WHERE inclusion_id = ANY(?) OR prior_inclusion_id = ANY(?)",
+                            "DELETE FROM reversible_changes WHERE inclusion_id = ANY(?)",
+                            "DELETE FROM reversible_changes WHERE prior_inclusion_id IS NOT NULL AND prior_inclusion_id = ANY(?)",
                         ).forEach { sql ->
                             connection.prepareStatement(sql).use { stmt ->
                                 stmt.setArray(1, inclusionArray)
-                                stmt.setArray(2, inclusionArray)
-                                stmt.executeUpdate()
+                                cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                             }
                         }
                         listOf(
@@ -646,7 +691,7 @@ object LedgerRepository {
                         ).forEach { sql ->
                             connection.prepareStatement(sql).use { stmt ->
                                 stmt.setArray(1, inclusionArray)
-                                stmt.executeUpdate()
+                                cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                             }
                         }
                         val deletedInclusions =
@@ -661,7 +706,7 @@ object LedgerRepository {
                                     """.trimIndent(),
                                 ).use { stmt ->
                                     stmt.setArray(1, inclusionArray)
-                                    stmt.executeUpdate()
+                                    cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                 }
                         val compactedInclusions =
                             connection
@@ -674,7 +719,7 @@ object LedgerRepository {
                                     """.trimIndent(),
                                 ).use { stmt ->
                                     stmt.setArray(1, inclusionArray)
-                                    stmt.executeUpdate()
+                                    cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                 }
                         candidateIds.size to (deletedInclusions + compactedInclusions)
                     } finally {
@@ -696,11 +741,13 @@ object LedgerRepository {
     /** Deletes legacy v11.4.0 unassigned `ledger_utxos` rows (`network_key IS NULL`) in bounded batches. */
     fun pruneLegacyUnassignedUtxos(
         batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+        cancellation: PruneCancellation = PruneCancellation(),
         onBatchCompleted: () -> Unit = {},
     ): Long {
         require(batchSize > 0) { "batchSize ($batchSize) must be positive" }
         var totalDeleted = 0L
         while (true) {
+            cancellation.checkCancelled()
             val (candidateCount, deletedCount) = transaction {
                 val connection = TransactionManager.current().connection.connection as Connection
                 val candidateIds = ArrayList<Long>(batchSize)
@@ -716,7 +763,7 @@ object LedgerRepository {
                         """.trimIndent(),
                     ).use { stmt ->
                         stmt.setInt(1, batchSize)
-                        stmt.executeQuery().use { rs ->
+                        cancellation.withCancellableStatement(stmt) { it.executeQuery() }.use { rs ->
                             while (rs.next()) candidateIds.add(rs.getLong(1))
                         }
                     }
@@ -730,7 +777,7 @@ object LedgerRepository {
                                 .prepareStatement("DELETE FROM ledger_utxos WHERE id = ANY(?) AND network_key IS NULL")
                                 .use { stmt ->
                                     stmt.setArray(1, idArray)
-                                    stmt.executeUpdate()
+                                    cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                                 }
                         } finally {
                             idArray.free()

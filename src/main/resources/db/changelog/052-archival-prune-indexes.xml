@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="052-archival-prune-indexes" author="jormanager">
+        <sql><![CDATA[
+CREATE INDEX IF NOT EXISTS ix_chain_inclusions_network_slot_id
+    ON chain_inclusions(network_key, slot, id);
+CREATE INDEX IF NOT EXISTS ix_transaction_members_parent_id
+    ON transaction_members(parent_id)
+    WHERE parent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_derived_account_governance_states_inclusion
+    ON derived_account_governance_states(inclusion_id);
+CREATE INDEX IF NOT EXISTS ix_derived_account_governance_states_member
+    ON derived_account_governance_states(member_id)
+    WHERE member_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_reversible_changes_prior_inclusion
+    ON reversible_changes(prior_inclusion_id)
+    WHERE prior_inclusion_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_reversible_changes_prior_member
+    ON reversible_changes(prior_member_id)
+    WHERE prior_member_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_leios_content_references_batch
+    ON leios_content_references(batch_id)
+    WHERE batch_id IS NOT NULL;
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

@@ -10,12 +10,15 @@ import io.mockk.every
 import io.mockk.mockk
 import java.math.BigDecimal
 import java.sql.Connection
+import java.sql.SQLException
 import java.sql.Statement
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
+import kotlinx.coroutines.CancellationException
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
@@ -111,11 +114,27 @@ class LedgerPruningServiceTest {
     }
 
     @Test
+    fun enforcesPositiveArchivalBatchSize() {
+        assertThrows(IllegalArgumentException::class.java) {
+            LedgerPruningService(
+                dataSource = mockk(relaxed = true),
+                nodeRepository = mockk(relaxed = true),
+                fileRepository = mockk(relaxed = true),
+                cardanoRepository = mockk(relaxed = true),
+                jsonMapper = jsonMapper,
+                archivalBatchSize = 0,
+            )
+        }
+    }
+
+    @Test
     fun monitorRunsOnConfiguredScheduleAndStopsGracefully() {
         val invocations = AtomicInteger(0)
         val service = mockk<LedgerPruningService>()
-        every { service.pruneOnce(any()) } answers {
-            val callback = firstArg<() -> Unit>()
+        every { service.pruneOnce(any(), any()) } answers {
+            val cancellation = firstArg<PruneCancellation>()
+            val callback = secondArg<() -> Unit>()
+            assertThat(cancellation.isCancelled).isFalse()
             callback()
             val count = invocations.incrementAndGet()
             if (count == 1) {
@@ -152,6 +171,149 @@ class LedgerPruningServiceTest {
         monitor.stop { stopped.countDown() }
         assertThat(stopped.await(3, TimeUnit.SECONDS)).isTrue()
         assertThat(monitor.isRunning).isFalse()
+    }
+
+    @Test
+    fun pruneCancellationCancelsActiveStatementAndTranslatesPgQueryCanceled() {
+        val cancellation = PruneCancellation()
+        val executing = CountDownLatch(1)
+        val cancelInvoked = CountDownLatch(1)
+
+        val statement = mockk<Statement>(relaxed = true)
+        every { statement.cancel() } answers {
+            cancelInvoked.countDown()
+        }
+        every { statement.executeUpdate(any()) } answers {
+            executing.countDown()
+            check(cancelInvoked.await(3, TimeUnit.SECONDS))
+            throw SQLException("ERROR: canceling statement due to user request", PruneCancellation.PG_QUERY_CANCELED_SQL_STATE)
+        }
+
+        val caught = AtomicReference<Throwable?>()
+        val worker = Thread {
+            try {
+                cancellation.withCancellableStatement(statement) {
+                    it.executeUpdate("DELETE FROM output_occurrences")
+                }
+            } catch (t: Throwable) {
+                caught.set(t)
+            }
+        }
+        worker.start()
+        assertThat(executing.await(3, TimeUnit.SECONDS)).isTrue()
+
+        cancellation.cancel()
+        worker.join(3_000L)
+
+        assertThat(cancelInvoked.count).isEqualTo(0L)
+        assertThat(caught.get()).isInstanceOf(CancellationException::class.java)
+
+        // Unrelated SQL errors are not misclassified as query cancellation
+        val unrelated = SQLException("connection reset", "08006")
+        assertThat(PruneCancellation.isQueryCancelled(unrelated)).isFalse()
+
+        // Wrapped PostgreSQL 57014 SQL exceptions are detected across cause chains
+        val wrapped = RuntimeException("wrapper", SQLException("canceled", PruneCancellation.PG_QUERY_CANCELED_SQL_STATE))
+        assertThat(PruneCancellation.isQueryCancelled(wrapped)).isTrue()
+    }
+
+    @Test
+    fun monitorStopCancelsInFlightBlockedJdbcStatementImmediately() {
+        val executing = CountDownLatch(1)
+        val cancelInvoked = CountDownLatch(1)
+
+        val statement = mockk<Statement>(relaxed = true)
+        every { statement.cancel() } answers {
+            cancelInvoked.countDown()
+        }
+        every { statement.executeUpdate(any()) } answers {
+            executing.countDown()
+            check(cancelInvoked.await(5, TimeUnit.SECONDS))
+            throw SQLException("ERROR: canceling statement due to user request", PruneCancellation.PG_QUERY_CANCELED_SQL_STATE)
+        }
+
+        val service = mockk<LedgerPruningService>()
+        every { service.pruneOnce(any(), any()) } answers {
+            val cancellation = firstArg<PruneCancellation>()
+            cancellation.withCancellableStatement(statement) {
+                it.executeUpdate("DELETE FROM output_occurrences")
+            }
+            LedgerPruningService.SweepResult(
+                skipped = false,
+                networksEvaluated = 1,
+                spentUtxosDeleted = 0L,
+                orphanedAddressesDeleted = 0L,
+                vacuumCompleted = false,
+                durationMillis = 1L,
+            )
+        }
+
+        val monitor = LedgerPruneMonitor(
+            ledgerPruningService = service,
+            enabled = true,
+            initialDelayMs = 0L,
+            intervalMs = 60_000L,
+        )
+
+        monitor.start()
+        assertThat(executing.await(3, TimeUnit.SECONDS)).isTrue()
+
+        val stopped = CountDownLatch(1)
+        monitor.stop { stopped.countDown() }
+
+        assertThat(cancelInvoked.await(2, TimeUnit.SECONDS)).isTrue()
+        assertThat(stopped.await(2, TimeUnit.SECONDS)).isTrue()
+        assertThat(monitor.isRunning).isFalse()
+    }
+
+    @Test
+    fun vacuumTablesPropagatesCancellationAndRestoresAutoCommit() {
+        fun verifyVacuumCancel(invoke: (LedgerPruningService, PruneCancellation) -> Unit) {
+            val executedSql = mutableListOf<String>()
+            var currentAutoCommit = false
+            val cancellation = PruneCancellation()
+
+            val statement = mockk<Statement>(relaxed = true)
+            every { statement.execute(any()) } answers {
+                val sql = firstArg<String>()
+                executedSql += sql
+                if (executedSql.size == 1) {
+                    cancellation.markCancelled()
+                }
+                false
+            }
+
+            val connection = mockk<Connection>(relaxed = true)
+            every { connection.autoCommit } answers { currentAutoCommit }
+            every { connection.autoCommit = any() } answers { currentAutoCommit = firstArg() }
+            every { connection.createStatement() } returns statement
+
+            val dataSource = mockk<DataSource>()
+            every { dataSource.connection } returns connection
+
+            val service = LedgerPruningService(
+                dataSource = dataSource,
+                nodeRepository = mockk<NodeRepository>(relaxed = true),
+                fileRepository = mockk<FileRepository>(relaxed = true),
+                cardanoRepository = mockk<CardanoRepository>(relaxed = true),
+                jsonMapper = jsonMapper,
+            )
+
+            assertThrows(CancellationException::class.java) {
+                invoke(service, cancellation)
+            }
+            assertThat(executedSql).hasSize(1)
+            assertThat(currentAutoCommit).isFalse()
+        }
+
+        verifyVacuumCancel { service, cancellation ->
+            val unused = service.vacuumLedgerTables(cancellation)
+            assertThat(unused).isFalse()
+        }
+        verifyVacuumCancel { service, cancellation ->
+            val unused = service.vacuumArchivalTables(cancellation)
+            assertThat(unused).isFalse()
+        }
     }
 
     @Test
