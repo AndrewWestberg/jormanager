@@ -33,7 +33,7 @@
     "moment-timezone": "^0.6.6",
     "pinia": "^4.1.0",
     "sockjs-client": "^1.6.1",
-    "vue": "^3.5.46",
+    "vue": "^3.5.47",
     "vue-router": "^5.5.1",
     "vue3-apexcharts": "^1.11.3",
     "webstomp-client": "^1.2.6"
