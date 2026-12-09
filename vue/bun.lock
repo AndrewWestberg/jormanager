@@ -9,7 +9,7 @@
         "@fortawesome/free-solid-svg-icons": "^7.3.1",
         "@fortawesome/vue-fontawesome": "^3.3.3",
         "@vue/devtools-api": "^8.2.1",
-        "apexcharts": "^8.9.1",
+        "apexcharts": "^8.10.0",
         "bootstrap": "^5.3.9",
         "bootstrap-vue-next": "^1.4.0",
         "bs58check": "^4.0.0",
@@ -285,7 +285,7 @@
 
     "apex-commons": ["apex-commons@0.11.0", "", {}, "sha512-r0t1hq4eNzjqRHlf0qG9jiwhd3g/68A9QvgVyjres4oif72NWA1pcvFizpx7gjc/SPECALq0KkL5f12ODIDBPA=="],
 
-    "apexcharts": ["apexcharts@8.9.2", "", { "dependencies": { "apex-commons": "^0.11.0" } }, "sha512-umT5yjzppOn4X69BQ+QBg0OMtgNtyo0sahYPk8TKB6aV25o0rGIZYIa01R1dqZnXc5r1M1YlAl4NntZJtCAgEg=="],
+    "apexcharts": ["apexcharts@8.10.0", "", { "dependencies": { "apex-commons": "^0.11.0" } }, "sha512-aX0/ukrXT0Cg9rHdFAmDgOFnEAq4zb263oZtlWHENP1xx+15iYS2hRKlQC4JCU54AO8Iwkw70LCk2FEr8hYL8A=="],
 
     "aria-hidden": ["aria-hidden@1.2.6", "", { "dependencies": { "tslib": "^2.0.0" } }, "sha512-ik3ZgC9dY/lYVVM++OISsaYDeg1tb0VtP5uL3ouh1koGOaUMDPpbFIei4JkFimWUFPn90sbMNMXQAIVOlnYKJA=="],
 
