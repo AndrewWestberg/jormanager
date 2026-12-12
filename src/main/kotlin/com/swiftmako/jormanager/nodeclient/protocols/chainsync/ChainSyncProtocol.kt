@@ -65,6 +65,9 @@ class ChainSyncProtocol(
     private val cardanoRepository: CardanoRepository? = null,
     private val intersectionPoints: List<ChainPoint> = emptyList(),
     private val maxInFlight: Int = MAX_IN_FLIGHT,
+    private val persistChainHeaders: Boolean = true,
+    private val headerOnly: Boolean = false,
+    private val byronEpochSlots: Long? = null,
 ) : MiniProtocol(protocolId = 0x0002.toShort()),
     CoroutineScope {
     companion object {
@@ -84,10 +87,8 @@ class ChainSyncProtocol(
             val msg: MsgRollForward,
             val tip: ChainPoint,
             val point: ChainPoint,
-        ) : PendingUpdate {
-            override val holdsPermit: Boolean
-                get() = true
-        }
+            override val holdsPermit: Boolean = true,
+        ) : PendingUpdate
 
         class Control(
             override val holdsPermit: Boolean,
@@ -116,7 +117,7 @@ class ChainSyncProtocol(
     override val rxBufferSize: Int = 64 * 1024
 
     override val duplex: Boolean
-        get() = session != null && !isPooltool
+        get() = (session != null || headerOnly) && !isPooltool
 
     @Volatile
     private var state = State.Idle
@@ -260,7 +261,15 @@ class ChainSyncProtocol(
     }
 
     private suspend fun drainForwardBatch(forwards: List<PendingUpdate.Forward>) {
-        val active = requireNotNull(session)
+        val active = session
+        if (active == null) {
+            if (synchronized(stateLock) { state == State.Done }) return
+            val nonByron = forwards.mapNotNull { if (it.era != 0) it.msg else null }
+            if (nonByron.isNotEmpty()) {
+                saveHeaderRuns(nonByron)
+            }
+            return
+        }
         var handedOff = false
         try {
             if (synchronized(stateLock) { state == State.Done }) return
@@ -272,7 +281,7 @@ class ChainSyncProtocol(
                 observeTip(active, item.tip, force = false)
                 active.tipBlockNumber = item.msg.chainTip.block
             }
-            if (active.defaultNetwork) {
+            if (active.defaultNetwork && persistChainHeaders) {
                 val nonByron = forwards.mapNotNull { if (it.era != 0) it.msg else null }
                 if (nonByron.isNotEmpty()) {
                     saveHeaderRuns(nonByron)
@@ -405,8 +414,14 @@ class ChainSyncProtocol(
                     val payload = muxByteBufferPool.borrow()
                     try {
                         log.trace("MsgFindIntersect")
+                        val intersectPairs =
+                            if (headerOnly) {
+                                tipToIntersect.ifEmpty { lastByronBlocks }
+                            } else {
+                                intersectionPoints.map { it.slot.toLong() to it.hash.hexToByteArray() }
+                            }
                         MsgFindIntersect(
-                            intersectionPoints.map { it.slot.toLong() to it.hash.hexToByteArray() },
+                            intersectPairs,
                             includeOrigin = true,
                         ).writeToBuffer(payload)
                         _tipToIntersect = null
@@ -427,8 +442,8 @@ class ChainSyncProtocol(
             }
         if (intersectPayload != null) return intersectPayload
 
-        val active = requireNotNull(session)
-        if (!reservePermit(active, allowNullOnPause)) return null
+        val active = session
+        if (active != null && !reservePermit(active, allowNullOnPause)) return null
         var committed = false
         try {
             drainPendingUpdates()
@@ -453,7 +468,7 @@ class ChainSyncProtocol(
                 }
             }
         } finally {
-            if (!committed) active.release()
+            if (!committed && active != null) active.release()
         }
     }
 
@@ -523,9 +538,12 @@ class ChainSyncProtocol(
                                         log.trace("MsgRollForward: ${cborArray.toCborByteArray().toHexString()}")
                                     }
                                     val era = (cborArray.elementAt(1) as CborArray).elementToLong(0).toInt()
-                                    val msgRollForward = MsgRollForwardAdapter.fromCborArray(cborArray, session?.byronEpochSlots).orElseThrow {
-                                        IllegalStateException("Unable to decode era $era chain header")
-                                    }
+                                    val msgRollForward =
+                                        MsgRollForwardAdapter
+                                            .fromCborArray(cborArray, session?.byronEpochSlots ?: byronEpochSlots)
+                                            .orElseThrow {
+                                                IllegalStateException("Unable to decode era $era chain header")
+                                            }
                                     if (isPooltool) {
                                         val isTip = msgRollForward.chainTip.hash == msgRollForward.hash
                                         if (isTip) {
@@ -543,14 +561,14 @@ class ChainSyncProtocol(
                                         }
                                         state = State.Idle
                                     } else {
-                                        requireNotNull(session)
+                                        check(session != null || headerOnly) { "ChainSync session unavailable" }
                                         val tip = ChainPoint(msgRollForward.chainTip.slot.toString(), msgRollForward.chainTip.hash)
                                         val point = ChainPoint(msgRollForward.slotNumber.toString(), msgRollForward.hash)
                                         val atTip = msgRollForward.chainTip.hash == msgRollForward.hash || msgRollForward.blockNumber >= msgRollForward.chainTip.block
                                         enqueueReplyUpdate(
                                             atTip = atTip,
                                             isRollback = false,
-                                            update = PendingUpdate.Forward(era = era, msg = msgRollForward, tip = tip, point = point),
+                                            update = PendingUpdate.Forward(era = era, msg = msgRollForward, tip = tip, point = point, holdsPermit = session != null),
                                         )
                                     }
                                 }
@@ -571,7 +589,7 @@ class ChainSyncProtocol(
                                                     try {
                                                         if (synchronized(stateLock) { state == State.Done }) return@Control
                                                         active.rollback(point)
-                                                        if (active.defaultNetwork) {
+                                                        if (active.defaultNetwork && persistChainHeaders) {
                                                             cachedTipEtaV = null
                                                             chainRepository.rollbackHeaders(point)
                                                         }
@@ -580,6 +598,20 @@ class ChainSyncProtocol(
                                                     } finally {
                                                         active.release()
                                                     }
+                                                },
+                                        )
+                                    } else if (headerOnly) {
+                                        val point = parsePoint(cborArray.elementAt(1) as CborArray)
+                                        val tip = cborArray.elementAt(2) as CborArray
+                                        val tipPoint = parsePoint(tip.elementAt(0) as CborArray)
+                                        enqueueReplyUpdate(
+                                            atTip = point == tipPoint,
+                                            isRollback = true,
+                                            update =
+                                                PendingUpdate.Control(holdsPermit = false) {
+                                                    if (synchronized(stateLock) { state == State.Done }) return@Control
+                                                    cachedTipEtaV = null
+                                                    chainRepository.rollbackHeaders(point)
                                                 },
                                         )
                                     } else {
@@ -627,13 +659,32 @@ class ChainSyncProtocol(
                                             pendingUpdates.addLast(
                                                 PendingUpdate.Control(holdsPermit = false) {
                                                     if (synchronized(stateLock) { state == State.Done }) return@Control
-                                                    if (active.defaultNetwork) cachedTipEtaV = null
+                                                    if (active.defaultNetwork && persistChainHeaders) cachedTipEtaV = null
                                                     if (point != intersectionPoints.firstOrNull()) {
                                                         active.rollback(point)
-                                                        if (active.defaultNetwork) chainRepository.rollbackHeaders(point)
+                                                        if (active.defaultNetwork && persistChainHeaders) chainRepository.rollbackHeaders(point)
                                                     }
                                                     active.tipBlockNumber = tipHeight
                                                     observeTip(active, tipPoint, force = true)
+                                                }
+                                            )
+                                            state = State.Idle
+                                            txWakeup.value++
+                                        }
+                                    } else if (headerOnly) {
+                                        val point = parsePoint(cborArray.elementAt(1) as CborArray)
+                                        val firstKnown = chainBlocks.firstOrNull()?.let { ChainPoint(it.slotNumber.toString(), it.hash) }
+                                        synchronized(stateLock) {
+                                            if (state == State.Done) return
+                                            check(state == State.Intersect && inFlight == 0) { "Unexpected chain sync response in $state" }
+                                            isIntersectFound = true
+                                            pendingUpdates.addLast(
+                                                PendingUpdate.Control(holdsPermit = false) {
+                                                    if (synchronized(stateLock) { state == State.Done }) return@Control
+                                                    cachedTipEtaV = null
+                                                    if (point != null && firstKnown != null && point != firstKnown) {
+                                                        chainRepository.rollbackHeaders(point)
+                                                    }
                                                 }
                                             )
                                             state = State.Idle
@@ -647,7 +698,7 @@ class ChainSyncProtocol(
 
                                 MsgIntersectNotFound.MESSAGE_ID -> {
                                     log.info("MsgIntersectNotFound: ${cborArray.toCborByteArray().toHexString()}")
-                                    if (session != null) throw IllegalStateException("No chain intersection, including origin")
+                                    if (session != null || headerOnly) throw IllegalStateException("No chain intersection, including origin")
                                     isIntersectFound = tipToIntersect.isEmpty()
                                     state = State.Idle
                                 }

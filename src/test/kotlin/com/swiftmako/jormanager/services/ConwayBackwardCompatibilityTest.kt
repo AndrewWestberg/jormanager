@@ -3,11 +3,16 @@ package com.swiftmako.jormanager.services
 import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
+import com.swiftmako.jormanager.entities.ChainBlock
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.WalletEntry
+import com.swiftmako.jormanager.jackson.JorManagerJackson
+import com.swiftmako.jormanager.jackson.PoolLedgerParser
 import com.swiftmako.jormanager.model.ChainPoint
+import com.swiftmako.jormanager.model.CreateNodeRequest
+import com.swiftmako.jormanager.repositories.ChainRepositoryImpl
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DecodedGenesisOutput
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LedgerBlockDecoder
@@ -50,11 +55,14 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.RowMapper
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.module.kotlin.jacksonObjectMapper
@@ -279,8 +287,8 @@ class ConwayBackwardCompatibilityTest {
             assertThat(member.witnessData.datums).hasSize(2)
         }
 
-        // Era 6 (Conway) and Era 7 (Dijkstra) must still reject empty collateral/reference inputs.
-        for (era in listOf(6, 7)) {
+        // Era 7 (Dijkstra) must still reject empty collateral/reference inputs and untagged duplicate sets.
+        for (era in listOf(7)) {
             assertThrows(IllegalArgumentException::class.java) {
                 DijkstraBlockDecoder.member(
                     body = CborSpans.parse(bodyBytes),
@@ -583,6 +591,385 @@ class ConwayBackwardCompatibilityTest {
                 DriverManager.getConnection(url).use { it.createStatement().use { s -> s.execute("DROP DATABASE $dbName WITH (FORCE)") } }
             }
         }
+    }
+
+    @Test
+    fun `PoolStateParser detects unregistered cardano-cli 11-6 QueryPoolStateResult and supports 10x poolParams and sps fields`() {
+        val poolHash = "aa".repeat(28)
+        val vrfHash = "bb".repeat(32)
+        val ownerHash = "cc".repeat(28)
+        val rewardHash = "dd".repeat(28)
+
+        // cardano-cli 11.6.0.0 unregistered QueryPoolStateResult has 4 empty maps (not `{}`)
+        val cli116Unregistered =
+            json.readTree(
+                """
+                {
+                  "deposits": {},
+                  "futureStakePoolParams": {},
+                  "retiring": {},
+                  "stakePoolParams": {}
+                }
+                """.trimIndent(),
+            )
+        assertTrue(PoolStateParser.isUnregistered(cli116Unregistered, poolHash))
+        assertTrue(PoolStateParser.isUnregistered(json.readTree("{}"), poolHash))
+
+        // cardano-cli 11.6.0.0 registered QueryPoolStateResult with accountAddress
+        val cli116Registered =
+            json.readTree(
+                """
+                {
+                  "stakePoolParams": {
+                    "$poolHash": {
+                      "poolId": "$poolHash",
+                      "vrf": "$vrfHash",
+                      "pledge": 1000000000,
+                      "cost": 340000000,
+                      "margin": 0.02,
+                      "accountAddress": { "network": "Mainnet", "credential": { "keyHash": "$rewardHash" } },
+                      "owners": ["$ownerHash"],
+                      "relays": [],
+                      "metadata": null
+                    }
+                  },
+                  "futureStakePoolParams": {},
+                  "retiring": {},
+                  "deposits": { "$poolHash": 500000000 }
+                }
+                """.trimIndent(),
+            )
+        assertFalse(PoolStateParser.isUnregistered(cli116Registered, poolHash))
+        val parsed116 = PoolStateParser.parseRegistered(cli116Registered, poolHash)
+        assertThat(parsed116.effectiveParams.path("vrf").asString()).isEqualTo(vrfHash)
+        assertThat(
+            PoolStateParser
+                .rewardAccountNode(parsed116.effectiveParams, false)
+                .path("credential")
+                .path("keyHash")
+                .asString()
+        ).isEqualTo(rewardHash)
+
+        // Legacy 10.x poolParams without deposit field
+        val cli10Registered =
+            json.readTree(
+                """
+                {
+                  "$poolHash": {
+                    "poolParams": {
+                      "publicKey": "$poolHash",
+                      "vrf": "$vrfHash",
+                      "pledge": 1000000000,
+                      "cost": 340000000,
+                      "margin": 0.02,
+                      "rewardAccount": { "network": "Mainnet", "credential": { "key hash": "$rewardHash" } },
+                      "owners": ["$ownerHash"],
+                      "relays": [],
+                      "metadata": null
+                    },
+                    "futurePoolParams": null,
+                    "retiring": null
+                  }
+                }
+                """.trimIndent(),
+            )
+        assertFalse(PoolStateParser.isUnregistered(cli10Registered, poolHash))
+        val parsed10 = PoolStateParser.parseRegistered(cli10Registered, poolHash)
+        assertThat(PoolStateParser.paramField(parsed10.effectiveParams, "vrf", "spsVrf").asString()).isEqualTo(vrfHash)
+
+        // StakePoolState sps* fields
+        val spsRegistered =
+            json.readTree(
+                """
+                {
+                  "$poolHash": {
+                    "poolParams": {
+                      "spsVrf": "$vrfHash",
+                      "spsPledge": 2000000000,
+                      "spsCost": 340000000,
+                      "spsMargin": 0.01,
+                      "spsAccountId": { "keyHash": "$rewardHash" },
+                      "spsOwners": ["$ownerHash"],
+                      "spsRelays": [],
+                      "spsMetadata": null,
+                      "spsDeposit": 500000000
+                    },
+                    "futurePoolParams": null,
+                    "retiring": null
+                  }
+                }
+                """.trimIndent(),
+            )
+        val parsedSps = PoolStateParser.parseRegistered(spsRegistered, poolHash)
+        assertThat(parsedSps.deposit.bigIntegerValue()).isEqualTo(BigInteger.valueOf(500_000_000L))
+        assertThat(PoolStateParser.paramField(parsedSps.effectiveParams, "vrf", "spsVrf").asString()).isEqualTo(vrfHash)
+        assertThat(PoolStateParser.rewardAccountNode(parsedSps.effectiveParams, false).path("keyHash").asString()).isEqualTo(rewardHash)
+    }
+
+    @Test
+    fun `CreateNodeRequest deserializes null topology for child pools under JorManagerJackson`() {
+        val mapper = JorManagerJackson.createJsonMapper()
+        val payload =
+            """
+            {
+              "requestId": "${UUID.randomUUID()}",
+              "spendingPassword": "secret",
+              "color": "#00ff00",
+              "host": 1,
+              "parentId": 10,
+              "name": "child-pool",
+              "isDefault": false,
+              "type": "pool",
+              "processorThreads": 2,
+              "listen": "0.0.0.0",
+              "port": 3001,
+              "genesisByron": 1,
+              "genesisShelley": 2,
+              "genesisAlonzo": 3,
+              "genesisConway": 4,
+              "genesisDijkstra": null,
+              "config": 5,
+              "topology": null,
+              "peerSnapshot": null,
+              "generateColdKeys": true,
+              "coldSKey": null,
+              "coldVKey": null,
+              "coldCounter": null,
+              "generateVRFKeys": true,
+              "vrfSKey": null,
+              "vrfVKey": null,
+              "generateKESKeys": true,
+              "kesSKey": null,
+              "kesVKey": null,
+              "registrationFeesAccount": 1,
+              "ownerStakingAccount": 1,
+              "rewardsStakingAccount": 1,
+              "poolPledge": 1000000000,
+              "poolCost": 340000000,
+              "poolMargin": "0.02",
+              "relays": [],
+              "metadata": null,
+              "sudoPassword": ""
+            }
+            """.trimIndent()
+        val decoded = mapper.readValue(payload, CreateNodeRequest::class.java)
+        assertThat(decoded.parentId).isEqualTo(10L)
+        assertThat(decoded.topologyFileId).isNull()
+    }
+
+    @Test
+    fun `PoolDeploymentService rewrites systemd and startNode scripts without blank lines or dangling continuations`() {
+        val systemdWithTracing =
+            """
+            [Service]
+            ExecStart=/usr/local/bin/cardano-node \
+              run \
+              --topology ${'$'}{TOPOLOGY} \
+              --config ${'$'}{CONFIG} \
+              --shelley-kes-key ${'$'}{SHELLEY_KES_KEY} \
+              --shelley-vrf-key ${'$'}{SHELLEY_VRF_KEY} \
+              --shelley-operational-certificate ${'$'}{SHELLEY_OPCERT} \
+              --tracer-socket-network-accept ${'$'}{TRACING_HOST}:${'$'}{TRACING_PORT}
+            KillSignal=SIGINT
+            """.trimIndent() + "\n"
+        val rewrittenTracing = PoolDeploymentService.rewriteStartupForBulkCredentials(systemdWithTracing)
+        assertThat(rewrittenTracing).isEqualTo(
+            """
+            [Service]
+            ExecStart=/usr/local/bin/cardano-node \
+              run \
+              --topology ${'$'}{TOPOLOGY} \
+              --config ${'$'}{CONFIG} \
+              --bulk-credentials-file ${'$'}{BULK_CREDENTIALS} \
+              --tracer-socket-network-accept ${'$'}{TRACING_HOST}:${'$'}{TRACING_PORT}
+            KillSignal=SIGINT
+            """.trimIndent() + "\n",
+        )
+
+        val systemdWithoutTracing =
+            """
+            [Service]
+            ExecStart=/usr/local/bin/cardano-node \
+              run \
+              --config ${'$'}{CONFIG} \
+              --shelley-kes-key ${'$'}{SHELLEY_KES_KEY} \
+              --shelley-vrf-key ${'$'}{SHELLEY_VRF_KEY} \
+              --shelley-operational-certificate ${'$'}{SHELLEY_OPCERT}
+            KillSignal=SIGINT
+            """.trimIndent() + "\n"
+        val rewrittenNoTracing = PoolDeploymentService.rewriteStartupForBulkCredentials(systemdWithoutTracing)
+        assertThat(rewrittenNoTracing).isEqualTo(
+            """
+            [Service]
+            ExecStart=/usr/local/bin/cardano-node \
+              run \
+              --config ${'$'}{CONFIG} \
+              --bulk-credentials-file ${'$'}{BULK_CREDENTIALS}
+            KillSignal=SIGINT
+            """.trimIndent() + "\n",
+        )
+
+        val singleLineScript =
+            "nohup /usr/local/bin/cardano-node run --config \${CONFIG} --shelley-kes-key \${SHELLEY_KES_KEY} --shelley-vrf-key \${SHELLEY_VRF_KEY} --shelley-operational-certificate \${SHELLEY_OPCERT} > node.log 2>&1 &\n"
+        val rewrittenSingleLine = PoolDeploymentService.rewriteStartupForBulkCredentials(singleLineScript)
+        assertThat(rewrittenSingleLine).isEqualTo(
+            "nohup /usr/local/bin/cardano-node run --config \${CONFIG} --bulk-credentials-file \${BULK_CREDENTIALS} > node.log 2>&1 &\n",
+        )
+    }
+
+    @Test
+    fun `PoolLedgerParser parses Conway stateBefore certState pstate with sps fields`() {
+        val mapper = JorManagerJackson.createJsonMapper()
+        val poolId = "aa".repeat(28)
+        val conwayLedgerState =
+            """
+            {
+              "stateBefore": {
+                "esLState": {
+                  "certState": {
+                    "pstate": {
+                      "pParams": {
+                        "$poolId": { "spsCost": 340000000, "spsMargin": 0.025, "spsPledge": 100000000000 }
+                      },
+                      "fPParams": {
+                        "$poolId": { "spsCost": 350000000, "spsMargin": 0.03, "spsPledge": 200000000000 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        val parsed = PoolLedgerParser(mapper, setOf(poolId)).parse(conwayLedgerState)
+        assertThat(parsed.poolIdToLedgerParams[poolId]?.cost).isEqualTo(BigInteger.valueOf(340_000_000L))
+        assertThat(parsed.poolIdToFutureLedgerParams[poolId]?.pledge).isEqualTo(BigInteger.valueOf(200_000_000_000L))
+        assertThat(parsed.poolIdToFutureLedgerParams[poolId]?.margin).isEqualTo(0.03)
+    }
+
+    @Test
+    fun `DijkstraBlockDecoder accepts Conway empty optional collections and pre-Conway duplicate map keys while keeping Dijkstra strict`() {
+        val txHash = ByteArray(32) { 0x11 }
+        val addrBytes = ByteArray(29).also { it[0] = 0x61 }
+        val inputPair = cborArray(cborBytes(txHash), cborUint(0))
+        val output = cborArray(cborBytes(addrBytes), cborUint(2_000_000))
+        val emptyMap = cborHead(5, 0)
+        val emptyArray = cborHead(4, 0)
+        val conwayBodyBytes =
+            cborMap(
+                0 to cborTag(258, cborArray(inputPair)),
+                1 to cborArray(output),
+                2 to cborUint(170_000),
+                4 to cborTag(258, emptyArray),
+                5 to emptyMap,
+                13 to cborTag(258, emptyArray),
+                18 to cborTag(258, emptyArray),
+                19 to emptyMap,
+                20 to cborTag(258, emptyArray),
+            )
+        val emptyWitnesses = CborSpans.parse(emptyMap)
+        val conwayDecoded = DijkstraBlockDecoder.member(CborSpans.parse(conwayBodyBytes), emptyWitnesses, null, era = 6, top = true)
+        assertThat(conwayDecoded.collateralInputs).isEmpty()
+        assertThat(conwayDecoded.referenceInputs).isEmpty()
+        assertThat(conwayDecoded.certificates).isEmpty()
+        assertThat(conwayDecoded.withdrawals).isEmpty()
+        assertThat(conwayDecoded.votes).isEmpty()
+        assertThat(conwayDecoded.proposals).isEmpty()
+
+        // Dijkstra (era = 7) still rejects empty optional collections
+        assertThrows(IllegalArgumentException::class.java) {
+            DijkstraBlockDecoder.member(CborSpans.parse(conwayBodyBytes), emptyWitnesses, null, era = 7, top = true)
+        }
+
+        // Pre-Conway (era = 5) allows duplicate metadata labels and duplicate withdrawal keys (last-value-wins)
+        val rewardAddr = ByteArray(29).also { it[0] = 0xe1.toByte() }
+        val dupWithdrawals =
+            cborHead(5, 2) +
+                cborBytes(rewardAddr) + cborUint(100) +
+                cborBytes(rewardAddr) + cborUint(250)
+        val babbageBodyBytes =
+            cborMap(
+                0 to cborArray(inputPair),
+                1 to cborArray(output),
+                2 to cborUint(170_000),
+                5 to dupWithdrawals,
+            )
+        val dupMetaMap =
+            cborHead(5, 2) +
+                cborUint(674) + cborUint(1) +
+                cborUint(674) + cborUint(2)
+        val babbageDecoded =
+            DijkstraBlockDecoder.member(
+                CborSpans.parse(babbageBodyBytes),
+                emptyWitnesses,
+                CborSpans.parse(dupMetaMap),
+                era = 5,
+                top = true,
+            )
+        assertThat(babbageDecoded.withdrawals).hasSize(1)
+        assertThat(babbageDecoded.withdrawals.single().amount).isEqualTo(BigInteger.valueOf(250))
+    }
+
+    @Test
+    fun `ChainRepositoryImpl preserves existing matching headers on backfill and Origin rollback`() {
+        val jdbcTemplate = mockk<JdbcTemplate>(relaxed = true)
+        val repo = ChainRepositoryImpl(jdbcTemplate)
+
+        // Origin rollback (point == null) must never DELETE FROM chain
+        repo.rollbackHeaders(null)
+        io.mockk.verify(exactly = 0) { jdbcTemplate.update("DELETE FROM chain") }
+
+        // Unknown Byron backfill slot not present in `chain` must not DELETE FROM chain
+        every {
+            jdbcTemplate.query(
+                match<String> { it.contains("SELECT block_number, hash FROM chain WHERE slot_number = ?") },
+                any<RowMapper<Pair<Long, String>>>(),
+                eq(42L),
+            )
+        } returns emptyList()
+        repo.rollbackHeaders(ChainPoint("42", "aa".repeat(32)))
+        io.mockk.verify(exactly = 0) { jdbcTemplate.update("DELETE FROM chain") }
+
+        // Matching existing headers during reconcile backfill must neither DELETE nor INSERT
+        val existingRow =
+            ChainBlock(
+                blockNumber = 100L,
+                slotNumber = 1000L,
+                hash = "aa".repeat(32),
+                prevHash = "bb".repeat(32),
+                etaV = "cc".repeat(32),
+                poolId = "dd".repeat(28),
+                leaderVrf = "ee".repeat(32),
+            )
+        every {
+            jdbcTemplate.query(
+                match<String> { it.contains("SELECT block_number, slot_number, hash, prev_hash FROM chain WHERE block_number BETWEEN") },
+                any<RowMapper<Any>>(),
+                eq(100L),
+                eq(101L),
+            )
+        } answers {
+            val mapper = secondArg<RowMapper<Any>>()
+            val rs = mockk<java.sql.ResultSet>()
+            every { rs.getLong(1) } returns 100L
+            every { rs.getLong(2) } returns 1000L
+            every { rs.getString(3) } returns "aa".repeat(32)
+            every { rs.getString(4) } returns "bb".repeat(32)
+            listOf(mapper.mapRow(rs, 0))
+        }
+        repo.saveHeaderBatch(listOf(existingRow), reconcile = true)
+        io.mockk.verify(exactly = 0) { jdbcTemplate.update(match<String> { it.startsWith("DELETE FROM chain") }, any<Long>()) }
+        io.mockk.verify(exactly = 0) { jdbcTemplate.update(match<String> { it.startsWith("INSERT INTO chain") }, any<org.springframework.jdbc.core.PreparedStatementSetter>()) }
+    }
+
+    @Test
+    fun `Liquibase changelog 053 widens Shelley Alonzo and Conway genesis file IDs to bigint`() {
+        val sql =
+            requireNotNull(
+                javaClass.classLoader.getResourceAsStream("db/changelog/053-conway-compat-hardening.xml"),
+            ).bufferedReader().readText()
+        assertThat(sql).contains("ALTER COLUMN genesis_shelley_file_id TYPE bigint")
+        assertThat(sql).contains("ALTER COLUMN genesis_alonzo_file_id TYPE bigint")
+        assertThat(sql).contains("ALTER COLUMN genesis_conway_file_id TYPE bigint")
     }
 
     // Minimal CBOR encoding helpers for historical block decoder tests

@@ -791,10 +791,10 @@ class ChainSyncResponsivenessTest {
                         repeat(drained.size) { session.release() }
                     }
 
-                    // 8 batches of 64 headers = 10 SQL statements (1 SELECT eta_v + 1 initial DELETE + 8 multi-row INSERTs) and 9 commits!
+                    // 8 batches of 64 headers = 10 SQL statements (1 SELECT eta_v + 1 reconcile SELECT + 8 multi-row INSERTs) and 9 commits!
                     assertThat(jdbc.statements).hasSize(10)
                     assertThat(jdbc.commits.get()).isEqualTo(9)
-                    assertThat(jdbc.statements.count { it.startsWith("DELETE") }).isEqualTo(1)
+                    assertThat(jdbc.statements.count { it.startsWith("DELETE") }).isEqualTo(0)
                     assertThat(jdbc.statements.count { it.startsWith("INSERT INTO chain") }).isEqualTo(8)
 
                     val saved = jdbc.rows()
@@ -1004,7 +1004,7 @@ class ChainSyncResponsivenessTest {
                     assertThat(forkBDrain.map { it.point.hash }).containsExactly(forkB3Hash.toHexString())
                     repeat(forkBDrain.size) { session.release() }
 
-                    // 4. Origin rollback on remaining in-flight request clears all chain rows
+                    // 4. Origin rollback on remaining in-flight request preserves existing chain rows (protecting backfill/leader-log history)
                     sync.receiveData(
                         ByteBuffer.wrap(
                             F.array(
@@ -1015,7 +1015,7 @@ class ChainSyncResponsivenessTest {
                         ),
                     )
                     assertThat(sync.sendDataOrNull()).isNull()
-                    assertThat(jdbc.rows()).isEmpty()
+                    assertThat(jdbc.rows().map { it.blockNumber }).containsExactly(1L, 2L, 3L).inOrder()
 
                     sync.shutdown()
                     assertAllPermitsReturned(session)
@@ -1292,8 +1292,8 @@ class ChainSyncResponsivenessTest {
                             assertThat(adopted.map { it.hash }).containsExactlyElementsIn(blocksByHash.keys).inOrder()
                             assertThat(rangeSizes.max()).isGreaterThan(1)
                             assertThat(rangeSizes.size).isLessThan(32)
-                            assertThat(jdbc.statements.count { it.startsWith("DELETE") }).isEqualTo(1)
-                            assertThat(jdbc.statements.count { it.startsWith("SELECT") }).isEqualTo(1)
+                            assertThat(jdbc.statements.count { it.startsWith("DELETE") }).isEqualTo(0)
+                            assertThat(jdbc.statements.count { it.startsWith("SELECT") }).isEqualTo(2)
                             assertThat(jdbc.rows().map { it.etaV }).containsExactlyElementsIn(expectedEtaVs(genesisHash, blocks, 6)).inOrder()
 
                             mux.shutdownGracefully()

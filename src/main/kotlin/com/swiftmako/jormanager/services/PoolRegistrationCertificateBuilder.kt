@@ -117,7 +117,10 @@ class PoolRegistrationCertificateBuilder(
             val future = normalized.futureParams
             val state = normalized.effectiveParams
 
-            fun field(name: String): JsonNode = state.path(name)
+            fun field(
+                name: String,
+                vararg aliases: String,
+            ): JsonNode = PoolStateParser.paramField(state, name, *aliases)
             val ownerChanges = changes?.get("ownerAccountIds")
             val ownerIds = if (ownerChanges != null) {
                 require(ownerChanges.isArray && ownerChanges.size() > 0 && ownerChanges.all { it.isIntegralNumber && it.canConvertToLong() && it.asLong() > 0 })
@@ -153,9 +156,9 @@ class PoolRegistrationCertificateBuilder(
                 ownerFiles.add(file("owner-$ownerId.vkey", requireNotNull(account.stakingVkey).content))
                 ownerSigningIds.add(requireNotNull(account.stakingSkey?.id))
             }
-            require(field("vrf").asString().equals(vrfHash, true)) { "Scheduled VRF key differs from local key" }
+            require(field("vrf", "spsVrf").asString().equals(vrfHash, true)) { "Scheduled VRF key differs from local key" }
             if (ownerChanges == null) {
-                val owners = field("owners")
+                val owners = field("owners", "spsOwners")
                 require(owners.isArray && owners.size() > 0)
                 val needed = owners.values().map { it.asString().lowercase() }.toMutableSet()
                 require(needed.all { it.matches(hex28) } && needed.remove(ownerHash.lowercase())) { "Scheduled owners differ from local pool owner" }
@@ -173,14 +176,19 @@ class PoolRegistrationCertificateBuilder(
                 require(needed.isEmpty()) { "Signing keys for scheduled owners are unavailable" }
             }
             val rewardState = PoolStateParser.rewardAccountNode(state, future != null)
-            val rewardCredential = if (rewardState.has("credential")) rewardState.path("credential") else rewardState
+            val rewardCredential =
+                when {
+                    rewardState.has("credential") -> rewardState.path("credential")
+                    rewardState.has("aaId") -> rewardState.path("aaId")
+                    else -> rewardState
+                }
             val rewardKeyHash = rewardCredential.path("keyHash").takeUnless { it.isMissingNode } ?: rewardCredential.path("key hash")
             if (rewardChange == null) require(rewardKeyHash.asString().equals(rewardHash, true)) { "Scheduled reward credential differs" }
-            val pledge = number(value("pledge", field("pledge")))
-            val cost = number(value("cost", field("cost")))
+            val pledge = number(value("pledge", field("pledge", "spsPledge")))
+            val cost = number(value("cost", field("cost", "spsCost")))
             val params = json.readTree(snapshots.query(host, observer, connection, era, networkArgs.joinToString(" "), "--socket-path ${host.nodeHomePath}/${observer.name}/db/socket"))
             require(BigInteger(cost) >= BigInteger(number(params.path("minPoolCost")))) { "Pool cost is below the current minimum" }
-            val marginNode = value("margin", field("margin"))
+            val marginNode = value("margin", field("margin", "spsMargin"))
             val margin = when {
                 marginNode.isObject -> "${number(marginNode.path("numerator"))}/${number(marginNode.path("denominator"))}"
                 marginNode.isNumber -> marginNode.decimalValue().toPlainString()
@@ -230,7 +238,7 @@ class PoolRegistrationCertificateBuilder(
                 if (keyId == null) require(blsState?.path("blsPossessionProof")?.asString()?.equals(expectedProof, true) == true) { "Scheduled voting proof differs" }
                 command += listOf("--bls-signing-key-file", file("bls.skey", secret, true))
             }
-            val relays = value("relays", field("relays"))
+            val relays = value("relays", field("relays", "spsRelays"))
             require(relays.isArray || relays.isNull)
             relays.forEach { relay ->
                 val address = relay.path("single host address")
@@ -247,7 +255,7 @@ class PoolRegistrationCertificateBuilder(
                     else -> throw IllegalArgumentException("Unsupported pool relay")
                 }
             }
-            val metadata = value("metadata", field("metadata"))
+            val metadata = value("metadata", field("metadata", "spsMetadata"))
             if (!metadata.isNull && !metadata.isMissingNode) {
                 require(metadata.isObject && metadata.propertyNames().toSet() == setOf("url", "hash"))
                 val url = metadata.path("url").asString()

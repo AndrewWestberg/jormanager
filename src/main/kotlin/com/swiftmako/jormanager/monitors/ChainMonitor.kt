@@ -5,12 +5,15 @@ import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.model.Config
 import com.swiftmako.jormanager.model.GenesisByron
 import com.swiftmako.jormanager.model.GenesisShelley
+import com.swiftmako.jormanager.monitors.utils.ChainRepositoryHelper.getChainBlocksForSyncStart
 import com.swiftmako.jormanager.nodeclient.protocols.NetworkChainSession
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.GenesisLedgerDecoder
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.BlockFetchProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LeiosFetchProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.chainsync.ChainSyncProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.handshake.HandshakeProtocol
+import com.swiftmako.jormanager.nodeclient.protocols.handshake.HandshakeRefusedException
+import com.swiftmako.jormanager.nodeclient.protocols.handshake.MsgProposeVersions
 import com.swiftmako.jormanager.nodeclient.protocols.keepalive.KeepAliveProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.Mux
 import com.swiftmako.jormanager.repositories.CardanoRepository
@@ -77,7 +80,18 @@ class ChainMonitor(
                             }
                         }
                         for ((key, node) in selected) {
-                            if (key !in observers) observers[key] = node to launch { observe(key, node) }
+                            if (key !in observers) {
+                                observers[key] =
+                                    node to
+                                    launch {
+                                        coroutineScope {
+                                            if (node.isDefault) {
+                                                launch { observeDefaultHeaders(key, node) }
+                                            }
+                                            observe(key, node)
+                                        }
+                                    }
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -91,14 +105,116 @@ class ChainMonitor(
             }
         }
 
+    private suspend fun observeDefaultHeaders(
+        key: String,
+        node: Node,
+    ) {
+        var handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
+        while (currentCoroutineContext().isActive) {
+            var mux: Mux? = null
+            var cancelled = false
+            var retryImmediately = false
+            val selector = ActorSelectorManager(currentCoroutineContext())
+            try {
+                val host = requireNotNull(hostRepository.findByIdOrNull(node.hostId))
+                val genesis = requireNotNull(fileRepository.findByIdOrNull(node.genesisShelleyFileId))
+                val shelley = requireNotNull(jsonMapper.readValue(genesis.content, GenesisShelley::class.java))
+                val config = requireNotNull(fileRepository.findByIdOrNull(node.configFileId))
+                val byronFile = requireNotNull(fileRepository.findByIdOrNull(node.genesisByronFileId))
+                val byron = requireNotNull(jsonMapper.readValue(byronFile.content, GenesisByron::class.java))
+                val epochSlots = Math.multiplyExact(byron.protocolConsts.k, 10L)
+                require(epochSlots > 0)
+                val genesisHash =
+                    requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java))
+                        .shelleyGenesisHash
+                        .hexToByteArray()
+                require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
+                aSocket(selector)
+                    .tcp()
+                    .connect(InetSocketAddress(host.hostname, node.port)) {
+                        noDelay = true
+                        keepAlive = true
+                        lingerSeconds = 0
+                        typeOfService = TypeOfService.IPTOS_LOWDELAY
+                    }.use { socket ->
+                        val connectionMux = Mux(socket.connection())
+                        mux = connectionMux
+                        connectionMux.execute(HandshakeProtocol(requireNotNull(shelley.networkMagic), handshakeVersions))
+                        var executionFailure: Throwable? = null
+                        try {
+                            connectionMux.execute(
+                                KeepAliveProtocol(),
+                                ChainSyncProtocol(
+                                    host = host,
+                                    shelleyGenesisHash = genesisHash,
+                                    chainBlocks = getChainBlocksForSyncStart(chainRepository),
+                                    chainRepository = chainRepository,
+                                    isPooltool = false,
+                                    pooltoolService = pooltoolService,
+                                    pooltoolApiKey = "",
+                                    poolId = "",
+                                    headerOnly = true,
+                                    byronEpochSlots = epochSlots,
+                                ),
+                            )
+                        } catch (failure: Throwable) {
+                            executionFailure = failure
+                            throw failure
+                        } finally {
+                            try {
+                                connectionMux.shutdownGracefully()
+                            } catch (failure: Throwable) {
+                                val original = executionFailure
+                                if (original == null) throw failure
+                                original.addSuppressed(failure)
+                            }
+                        }
+                    }
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            } catch (e: HandshakeRefusedException) {
+                currentCoroutineContext().ensureActive()
+                if (e.refuse.isDecodeErrorForVersion16 && handshakeVersions != MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS) {
+                    log.warn { "Peer refused NodeToNodeV_16 decode for header sync on $key; retrying with v13..v15" }
+                    handshakeVersions = MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS
+                    retryImmediately = true
+                } else {
+                    log.warn(e) { "Header sync handshake failed for network $key" }
+                }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                log.warn(e) { "Header sync observer failed for network $key" }
+            } finally {
+                try {
+                    try {
+                        mux?.shutdownGracefully()
+                    } finally {
+                        selector.close()
+                    }
+                } catch (failure: Throwable) {
+                    if (!cancelled) {
+                        currentCoroutineContext().ensureActive()
+                        throw failure
+                    }
+                }
+            }
+            if (!retryImmediately) {
+                delay(10_000)
+            }
+        }
+    }
+
     private suspend fun observe(
         key: String,
         node: Node
     ) {
+        var handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
         while (currentCoroutineContext().isActive) {
             var mux: Mux? = null
             var session: NetworkChainSession? = null
             var cancelled = false
+            var retryImmediately = false
             val selector = ActorSelectorManager(currentCoroutineContext())
             try {
                 val host = requireNotNull(hostRepository.findByIdOrNull(node.hostId))
@@ -142,7 +258,7 @@ class ChainMonitor(
                     }.use { socket ->
                         val connectionMux = Mux(socket.connection())
                         mux = connectionMux
-                        connectionMux.execute(HandshakeProtocol(requireNotNull(shelley.networkMagic)))
+                        connectionMux.execute(HandshakeProtocol(requireNotNull(shelley.networkMagic), handshakeVersions))
                         coroutineScope {
                             var executionFailure: Throwable? = null
                             try {
@@ -163,7 +279,8 @@ class ChainMonitor(
                                         active,
                                         node,
                                         cardanoRepository,
-                                        coordinator.intersectionPoints(key)
+                                        coordinator.intersectionPoints(key),
+                                        persistChainHeaders = !node.isDefault,
                                     ),
                                     BlockFetchProtocol(active, leios, this),
                                     leios,
@@ -185,6 +302,21 @@ class ChainMonitor(
             } catch (e: CancellationException) {
                 cancelled = true
                 throw e
+            } catch (e: HandshakeRefusedException) {
+                currentCoroutineContext().ensureActive()
+                if (e.refuse.isDecodeErrorForVersion16 && handshakeVersions != MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS) {
+                    log.warn { "Peer refused NodeToNodeV_16 decode for network $key; retrying with v13..v15" }
+                    handshakeVersions = MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS
+                    retryImmediately = true
+                } else {
+                    log.warn(e) { "Chain observer failed for network $key" }
+                    try {
+                        session?.let { coordinator.boundaryFailure(key, e.message ?: "Chain connection failed", it.generation) }
+                    } catch (failure: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        log.warn(failure) { "Unable to record chain failure" }
+                    }
+                }
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 log.warn(e) { "Chain observer failed for network $key" }
@@ -212,7 +344,9 @@ class ChainMonitor(
                     }
                 }
             }
-            delay(10_000)
+            if (!retryImmediately) {
+                delay(10_000)
+            }
         }
     }
 

@@ -25,6 +25,7 @@ import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.NodeConfigurationFiles
 import com.swiftmako.jormanager.services.PoolDeploymentService
+import com.swiftmako.jormanager.services.PoolStateParser
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
 import com.swiftmako.jormanager.utils.CborSpans
 import java.math.BigDecimal
@@ -767,7 +768,7 @@ class PoolCreationService(
                                 listOf("--socket-path", observerSocketPath, "--output-json"),
                         ).trim(),
                 )
-            require(existingPoolState.isObject && existingPoolState.isEmpty) {
+            require(PoolStateParser.isUnregistered(existingPoolState, poolId)) {
                 "Pool is already registered on chain"
             }
 
@@ -934,7 +935,7 @@ class PoolCreationService(
             val stakeDepositPerAccount = BigInteger(protocol.path("stakeAddressDeposit").asString().also { require(it.matches(decimal)) })
 
             val poolState = queryObserver("pool-state", "--stake-pool-id", preparedKeys.poolId)
-            require(poolState.isObject && poolState.isEmpty) { "Pool is already registered on chain" }
+            require(PoolStateParser.isUnregistered(poolState, preparedKeys.poolId)) { "Pool is already registered on chain" }
 
             val inputs = walletUtils.getUtxos(observerHost, observerConnection, magicString, socketFlag, era, payer.paymentAddr)
             require(inputs.isNotEmpty()) { "Available fee payer inputs unavailable" }

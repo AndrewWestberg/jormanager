@@ -45,13 +45,14 @@ class NodeConfigurationFiles(
             name: String
         ) = requireNotNull(files.findByIdOrNull(id)) { "Selected $name file not found: $id" }
         val configFile = selected(request.configFileId, "config")
+        val topologyFileId = requireNotNull(request.topologyFileId) { "Selected topology file is required" }
         val assets = linkedMapOf(
             "byron-genesis.json" to selected(request.genesisByronFileId, "Byron genesis").content.toByteArray(Charsets.UTF_8),
             "shelley-genesis.json" to selected(request.genesisShelleyFileId, "Shelley genesis").content.toByteArray(Charsets.UTF_8),
             "alonzo-genesis.json" to selected(request.genesisAlonzoFileId, "Alonzo genesis").content.toByteArray(Charsets.UTF_8),
             "conway-genesis.json" to selected(request.genesisConwayFileId, "Conway genesis").content.toByteArray(Charsets.UTF_8),
             "config.json" to configFile.content.toByteArray(Charsets.UTF_8),
-            "topology.json" to selected(request.topologyFileId, "topology").content.toByteArray(Charsets.UTF_8),
+            "topology.json" to selected(topologyFileId, "topology").content.toByteArray(Charsets.UTF_8),
         )
         request.genesisDijkstraFileId?.let { assets["dijkstra-genesis.json"] = selected(it, "Dijkstra genesis").content.toByteArray(Charsets.UTF_8) }
         request.peerSnapshotFileId?.let { assets["peer-snapshot.json"] = selected(it, "peer snapshot").content.toByteArray(Charsets.UTF_8) }

@@ -5,6 +5,7 @@ import com.swiftmako.jormanager.model.PoolLedgerParams
 import java.io.InputStream
 import tools.jackson.core.JsonParser
 import tools.jackson.core.JsonToken
+import tools.jackson.databind.DeserializationFeature
 import tools.jackson.databind.json.JsonMapper
 
 class PoolLedgerParser(
@@ -25,7 +26,7 @@ class PoolLedgerParser(
         while (parser.nextToken() != JsonToken.END_OBJECT) {
             val rootField = parser.currentName() ?: continue
             val token = parser.nextToken()
-            if (rootField == "nesEs" && token == JsonToken.START_OBJECT) {
+            if ((rootField == "nesEs" || rootField == "stateBefore") && token == JsonToken.START_OBJECT) {
                 while (parser.nextToken() != JsonToken.END_OBJECT) {
                     val nesField = parser.currentName() ?: continue
                     val nesToken = parser.nextToken()
@@ -33,18 +34,18 @@ class PoolLedgerParser(
                         while (parser.nextToken() != JsonToken.END_OBJECT) {
                             val lStateField = parser.currentName() ?: continue
                             val lStateToken = parser.nextToken()
-                            if (lStateField == "_delegationState" && lStateToken == JsonToken.START_OBJECT) {
+                            if ((lStateField == "_delegationState" || lStateField == "certState") && lStateToken == JsonToken.START_OBJECT) {
                                 while (parser.nextToken() != JsonToken.END_OBJECT) {
                                     val delField = parser.currentName() ?: continue
                                     val delToken = parser.nextToken()
-                                    if (delField == "_pstate" && delToken == JsonToken.START_OBJECT) {
+                                    if ((delField == "_pstate" || delField == "pstate") && delToken == JsonToken.START_OBJECT) {
                                         while (parser.nextToken() != JsonToken.END_OBJECT) {
                                             val pstateField = parser.currentName() ?: continue
                                             val pstateToken = parser.nextToken()
                                             when {
-                                                pstateField == "_pParams" && pstateToken == JsonToken.START_OBJECT ->
+                                                (pstateField == "_pParams" || pstateField == "pParams") && pstateToken == JsonToken.START_OBJECT ->
                                                     parsePoolParamsMap(parser, poolIdToLedgerParams)
-                                                pstateField == "_fPParams" && pstateToken == JsonToken.START_OBJECT ->
+                                                (pstateField == "_fPParams" || pstateField == "fPParams") && pstateToken == JsonToken.START_OBJECT ->
                                                     parsePoolParamsMap(parser, poolIdToFutureLedgerParams)
                                                 else -> parser.skipChildren()
                                             }
@@ -80,7 +81,11 @@ class PoolLedgerParser(
             val poolId = parser.currentName() ?: continue
             parser.nextToken()
             if (poolId in poolIds) {
-                target[poolId] = jsonMapper.readValue(parser, PoolLedgerParams::class.java)
+                target[poolId] =
+                    jsonMapper
+                        .readerFor(PoolLedgerParams::class.java)
+                        .without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .readValue(parser)
             } else {
                 parser.skipChildren()
             }

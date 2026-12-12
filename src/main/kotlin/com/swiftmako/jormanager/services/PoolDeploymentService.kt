@@ -488,10 +488,7 @@ class PoolDeploymentService(
                     connection.commandWriteFile(envPath, updatedEnv)
                     require(remoteHash(connection, envPath) == hash(updatedEnv)) { "Updated env hash mismatch" }
 
-                    val replaced =
-                        originalStartup
-                            .replace(Regex("--shelley-(?:kes-key|vrf-key|operational-certificate|bls-key)[ \\t]+[^\\s\\\\]+[ \\t]*\\\\?"), "")
-                            .replace("--config \${CONFIG}", "--config \${CONFIG} \\\n  --bulk-credentials-file \${BULK_CREDENTIALS}")
+                    val replaced = rewriteStartupForBulkCredentials(originalStartup)
                     require(replaced.contains("--bulk-credentials-file") && !replaced.contains("--shelley-kes-key")) {
                         "Failed to render bulk-credentials startup command"
                     }
@@ -569,7 +566,38 @@ class PoolDeploymentService(
     companion object {
         internal const val BLS_SIGNING_KEY_TYPE = "BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size"
         internal val BLS_SIGNING_KEY_CBOR_HEX_REGEX = Regex("5820[0-9a-fA-F]{64}")
+        private val STANDALONE_SHELLEY_FLAG_LINE =
+            Regex("(?m)^[ \\t]*--shelley-(?:kes-key|vrf-key|operational-certificate|bls-key)[ \\t]+[^\\s\\\\]+[ \\t]*\\\\?[ \\t]*\\r?\\n?")
+        private val INLINE_SHELLEY_FLAG =
+            Regex("[ \\t]*--shelley-(?:kes-key|vrf-key|operational-certificate|bls-key)[ \\t]+[^\\s\\\\]+")
+        private val CONFIG_MULTILINE_LINE =
+            Regex("(?m)^([ \\t]*--config[ \\t]+\\$\\{CONFIG\\})[ \\t]*\\\\[ \\t]*(\\r?\\n)")
         private val KES_EXPIRE_DATE_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("EEE MMM dd HH:mm:ss 'UTC' yyyy", Locale.US).withZone(ZoneOffset.UTC)
+
+        internal fun rewriteStartupForBulkCredentials(originalStartup: String): String {
+            // Remove standalone continuation lines first so no blank lines remain inside systemd ExecStart= or multi-line shell commands.
+            var stripped = STANDALONE_SHELLEY_FLAG_LINE.replace(originalStartup, "")
+            // Remove any inline --shelley-* flags (single-line scripts) without leaving double spaces.
+            stripped = INLINE_SHELLEY_FLAG.replace(stripped, "")
+            val multilineMatch = CONFIG_MULTILINE_LINE.find(stripped)
+            return if (multilineMatch != null) {
+                val afterLineIndex = multilineMatch.range.last + 1
+                val remainder = stripped.substring(afterLineIndex)
+                val nextLine = remainder.lineSequence().firstOrNull().orEmpty()
+                val hasMoreArgs = nextLine.matches(Regex("^[ \\t]+(?:-|>>?|2>&1|&).*"))
+                val configPart = multilineMatch.groupValues[1]
+                val newline = multilineMatch.groupValues[2]
+                val bulkLine =
+                    if (hasMoreArgs) {
+                        "$configPart \\$newline  --bulk-credentials-file \${BULK_CREDENTIALS} \\$newline"
+                    } else {
+                        "$configPart \\$newline  --bulk-credentials-file \${BULK_CREDENTIALS}$newline"
+                    }
+                stripped.replaceRange(multilineMatch.range, bulkLine)
+            } else {
+                stripped.replace("--config \${CONFIG}", "--config \${CONFIG} --bulk-credentials-file \${BULK_CREDENTIALS}")
+            }
+        }
     }
 }

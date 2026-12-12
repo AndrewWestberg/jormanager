@@ -1460,8 +1460,7 @@ export const useJorManagerStore = defineStore('jormanager', {
           this.sendMessage(endpoint, payload)
           if (
             this.toastError !== previousToast &&
-            this.toastError?.title === 'Communication Error!' &&
-            this.toastError?.message === 'stompClient not connected!'
+            this.toastError?.title === 'Connection Offline'
           ) {
             clearTimeout(timer)
             legacyMap.delete(responseType)
