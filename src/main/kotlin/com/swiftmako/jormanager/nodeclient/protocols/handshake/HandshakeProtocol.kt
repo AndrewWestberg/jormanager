@@ -16,8 +16,13 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.io.use
 
+class HandshakeRefusedException(
+    val refuse: MsgRefuse,
+) : IOException("Handshake Failed: $refuse")
+
 class HandshakeProtocol(
-    private val networkMagic: Long
+    private val networkMagic: Long,
+    private val supportedVersions: List<Long> = MsgProposeVersions.SUPPORTED_VERSIONS,
 ) : MiniProtocol(protocolId = 0x0000) {
     private val log by lazy { LoggerFactory.getLogger("HandshakeProtocol") }
 
@@ -51,7 +56,7 @@ class HandshakeProtocol(
         return when (state) {
             State.Propose -> {
                 val payload = muxByteBufferPool.borrow()
-                MsgProposeVersions(networkMagic).writeToBuffer(payload)
+                MsgProposeVersions(networkMagic, supportedVersions).writeToBuffer(payload)
                 state = State.Confirm
                 payload.flip()
             }
@@ -70,7 +75,7 @@ class HandshakeProtocol(
                         require(cborArray.elementAt(0) is CborInteger) { "Invalid handshake message ID" }
                         when (cborArray.elementToBigInteger(0).longValueExact()) {
                             MsgAcceptVersion.MESSAGE_ID -> {
-                                val accepted = MsgAcceptVersion(cborArray)
+                                val accepted = MsgAcceptVersion(cborArray, supportedVersions)
                                 if (accepted.networkMagic != networkMagic) {
                                     throw IOException("Handshake succeeded, but networkMagic did not match!")
                                 }
@@ -78,7 +83,7 @@ class HandshakeProtocol(
                                 state = State.Done
                                 log.info("Handshake Successful: $msgAcceptVersion")
                             }
-                            MsgRefuse.MESSAGE_ID -> throw IOException("Handshake Failed: ${MsgRefuse(cborArray)}")
+                            MsgRefuse.MESSAGE_ID -> throw HandshakeRefusedException(MsgRefuse(cborArray))
                             else -> throw IOException("Unexpected Message: ${cborArray.toJsonString()}")
                         }
                     }

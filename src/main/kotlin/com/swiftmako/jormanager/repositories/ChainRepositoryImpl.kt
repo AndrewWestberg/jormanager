@@ -29,13 +29,66 @@ class ChainRepositoryImpl(
         reconcile: Boolean,
     ) {
         if (headers.isEmpty()) return
-        if (reconcile) {
-            jdbcTemplate.update(
-                "DELETE FROM chain WHERE block_number >= ?",
-                headers.minOf { it.blockNumber },
-            )
-        }
-        for (chunk in headers.chunked(MAX_INSERT_ROWS)) {
+        val toInsert =
+            if (reconcile) {
+                val minBlock = headers.minOf { it.blockNumber }
+                val maxBlock = headers.maxOf { it.blockNumber }
+                val existingByBlockNumber =
+                    jdbcTemplate
+                        .query(
+                            "SELECT block_number, slot_number, hash, prev_hash FROM chain WHERE block_number BETWEEN ? AND ?",
+                            { rs, _ ->
+                                rs.getLong(1) to ExistingHeader(
+                                    slotNumber = rs.getLong(2),
+                                    hash = rs.getString(3),
+                                    prevHash = rs.getString(4),
+                                )
+                            },
+                            minBlock,
+                            maxBlock + 1L,
+                        ).toMap()
+                if (existingByBlockNumber.isEmpty()) {
+                    headers
+                } else {
+                    val firstDivergent =
+                        headers.firstOrNull { header ->
+                            val existing = existingByBlockNumber[header.blockNumber]
+                            existing != null &&
+                                (
+                                    existing.slotNumber != header.slotNumber ||
+                                        existing.hash != header.hash ||
+                                        existing.prevHash != header.prevHash
+                                )
+                        }
+                    val lastHeader = headers.maxBy { it.blockNumber }
+                    val existingSuccessor = existingByBlockNumber[maxBlock + 1L]
+                    val successorDiverges =
+                        existingSuccessor != null &&
+                            existingSuccessor.prevHash.isNotEmpty() &&
+                            existingSuccessor.prevHash != lastHeader.hash
+                    when {
+                        firstDivergent != null -> {
+                            jdbcTemplate.update(
+                                "DELETE FROM chain WHERE block_number >= ?",
+                                firstDivergent.blockNumber,
+                            )
+                            headers.filter { it.blockNumber >= firstDivergent.blockNumber }
+                        }
+                        successorDiverges -> {
+                            jdbcTemplate.update(
+                                "DELETE FROM chain WHERE block_number >= ?",
+                                minBlock,
+                            )
+                            headers
+                        }
+                        else -> headers.filter { it.blockNumber !in existingByBlockNumber }
+                    }
+                }
+            } else {
+                headers
+            }
+        if (toInsert.isEmpty()) return
+        for (chunk in toInsert.chunked(MAX_INSERT_ROWS)) {
             val sql = buildInsertSql(chunk.size)
             jdbcTemplate.update(sql) { ps ->
                 var paramIndex = 1
@@ -53,8 +106,8 @@ class ChainRepositoryImpl(
     }
 
     override fun rollbackHeaders(point: ChainPoint?) {
+        // Never wipe pre-existing synced headers on Origin (e.g. initial backfill after upgrade).
         if (point == null) {
-            jdbcTemplate.update("DELETE FROM chain")
             return
         }
         val anchor =
@@ -64,15 +117,26 @@ class ChainRepositoryImpl(
                     { rs, _ -> rs.getLong(1) to rs.getString(2) },
                     point.slot.toLong(),
                 ).firstOrNull()
-        if (anchor != null && anchor.second == point.hash) {
-            jdbcTemplate.update(
-                "DELETE FROM chain WHERE block_number >= ?",
-                anchor.first + 1,
-            )
-        } else {
-            jdbcTemplate.update("DELETE FROM chain")
+        if (anchor != null) {
+            if (anchor.second == point.hash) {
+                jdbcTemplate.update(
+                    "DELETE FROM chain WHERE block_number >= ?",
+                    anchor.first + 1,
+                )
+            } else {
+                jdbcTemplate.update(
+                    "DELETE FROM chain WHERE block_number >= ?",
+                    anchor.first,
+                )
+            }
         }
     }
+
+    private data class ExistingHeader(
+        val slotNumber: Long,
+        val hash: String,
+        val prevHash: String,
+    )
 
     private fun buildInsertSql(rowCount: Int): String =
         buildString(128 + rowCount * 46) {

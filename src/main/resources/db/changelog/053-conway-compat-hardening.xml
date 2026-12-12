@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="053-conway-compat-hardening" author="jormanager">
+        <sql><![CDATA[
+ALTER TABLE nodes
+    ALTER COLUMN genesis_shelley_file_id TYPE bigint,
+    ALTER COLUMN genesis_alonzo_file_id TYPE bigint,
+    ALTER COLUMN genesis_conway_file_id TYPE bigint;
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

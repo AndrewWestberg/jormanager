@@ -58,5 +58,6 @@
     <include file="changelog/051-compatibility-hardening.xml" relativeToChangelogFile="true"/>
     <include file="changelog/051-host-preflight-telemetry.xml" relativeToChangelogFile="true"/>
     <include file="changelog/052-archival-prune-indexes.xml" relativeToChangelogFile="true"/>
+    <include file="changelog/053-conway-compat-hardening.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

@@ -1153,6 +1153,14 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     await expect(store.deleteWalletItem({ id: 1, spendingPassword: 'pw' })).rejects.toThrow(/not connected/i)
     expect(store.walletItems).toHaveLength(1)
 
+    // Also reject immediately if store.connected is still true while stompClient has already dropped
+    store.connected = true
+    store.stompClient = { connected: false } as unknown as typeof store.stompClient
+    await expect(store.submitTransaction({ fromId: 1 })).rejects.toThrow(/not connected/i)
+    expect(store.walletSubmitting).toBe(false)
+    store.connected = false
+    store.stompClient = null
+
     store.sendMessage('/jormanager/addhost', { hostname: 'relay1' })
     expect(store.toastError).not.toBeNull()
     expect(store.toastError?.title).not.toMatch(/stomp|sockjs/i)

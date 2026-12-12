@@ -231,6 +231,16 @@ class RecordingChainJdbc {
                         .firstOrNull { it.slotNumber == target }
                 createResultSet(if (match == null) emptyList() else listOf(arrayOf<Any?>(match.blockNumber, match.hash)))
             }
+            "SELECT block_number, slot_number, hash, prev_hash FROM chain WHERE block_number BETWEEN ? AND ?" -> {
+                val minBlock = (params[1] as Number).toLong()
+                val maxBlock = (params[2] as Number).toLong()
+                val matches =
+                    working
+                        .filter { it.blockNumber in minBlock..maxBlock }
+                        .sortedBy { it.blockNumber }
+                        .map { arrayOf<Any?>(it.blockNumber, it.slotNumber, it.hash, it.prevHash) }
+                createResultSet(matches)
+            }
             else -> error("Unexpected SELECT SQL: $sql")
         }
 

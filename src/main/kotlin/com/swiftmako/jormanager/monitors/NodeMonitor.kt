@@ -3,17 +3,18 @@ package com.swiftmako.jormanager.monitors
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
-import com.swiftmako.jormanager.jackson.PoolLedgerParser
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.NodeStats
 import com.swiftmako.jormanager.repositories.CardanoRepository
+import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
-import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
+import com.swiftmako.jormanager.services.PoolStateParser
 import com.swiftmako.jormanager.tracing.TracingDashboardSignalService
 import java.io.IOException
+import java.math.BigInteger
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
@@ -39,6 +40,8 @@ import org.springframework.context.annotation.Scope
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Component
+import tools.jackson.databind.DeserializationFeature
+import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 
 @Component("nodeMonitor")
@@ -126,49 +129,68 @@ class NodeMonitor
                         fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)?.let { genesisShelleyFile ->
                             val genesisShelley =
                                 requireNotNull(jsonMapper.readValue(genesisShelleyFile.content, GenesisShelley::class.java))
-                            val magicString =
+                            val magicArgs =
                                 if (genesisShelley.networkId.equals("testnet", ignoreCase = true)) {
-                                    "--testnet-magic ${genesisShelley.networkMagic}"
+                                    listOf("--testnet-magic", requireNotNull(genesisShelley.networkMagic).toString())
                                 } else {
-                                    "--mainnet"
+                                    listOf("--mainnet")
                                 }
+                            val magicString = magicArgs.joinToString(" ")
                             hostRepository.findByIdOrNull(defaultNode.hostId)?.let { defaultHost ->
                                 val defaultHostConnection = HostConnection(defaultHost, defaultNode)
-                                val socketPath = "--socket-path ${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
+                                val socketFile = "${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
+                                val socketPath = "--socket-path $socketFile"
                                 val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
+                                val defaultNetworkKey = cardanoRepository.networkKey(defaultNode)
+                                val poolStateReader = jsonMapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
 
-                                val ledgerStateFile = "/tmp/ledger-state-${genesisShelley.networkMagic}_pools.json"
-                                defaultHostConnection.bashCommand(
-                                    "${defaultHost.cardanoCliPath} $era query ledger-state $magicString $socketPath --output-json | jq -c > $ledgerStateFile",
-                                    timeoutSecs = 300L
-                                )
-                                val poolLedger =
-                                    defaultHostConnection
-                                        .commandGetFileBufferedSource(ledgerStateFile)
-                                        .use { ledgerStateJsonSource ->
-                                            val poolIds = coreNodes.filter { cardanoRepository.networkKey(it) == cardanoRepository.networkKey(defaultNode) }.mapNotNull { it.poolId }.toSet()
-                                            val poolLedgerParser = PoolLedgerParser(jsonMapper, poolIds)
-                                            poolLedgerParser.parse(ledgerStateJsonSource.inputStream())
+                                coreNodes
+                                    .filter { !it.poolId.isNullOrBlank() && cardanoRepository.networkKey(it) == defaultNetworkKey }
+                                    .forEach { coreNode ->
+                                        val poolId = requireNotNull(coreNode.poolId)
+                                        try {
+                                            val rawPoolState =
+                                                defaultHostConnection
+                                                    .commandArgs(
+                                                        listOf(
+                                                            defaultHost.cardanoCliPath,
+                                                            era,
+                                                            "query",
+                                                            "pool-state",
+                                                            "--stake-pool-id",
+                                                            poolId,
+                                                        ) + magicArgs + listOf("--socket-path", socketFile, "--output-json"),
+                                                    ).trim()
+                                            val poolStateJson = poolStateReader.readTree(rawPoolState)
+                                            if (PoolStateParser.isUnregistered(poolStateJson, poolId)) {
+                                                log.debug("Pool ${coreNode.name} ($poolId) is not registered on chain; skipping ledger parameter backfill.")
+                                                return@forEach
+                                            }
+                                            val effective = PoolStateParser.parseRegistered(poolStateJson, poolId).effectiveParams
+                                            val pledge =
+                                                parsePoolInteger(PoolStateParser.paramField(effective, "pledge", "spsPledge"))
+                                                    ?: coreNode.poolPledge
+                                            val cost =
+                                                parsePoolInteger(PoolStateParser.paramField(effective, "cost", "spsCost"))
+                                                    ?: coreNode.poolCost
+                                            val margin =
+                                                parsePoolMargin(PoolStateParser.paramField(effective, "margin", "spsMargin"))
+                                                    ?: coreNode.poolMargin
+                                            val updatedCoreNode =
+                                                nodeRepository.save(
+                                                    coreNode.copy(
+                                                        poolPledge = pledge,
+                                                        poolCost = cost,
+                                                        poolMargin = margin,
+                                                    )
+                                                )
+                                            log.warn("Updated ${updatedCoreNode.name} based on Pool State: pledge: ${updatedCoreNode.poolPledge}, cost: ${updatedCoreNode.poolCost}, margin: ${updatedCoreNode.poolMargin}")
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Throwable) {
+                                            log.error("Error updating ${coreNode.name} pool parameters from pool-state!", e)
                                         }
-                                defaultHostConnection.command("rm -f $ledgerStateFile")
-
-                                coreNodes.filter { cardanoRepository.networkKey(it) == cardanoRepository.networkKey(defaultNode) }.forEach { coreNode ->
-                                    val updatedCoreNode =
-                                        nodeRepository.save(
-                                            coreNode.copy(
-                                                poolPledge =
-                                                    poolLedger.poolIdToFutureLedgerParams[coreNode.poolId]?.pledge
-                                                        ?: poolLedger.poolIdToLedgerParams[coreNode.poolId]?.pledge,
-                                                poolCost =
-                                                    poolLedger.poolIdToFutureLedgerParams[coreNode.poolId]?.cost
-                                                        ?: poolLedger.poolIdToLedgerParams[coreNode.poolId]?.cost,
-                                                poolMargin =
-                                                    poolLedger.poolIdToFutureLedgerParams[coreNode.poolId]?.margin?.toString()
-                                                        ?: poolLedger.poolIdToLedgerParams[coreNode.poolId]?.margin?.toString(),
-                                            )
-                                        )
-                                    log.warn("Updated ${updatedCoreNode.name} based on Ledger State: pledge: ${updatedCoreNode.poolPledge}, cost: ${updatedCoreNode.poolCost}, margin: ${updatedCoreNode.poolMargin}")
-                                }
+                                    }
                             }
                         }
                     }
@@ -177,6 +199,26 @@ class NodeMonitor
                 }
             }
         }
+
+        private fun parsePoolInteger(node: JsonNode): BigInteger? =
+            when {
+                node.isIntegralNumber -> node.bigIntegerValue()
+                node.isString -> node.asString().trim().toBigIntegerOrNull()
+                else -> null
+            }
+
+        private fun parsePoolMargin(node: JsonNode): String? =
+            when {
+                node.isNull || node.isMissingNode -> null
+                node.isObject -> {
+                    val numerator = parsePoolInteger(node.path("numerator")) ?: return null
+                    val denominator = parsePoolInteger(node.path("denominator")) ?: return null
+                    if (denominator == BigInteger.ZERO) null else "$numerator/$denominator"
+                }
+                node.isNumber -> node.decimalValue().stripTrailingZeros().toPlainString()
+                node.isString -> node.asString().trim().takeIf { it.isNotEmpty() }
+                else -> null
+            }
 
         private fun monitorNodes() {
             nodeCollectorJob =

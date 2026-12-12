@@ -93,7 +93,7 @@ describe('direct pool actions', () => {
     store.editorMetadata = {
       nodeId: 1,
       metadata: { ticker: 'POOL', name: 'Pool', description: 'desc', homepage: 'https://pool.test' },
-      extendedMetadata: { info: { location: 'here', social: { twitterHandle: 'pool' } } }
+      extendedMetadata: { info: { location: 'here', social: { twitter_handle: 'pool' } } }
     }
     await flushPromises()
     state.poolChangeFeeAccount = 7
@@ -134,7 +134,38 @@ describe('direct pool actions', () => {
     const { store, modalStore, state } = setup()
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('connection lost'))
     state.openMetadataModal(1)
-    store.editorMetadata = { nodeId: 1, metadata: { ticker: 'POOL', name: 'Pool', description: 'desc', homepage: 'https://pool.test' }, extendedMetadata: { info: { location: 'here', social: { twitterHandle: 'pool' } } } }
+    store.editorMetadata = {
+      nodeId: 1,
+      metadata: { ticker: 'POOL', name: 'Pool', description: 'desc', homepage: 'https://pool.test' },
+      extendedMetadata: {
+        'telegram-admin-handle': ['admin_tg'],
+        'adapools-verify': 'verify-hash',
+        info: {
+          url_png_icon_64x64: 'https://pool.test/icon64.png',
+          url_png_logo: 'https://pool.test/logo.png',
+          location: 'here',
+          rss: 'https://pool.test/rss.xml',
+          social: {
+            twitter_handle: 'pool',
+            telegram_handle: 'pool_tg',
+            facebook_handle: 'pool_fb',
+            youtube_handle: 'pool_yt',
+            twitch_handle: 'pool_tw',
+            discord_handle: 'pool_dc',
+            github_handle: 'pool_gh'
+          },
+          company: {
+            name: 'Pool LLC',
+            addr: '123 Main',
+            city: 'Denver',
+            country: 'US',
+            company_id: 'CID-1',
+            vat_id: 'VAT-1'
+          },
+          about: { me: 'me', server: 'srv', company: 'co' }
+        }
+      }
+    }
     await flushPromises()
     state.poolChangeFeeAccount = 7
     void state.handleSaveMetadata()
@@ -147,10 +178,43 @@ describe('direct pool actions', () => {
     const firstPayload = socket.mock.calls[0][2] as {
       requestId: string
       changes: Record<string, unknown>
-      metadata: { extended: { info: { social: { twitter: string } } } }
+      metadata: {
+        extended: {
+          telegramAdminHandle: string | null
+          adapoolsVerify: string | null
+          info: {
+            icon64: string | null
+            logo: string | null
+            social: {
+              twitter: string
+              telegram: string | null
+              facebook: string | null
+              youtube: string | null
+              twitch: string | null
+              discord: string | null
+              github: string | null
+            }
+            company: { company_id: string; vat_id: string } | null
+          }
+        }
+      }
       spendingPassword: string
     }
-    expect(firstPayload.metadata.extended.info.social.twitter).toBe('pool')
+    expect(firstPayload.metadata.extended.telegramAdminHandle).toBe('admin_tg')
+    expect(firstPayload.metadata.extended.adapoolsVerify).toBe('verify-hash')
+    expect(firstPayload.metadata.extended.info.icon64).toBe('https://pool.test/icon64.png')
+    expect(firstPayload.metadata.extended.info.logo).toBe('https://pool.test/logo.png')
+    expect(firstPayload.metadata.extended.info.social).toEqual({
+      twitter: 'pool',
+      telegram: 'pool_tg',
+      facebook: 'pool_fb',
+      youtube: 'pool_yt',
+      twitch: 'pool_tw',
+      discord: 'pool_dc',
+      github: 'pool_gh'
+    })
+    expect(firstPayload.metadata.extended.info.company?.company_id).toBe('CID-1')
+    expect(firstPayload.metadata.extended.info.company?.vat_id).toBe('VAT-1')
     expect(firstPayload.changes).toEqual({})
     expect(firstPayload.spendingPassword).toBe('secret')
     expect(modalStore.errorKind).toBe('uncertain')

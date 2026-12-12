@@ -139,20 +139,21 @@ object DijkstraBlockDecoder {
         )
         require(fields.keys.containsAll(if (top) setOf(0, 1, 2) else setOf(0, 1))) { "Missing required transaction body field" }
         val witnessData = witnessSet(witnesses, historical)
+        val strictNonEmpty = era >= 7
         val inputs = inputs(fields.getValue(0), false, allowDuplicates = historical && fields.getValue(0).major != 6)
         val outputs = fields.getValue(1).array().map { output(it, era) }
-        val collateral = fields[13]?.let { inputs(it, era >= 6, allowDuplicates = historical && it.major != 6) } ?: emptyList()
-        val references = fields[18]?.let { inputs(it, era >= 6, allowDuplicates = historical && it.major != 6) } ?: emptyList()
+        val collateral = fields[13]?.let { inputs(it, strictNonEmpty, allowDuplicates = historical && it.major != 6) } ?: emptyList()
+        val references = fields[18]?.let { inputs(it, strictNonEmpty, allowDuplicates = historical && it.major != 6) } ?: emptyList()
         for (key in listOf(3, 8, 21)) fields[key]?.let(::coin)
         fields[22]?.let { require(coin(it).signum() > 0) { "Donation must be positive" } }
         fields[15]?.let { require(unsigned(it) <= BigInteger.ONE) { "Invalid network id" } }
         for (key in listOf(7, 11)) fields[key]?.let { require(byteString(it).size == 32) { "Invalid hash length at field $key" } }
         val certificates = fields[4]?.let {
-            val entries = if (era < 6) it.array() else setItems(it, true)
+            val entries = if (era < 6) it.array() else setItems(it, strictNonEmpty)
             entries.map { cert -> certificate(cert, historical) }
         } ?: emptyList()
-        val proposals = fields[20]?.let { setItems(it, true).map(::proposal) } ?: emptyList()
-        val votes = fields[19]?.let(::votes) ?: emptyList()
+        val proposals = fields[20]?.let { setItems(it, strictNonEmpty).map(::proposal) } ?: emptyList()
+        val votes = fields[19]?.let { votes(it, strictNonEmpty) } ?: emptyList()
         val guardEntries = fields[14]?.let { guards(it, !historical) } ?: emptyList()
         val requiredGuardEntries = fields[24]?.let(::requiredGuards) ?: emptyList()
         return DecodedTransactionMember(
@@ -167,13 +168,13 @@ object DijkstraBlockDecoder {
             fields[16]?.let { output(it, era) },
             fields[2]?.let(::coin),
             fields[17]?.let(::coin),
-            fields[5]?.let { if (era < 6) accountAmountsAllowEmpty(it) else accountAmounts(it) } ?: emptyList(),
+            fields[5]?.let { if (strictNonEmpty) accountAmounts(it) else accountAmountsAllowEmpty(it, allowDuplicates = historical) } ?: emptyList(),
             fields[25]?.let(::accountAmounts) ?: emptyList(),
             fields[26]?.let(::intervals) ?: emptyList(),
             fields[27]?.let(::intervals) ?: emptyList(),
             fields[9]?.let { assets(it, true, era) } ?: emptyList(),
             witnessData,
-            aux?.let(::nullable)?.let(::auxiliary),
+            aux?.let(::nullable)?.let { auxiliary(it, historical) },
             fields,
             certificates,
             votes,
@@ -365,11 +366,14 @@ object DijkstraBlockDecoder {
         }
     }
 
-    private fun votes(span: CborSpan): List<DecodedVote> {
+    private fun votes(
+        span: CborSpan,
+        nonempty: Boolean = true,
+    ): List<DecodedVote> {
         val result = mutableListOf<DecodedVote>()
         val voters = HashSet<String>()
         val entries = span.entries()
-        require(entries.isNotEmpty())
+        require(!nonempty || entries.isNotEmpty())
         for ((voter, actions) in entries) {
             val v = voter.array()
             require(v.size == 2)
@@ -379,7 +383,7 @@ object DijkstraBlockDecoder {
             require(voters.add("$kind:${hash.toHexString()}")) { "Duplicate voter" }
             val seen = HashSet<String>()
             val actionEntries = actions.entries()
-            require(actionEntries.isNotEmpty())
+            require(!nonempty || actionEntries.isNotEmpty())
             for ((action, procedure) in actionEntries) {
                 val id = action.array()
                 require(id.size == 2)
@@ -671,10 +675,11 @@ object DijkstraBlockDecoder {
         era: Int
     ): List<DecodedAsset> {
         val result = mutableListOf<DecodedAsset>()
-        val policies = uniqueBytesMap(span, era >= 7)
+        val allowDuplicateKeys = era < 6
+        val policies = uniqueBytesMap(span, era >= 7, allowDuplicates = allowDuplicateKeys)
         for ((policy, names) in policies) {
             require(policy.size == 28) { "Invalid policy id" }
-            for ((name, value) in uniqueBytesMap(names, era >= 6)) {
+            for ((name, value) in uniqueBytesMap(names, era >= 7, allowDuplicates = allowDuplicateKeys)) {
                 require(name.size <= 32) { "Asset name exceeds 32 bytes" }
                 val quantity = value.integer()
                 if (mint) {
@@ -694,8 +699,11 @@ object DijkstraBlockDecoder {
             DecodedAccountAmount(accountAddress(address), coin(value))
         }
 
-    private fun accountAmountsAllowEmpty(span: CborSpan): List<DecodedAccountAmount> =
-        uniqueBytesMap(span, false).map { (address, value) ->
+    private fun accountAmountsAllowEmpty(
+        span: CborSpan,
+        allowDuplicates: Boolean = false,
+    ): List<DecodedAccountAmount> =
+        uniqueBytesMap(span, false, allowDuplicates = allowDuplicates).map { (address, value) ->
             DecodedAccountAmount(accountAddress(address), coin(value))
         }
 
@@ -721,10 +729,19 @@ object DijkstraBlockDecoder {
 
     private fun uniqueBytesMap(
         span: CborSpan,
-        nonempty: Boolean
+        nonempty: Boolean,
+        allowDuplicates: Boolean = false,
     ): List<Pair<ByteArray, CborSpan>> {
         val entries = span.entries()
         require(!nonempty || entries.isNotEmpty()) { "Empty map at offset ${span.start}" }
+        if (allowDuplicates) {
+            val deduped = linkedMapOf<String, Pair<ByteArray, CborSpan>>()
+            for ((k, v) in entries) {
+                val key = byteString(k)
+                deduped[key.toHexString()] = key to v
+            }
+            return deduped.values.toList()
+        }
         val keys = HashSet<String>()
         return entries.map { (k, v) ->
             val key = byteString(k)
@@ -774,13 +791,12 @@ object DijkstraBlockDecoder {
                 }
             } else {
                 if (historical && value.major == 4) {
-                    val pointers = HashSet<Pair<Int, BigInteger>>()
                     for (entry in value.array()) {
                         val p = entry.array()
                         require(p.size == 4)
                         val tag = unsigned(p[0])
                         val index = unsigned(p[1])
-                        require(tag <= BigInteger.valueOf(5) && index.bitLength() <= 32 && pointers.add(tag.toInt() to index))
+                        require(tag <= BigInteger.valueOf(5) && index.bitLength() <= 32)
                         val units = p[3].array()
                         require(units.size == 2 && units.all { unsigned(it) <= maxInt64 })
                         plutusData(p[2])
@@ -934,7 +950,10 @@ object DijkstraBlockDecoder {
         }
     }
 
-    private fun auxiliary(span: CborSpan): DecodedAuxiliaryData {
+    private fun auxiliary(
+        span: CborSpan,
+        historical: Boolean = false,
+    ): DecodedAuxiliaryData {
         var metadata: CborSpan? = null
         val scripts = mutableListOf<DecodedScript>()
 
@@ -965,7 +984,8 @@ object DijkstraBlockDecoder {
         metadata?.let { entries ->
             val labels = HashSet<BigInteger>()
             for ((key, value) in entries.entries()) {
-                require(labels.add(coin(key))) { "Duplicate metadata label" }
+                val label = coin(key)
+                require(historical || labels.add(label)) { "Duplicate metadata label" }
                 metadatum(value)
             }
         }

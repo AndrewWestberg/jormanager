@@ -944,11 +944,26 @@ type LoadedMetadata = {
   nodeId: number
   metadata: { ticker?: string; name?: string; description?: string; homepage?: string }
   extendedMetadata?: {
-    telegramAdminHandle?: string[]; adapoolsVerify?: string
+    'telegram-admin-handle'?: string[]; telegramAdminHandle?: string[]
+    'adapools-verify'?: string; adapoolsVerify?: string
     info?: {
-      urlPngIcon64x64?: string; urlPngLogo?: string; location?: string; rss?: string
-      social?: { twitterHandle?: string; telegramHandle?: string; facebookHandle?: string; youtubeHandle?: string; twitchHandle?: string; discordHandle?: string; githubHandle?: string }
-      company?: { name?: string; addr?: string; city?: string; country?: string; companyId?: string; vatId?: string }
+      url_png_icon_64x64?: string; urlPngIcon64x64?: string
+      url_png_logo?: string; urlPngLogo?: string
+      location?: string; rss?: string
+      social?: {
+        twitter_handle?: string; twitterHandle?: string
+        telegram_handle?: string; telegramHandle?: string
+        facebook_handle?: string; facebookHandle?: string
+        youtube_handle?: string; youtubeHandle?: string
+        twitch_handle?: string; twitchHandle?: string
+        discord_handle?: string; discordHandle?: string
+        github_handle?: string; githubHandle?: string
+      }
+      company?: {
+        name?: string; addr?: string; city?: string; country?: string
+        company_id?: string; companyId?: string
+        vat_id?: string; vatId?: string
+      }
       about?: { me?: string; server?: string; company?: string }
     }
   }
@@ -1241,7 +1256,8 @@ watch(() => store.editorMetadata, value => {
   editMetadataForm.value = {
     nodeId: editMetadataForm.value.nodeId,
     ticker: metadata.ticker || '', name: metadata.name || '', description: metadata.description || '',
-    homepage: metadata.homepage || '', location: info?.location || '', twitter: info?.social?.twitterHandle || ''
+    homepage: metadata.homepage || '', location: info?.location || '',
+    twitter: info?.social?.twitter_handle || info?.social?.twitterHandle || ''
   }
 })
 
@@ -1263,13 +1279,38 @@ function handleSaveMetadata() {
   const current = loadedMetadata?.extendedMetadata
   const info = current?.info
   const social = info?.social
-  const extended = { itn: null, telegramAdminHandle: current?.telegramAdminHandle?.[0] ?? null, adapoolsVerify: current?.adapoolsVerify ?? null,
-    info: { icon64: info?.urlPngIcon64x64 ?? null, logo: info?.urlPngLogo ?? null, location,
-      social: { twitter, telegram: social?.telegramHandle ?? null, facebook: social?.facebookHandle ?? null,
-        youtube: social?.youtubeHandle ?? null, twitch: social?.twitchHandle ?? null,
-        discord: social?.discordHandle ?? null, github: social?.githubHandle ?? null },
-      company: info?.company ? { name: info.company.name, addr: info.company.addr, city: info.company.city, country: info.company.country, company_id: info.company.companyId, vat_id: info.company.vatId } : null,
-      about: info?.about ?? null, rss: info?.rss ?? null } }
+  const telegramAdmins = current?.['telegram-admin-handle'] ?? current?.telegramAdminHandle
+  const extended = {
+    itn: null,
+    telegramAdminHandle: telegramAdmins?.[0] ?? null,
+    adapoolsVerify: current?.['adapools-verify'] ?? current?.adapoolsVerify ?? null,
+    info: {
+      icon64: info?.url_png_icon_64x64 ?? info?.urlPngIcon64x64 ?? null,
+      logo: info?.url_png_logo ?? info?.urlPngLogo ?? null,
+      location,
+      social: {
+        twitter,
+        telegram: social?.telegram_handle ?? social?.telegramHandle ?? null,
+        facebook: social?.facebook_handle ?? social?.facebookHandle ?? null,
+        youtube: social?.youtube_handle ?? social?.youtubeHandle ?? null,
+        twitch: social?.twitch_handle ?? social?.twitchHandle ?? null,
+        discord: social?.discord_handle ?? social?.discordHandle ?? null,
+        github: social?.github_handle ?? social?.githubHandle ?? null
+      },
+      company: info?.company
+        ? {
+            name: info.company.name,
+            addr: info.company.addr,
+            city: info.company.city,
+            country: info.company.country,
+            company_id: info.company.company_id ?? info.company.companyId,
+            vat_id: info.company.vat_id ?? info.company.vatId
+          }
+        : null,
+      about: info?.about ?? null,
+      rss: info?.rss ?? null
+    }
+  }
   requestPoolChange(nodeId, poolChangeFeeAccount.value, {}, { ticker, name, description, homepage, extended })
 }
 

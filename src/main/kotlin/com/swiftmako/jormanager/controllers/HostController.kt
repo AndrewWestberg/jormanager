@@ -35,6 +35,8 @@ import org.springframework.messaging.handler.annotation.SendTo
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Controller
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 
 @Controller
 @Scope(SCOPE_SINGLETON)
@@ -86,6 +88,20 @@ class HostController(
     private val log by lazy { LoggerFactory.getLogger("HostController") }
 
     private fun sortedHosts(): List<Host> = hostRepository.findAll(Sort.by(Sort.Direction.ASC, "hostname"))
+
+    private fun runAfterCommit(action: () -> Unit) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                object : TransactionSynchronization {
+                    override fun afterCommit() {
+                        action()
+                    }
+                }
+            )
+        } else {
+            action()
+        }
+    }
 
     private fun broadcastHosts() {
         runCatching {
@@ -495,8 +511,10 @@ class HostController(
                             sshMismatchFingerprint = null,
                         )
                     )
-                SSHClientPool.evictForHost(saved.id)
-                broadcastHosts()
+                runAfterCommit {
+                    SSHClientPool.evictForHost(saved.id)
+                    broadcastHosts()
+                }
                 log.info("Reset SSH host key fingerprint for ${saved.hostname}:${saved.sshPort} (id=${saved.id})")
                 SocketResponse.Success(
                     type = responseType,
@@ -542,8 +560,10 @@ class HostController(
                             sshMismatchFingerprint = null,
                         )
                     )
-                SSHClientPool.evictForHost(saved.id)
-                broadcastHosts()
+                runAfterCommit {
+                    SSHClientPool.evictForHost(saved.id)
+                    broadcastHosts()
+                }
                 log.info("Accepted updated SSH host key fingerprint for ${saved.hostname}:${saved.sshPort} (id=${saved.id}): $mismatchFp")
                 SocketResponse.Success(
                     type = responseType,
@@ -574,8 +594,10 @@ class HostController(
                             sshMismatchFingerprint = null,
                         )
                     )
-                SSHClientPool.evictForHost(saved.id)
-                broadcastHosts()
+                runAfterCommit {
+                    SSHClientPool.evictForHost(saved.id)
+                    broadcastHosts()
+                }
                 log.info("Manually updated SSH host key fingerprint for ${saved.hostname}:${saved.sshPort} (id=${saved.id}): $newFp")
                 SocketResponse.Success(
                     type = responseType,

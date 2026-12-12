@@ -24,7 +24,7 @@ data class CreateNodeRequest(
     @param:JsonProperty("genesisConway") val genesisConwayFileId: Long = 0,
     @param:JsonProperty("genesisDijkstra") val genesisDijkstraFileId: Long? = null,
     @param:JsonProperty("config") val configFileId: Long = 0,
-    @param:JsonProperty("topology") val topologyFileId: Long = 0,
+    @param:JsonProperty("topology") val topologyFileId: Long? = null,
     @param:JsonProperty("peerSnapshot") val peerSnapshotFileId: Long? = null,
     @param:JsonProperty("generateColdKeys") val generateColdKeys: Boolean,
     @param:JsonProperty("coldSKey") val coldSKey: String?,

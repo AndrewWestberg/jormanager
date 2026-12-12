@@ -10,6 +10,8 @@ import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.monitors.utils.ChainRepositoryHelper.getChainBlocksForSyncStart
 import com.swiftmako.jormanager.nodeclient.protocols.chainsync.ChainSyncProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.handshake.HandshakeProtocol
+import com.swiftmako.jormanager.nodeclient.protocols.handshake.HandshakeRefusedException
+import com.swiftmako.jormanager.nodeclient.protocols.handshake.MsgProposeVersions
 import com.swiftmako.jormanager.nodeclient.protocols.keepalive.KeepAliveProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.Mux
 import com.swiftmako.jormanager.repositories.ChainRepository
@@ -128,15 +130,16 @@ class PooltoolMonitor
             }
         }
 
-        private lateinit var mux: Mux
-
         private suspend fun monitorBlocksLocal(
             host: Host,
             node: Node,
             port: Int? = null
         ) {
             coroutineScope {
+                var handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                 while (true) {
+                    var mux: Mux? = null
+                    var retryImmediately = false
                     try {
                         val shelleyGenesisFile =
                             fileRepository.findByIdOrNull(node.genesisShelleyFileId)
@@ -169,9 +172,10 @@ class PooltoolMonitor
                             }.use { socket ->
                                 log.debug("ChainMonitor Socket connected")
                                 val socketConnection = socket.connection()
-                                mux = Mux(socketConnection)
-                                mux.execute(HandshakeProtocol(networkMagic))
-                                mux.execute(
+                                val connectionMux = Mux(socketConnection)
+                                mux = connectionMux
+                                connectionMux.execute(HandshakeProtocol(networkMagic, handshakeVersions))
+                                connectionMux.execute(
                                     KeepAliveProtocol(),
                                     ChainSyncProtocol(
                                         host,
@@ -185,14 +189,28 @@ class PooltoolMonitor
                                     )
                                 )
                             }
+                    } catch (e: CancellationException) {
+                        mux?.shutdownGracefully()
+                        throw e
+                    } catch (e: HandshakeRefusedException) {
+                        if (e.refuse.isDecodeErrorForVersion16 && handshakeVersions != MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS) {
+                            log.warn("Peer refused NodeToNodeV_16 decode for pooltool on ${node.name}; retrying with v13..v15")
+                            handshakeVersions = MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS
+                            retryImmediately = true
+                        } else {
+                            log.error("Error monitoring chain for pooltool!", e)
+                        }
+                        mux?.shutdownGracefully()
                     } catch (e: Throwable) {
                         log.error("Error monitoring chain for pooltool!", e)
-                        mux.shutdownGracefully()
+                        mux?.shutdownGracefully()
                     } finally {
                         this@coroutineScope.coroutineContext.cancelChildren()
                     }
 
-                    delay(RECONNECT_DELAY_MS)
+                    if (!retryImmediately) {
+                        delay(RECONNECT_DELAY_MS)
+                    }
                 }
             }
         }
