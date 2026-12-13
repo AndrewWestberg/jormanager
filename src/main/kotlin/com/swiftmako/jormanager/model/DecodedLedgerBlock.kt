@@ -127,7 +127,8 @@ data class DecodedDijkstraHeader(
     val issuerVkey: ByteArray,
     val vrfVkey: ByteArray,
     val vrfResult: ByteArray,
-    val vrfProof: ByteArray
+    val vrfProof: ByteArray,
+    val headerHash: ByteArray = body.hash256(),
 )
 
 data class DecodedEbAnnouncement(

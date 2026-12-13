@@ -16,6 +16,13 @@ object DijkstraBlockDecoder {
     private val minInt64 = BigInteger.ONE.shiftLeft(63).negate()
     private val maxInt64 = BigInteger.ONE.shiftLeft(63).subtract(BigInteger.ONE)
 
+    fun isValidBlsPublicKeySize(size: Int): Boolean = size == 96 || size == 192
+
+    fun isValidBlsKeyAndProof(
+        publicKey: ByteArray,
+        proof: ByteArray,
+    ): Boolean = (publicKey.size == 192 && proof.size == 96) || (publicKey.size == 96 && proof.size == 48)
+
     fun decodeBlock(bytes: ByteArray): DecodedLedgerBlock {
         val root = CborSpans.parse(bytes).array().also { require(it.size == 2) { "Dijkstra block must have two elements" } }
         val header = root[0]
@@ -73,8 +80,25 @@ object DijkstraBlockDecoder {
             require(n.bitLength() <= 32)
             DecodedEbAnnouncement(fixed(a[0], 32), n)
         }
-        fixed(outer[1], 448)
-        return DecodedDijkstraHeader(outer[0], block, slot, previous, size, bodyHash, major, software, contains, announcement, issuer, vrfKey, vrfResult, vrfProof)
+        val signature = fixed(outer[1], 448)
+        val headerHash = Blake2b.hash256(outer[0].bytes(), signature)
+        return DecodedDijkstraHeader(
+            outer[0],
+            block,
+            slot,
+            previous,
+            size,
+            bodyHash,
+            major,
+            software,
+            contains,
+            announcement,
+            issuer,
+            vrfKey,
+            vrfResult,
+            vrfProof,
+            headerHash,
+        )
     }
 
     fun decodeHeader(bytes: ByteArray): DecodedDijkstraHeader = header(CborSpans.parse(bytes))
@@ -272,11 +296,18 @@ object DijkstraBlockDecoder {
                     require(m.size == 2 && m[0].major == 3 && m[0].payload().size <= 128)
                     byteString(m[1])
                 }
+                val blsPublicKey = key?.let { byteString(it[0]) }
+                val blsProof = key?.let { byteString(it[1]) }
+                if (blsPublicKey != null && blsProof != null) {
+                    require(isValidBlsKeyAndProof(blsPublicKey, blsProof)) {
+                        "Invalid BLS key/proof length (${blsPublicKey.size}/${blsProof.size}) at ${bls.start}"
+                    }
+                }
                 val params = DecodedPoolParameters(
                     pool(1),
                     fixedBytes(p[2], 32),
-                    key?.let { fixedBytes(it[0], 96) },
-                    key?.let { fixedBytes(it[1], 48) },
+                    blsPublicKey,
+                    blsProof,
                     coin(p[base]),
                     coin(p[base + 1]),
                     numerator,

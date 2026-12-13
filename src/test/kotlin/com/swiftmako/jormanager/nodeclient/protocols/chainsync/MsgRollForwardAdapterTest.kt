@@ -42,6 +42,13 @@ class MsgRollForwardAdapterTest {
         val decodedDijkstra = MsgRollForwardAdapter.fromCborArray(dijkstraForward)
         assertThat(decodedDijkstra.isPresent).isTrue()
         assertThat(decodedDijkstra.get().blockNumber).isEqualTo(1L)
+        val expectedHex = dijkstraHash.joinToString("") { "%02x".format(it) }
+        val outerCborHashHex =
+            com.swiftmako.jormanager.utils.Blake2b
+                .hash256(F.header(dijkstraBlock))
+                .joinToString("") { "%02x".format(it) }
+        assertThat(decodedDijkstra.get().hash).isEqualTo(expectedHex)
+        assertThat(decodedDijkstra.get().hash).isNotEqualTo(outerCborHashHex)
 
         val sodiumAvailable = runCatching { SodiumLibrary.cryptoBlake2bHash(ByteArray(1), null) }.isSuccess
         if (sodiumAvailable) {

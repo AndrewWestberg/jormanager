@@ -140,6 +140,36 @@ class LeiosObservationServiceTest {
     }
 
     @Test
+    fun `refresh parses live cardano-cli-musashi uncompressed 384-hex direct bksKey string`() {
+        val uncompressedHex = "ab".repeat(192)
+        every { anyConstructed<HostConnection>().command(any<List<String>>()) } answers {
+            val args = firstArg<List<String>>()
+            when {
+                args.contains("tip") -> """{"slot":1234,"hash":"$tipHashHex"}"""
+                args.contains("pool-state") ->
+                    """
+                    {
+                      "$childPoolId": {
+                        "blsKey": {"bksKey": "$uncompressedHex", "bksRegisteredIn": 10},
+                        "retiring": null,
+                        "futureStakePoolParams": null
+                      }
+                    }
+                    """.trimIndent()
+                args.contains("stake-snapshot") -> """{"pools":{},"total":{}}"""
+                args.contains("leios-committee") -> """{"currentLeiosCommittee":[],"futureLeiosCommittee":[]}"""
+                else -> error("Unexpected CLI command: $args")
+            }
+        }
+
+        val observed = service.refresh(coreHost, childPool)
+        assertThat(observed).isNotNull()
+        assertThat(observed!!.currentPublicKey).isEqualTo(ByteArray(192) { 0xab.toByte() })
+        assertThat(observed.futurePublicKey).isNull()
+        assertThat(observed.effectiveEpoch).isEqualTo(BigDecimal(10))
+    }
+
+    @Test
     fun `refresh for bulk child pool falls back to default node on another host when parentId is null`() {
         val relayHost = coreHost.copy(id = 9, hostname = "relay.example", nodeHomePath = "/relays")
         val relayNode = coreNode.copy(id = 10, hostId = 9, type = "relay", name = "relay1", poolId = null, isDefault = true)

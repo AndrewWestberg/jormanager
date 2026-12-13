@@ -10,6 +10,7 @@ import com.swiftmako.jormanager.entities.LeiosVotingKey
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
 import com.swiftmako.jormanager.model.LeiosKeyRequest
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
@@ -131,7 +132,7 @@ class LeiosKeyService(
             }
             connection.command(listOf(host.cardanoCliPath, "dijkstra", "key", "verification-key", "--signing-key-file", skey, "--verification-key-file", "$directory/derived.vkey"))
             val derived = bytesFromEnvelope(connection.command(listOf("cat", "$directory/derived.vkey")))
-            require(derived.size == 96)
+            require(DijkstraBlockDecoder.isValidBlsPublicKeySize(derived.size))
             if (request.intent == "prepare") require(derived.contentEquals(bytesFromEnvelope(connection.command(listOf("cat", "$directory/generated.vkey")))))
             val owner = requireNotNull(wallets.findByIdOrNull(node.ownerStakingAccountId)?.stakingVkey?.content)
             val reward = requireNotNull(wallets.findByIdOrNull(node.rewardsStakingAccountId)?.stakingVkey?.content)
@@ -178,7 +179,7 @@ class LeiosKeyService(
             require(bls.size == 2)
             val public = bls[0].payload()
             val proof = bls[1].payload()
-            require(public.size == 96 && proof.size == 48 && public.contentEquals(derived))
+            require(DijkstraBlockDecoder.isValidBlsKeyAndProof(public, proof) && public.contentEquals(derived))
             require(request.publicKeyHex == null || request.publicKeyHex.equals(public.toHexString(), true))
             require(request.proofOfPossessionHex == null || request.proofOfPossessionHex.equals(proof.toHexString(), true))
             val secret = connection.command(listOf("cat", skey))

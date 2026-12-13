@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="056-dijkstra-bls-uncompressed-lengths" author="jormanager">
+        <sql><![CDATA[
+ALTER TABLE leios_voting_keys
+    DROP CONSTRAINT IF EXISTS leios_voting_keys_public_key_check,
+    DROP CONSTRAINT IF EXISTS leios_voting_keys_proof_check,
+    ADD CONSTRAINT leios_voting_keys_public_key_check CHECK (octet_length(public_key) IN (96, 192)),
+    ADD CONSTRAINT leios_voting_keys_proof_check CHECK (octet_length(proof) IN (48, 96));
+
+ALTER TABLE pool_key_observations
+    DROP CONSTRAINT IF EXISTS pool_key_observations_current_public_key_check,
+    DROP CONSTRAINT IF EXISTS pool_key_observations_future_public_key_check,
+    ADD CONSTRAINT pool_key_observations_current_public_key_check CHECK (current_public_key IS NULL OR octet_length(current_public_key) IN (96, 192)),
+    ADD CONSTRAINT pool_key_observations_future_public_key_check CHECK (future_public_key IS NULL OR octet_length(future_public_key) IN (96, 192));
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

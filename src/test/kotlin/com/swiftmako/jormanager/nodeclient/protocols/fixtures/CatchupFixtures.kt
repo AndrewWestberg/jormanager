@@ -139,7 +139,15 @@ object CatchupFixtures {
 
     fun header(block: ByteArray): ByteArray = CborSpans.parse(block).array()[0].bytes()
 
-    fun blockHash(block: ByteArray): ByteArray = Blake2b.hash256(header(block))
+    fun blockHash(block: ByteArray): ByteArray {
+        val hdr = CborSpans.parse(block).array()[0]
+        val outer = hdr.array()
+        return if (outer[0].array().size == 12) {
+            Blake2b.hash256(outer[0].bytes(), outer[1].payload())
+        } else {
+            hdr.hash256()
+        }
+    }
 
     /** announcement is the encoded EB map, and previous is the preceding header hash. */
     fun block(

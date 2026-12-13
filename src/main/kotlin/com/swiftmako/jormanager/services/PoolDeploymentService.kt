@@ -6,6 +6,7 @@ import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
 import com.swiftmako.jormanager.repositories.FileRepository
 import java.security.MessageDigest
 import java.time.Instant
@@ -271,7 +272,7 @@ class PoolDeploymentService(
                 }
             }
         if (credentials.blsPublicKey != null) {
-            require(credentials.blsPublicKey.size == 96) { "Invalid BLS public key length" }
+            require(DijkstraBlockDecoder.isValidBlsPublicKeySize(credentials.blsPublicKey.size)) { "Invalid BLS public key length" }
         }
 
         val validatedParentCredentials =
