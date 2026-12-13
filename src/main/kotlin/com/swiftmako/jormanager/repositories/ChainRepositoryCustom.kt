@@ -9,7 +9,7 @@ interface ChainRepositoryCustom {
     fun saveHeaderBatch(
         headers: List<ChainBlock>,
         reconcile: Boolean,
-    )
+    ): Long?
 
     fun rollbackHeaders(point: ChainPoint?)
 }

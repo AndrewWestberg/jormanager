@@ -383,5 +383,24 @@ class HostControllerTest {
         }
         verify(exactly = 1) { hostRepository.delete(cleanRemote) }
         assertThat(SSHClientPool.activePoolCount()).isEqualTo(0)
+
+        // When inside an active Spring transaction, deleteHost defers SSH pool eviction and STOMP broadcast until afterCommit
+        SSHClientPool.getInstance(cleanRemote)
+        assertThat(SSHClientPool.activePoolCount()).isEqualTo(1)
+        org.springframework.transaction.support.TransactionSynchronizationManager
+            .initSynchronization()
+        try {
+            val txDeleted = controller.deleteHost(HostDeleteRequest(UUID.randomUUID().toString(), 21L, "good"))
+            assertThat(txDeleted).isInstanceOf(SocketResponse.Success::class.java)
+            // Before commit, pool has NOT been evicted yet
+            assertThat(SSHClientPool.activePoolCount()).isEqualTo(1)
+            org.springframework.transaction.support.TransactionSynchronizationManager
+                .getSynchronizations()
+                .forEach { it.afterCommit() }
+            assertThat(SSHClientPool.activePoolCount()).isEqualTo(0)
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager
+                .clearSynchronization()
+        }
     }
 }

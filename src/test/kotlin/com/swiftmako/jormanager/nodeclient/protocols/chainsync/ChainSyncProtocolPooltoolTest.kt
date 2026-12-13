@@ -104,4 +104,76 @@ class ChainSyncProtocolPooltoolTest {
                 sync.shutdown()
             }
         }
+
+    @Test
+    fun `pooltool mode survives repeated MsgAwaitReply cycles across RollForward and RollBackward at tip`() =
+        runBlocking {
+            val receivedBlocks = mutableListOf<CompletableFuture<PooltoolStats>>()
+            repeat(2) { receivedBlocks += CompletableFuture() }
+            var index = 0
+            val pooltoolService =
+                object : PooltoolService {
+                    override fun sendStats(pooltoolStats: PooltoolStats): ResponseEntity<PooltoolResponse> {
+                        val current = synchronized(receivedBlocks) { receivedBlocks.getOrNull(index++) }
+                        current?.complete(pooltoolStats)
+                        return ResponseEntity.ok(PooltoolResponse(success = true))
+                    }
+                }
+            val host =
+                Host(
+                    id = 1L,
+                    type = "local",
+                    cardanoCliPath = "/bin/true",
+                    cardanoNodePath = "/bin/true",
+                    hostname = "localhost",
+                    sshUser = "",
+                    sshPort = 22,
+                    sshPemPath = "",
+                    nodeHomePath = "/tmp",
+                )
+            val sync =
+                ChainSyncProtocol(
+                    host = host,
+                    shelleyGenesisHash = ByteArray(32),
+                    chainBlocks = emptyList(),
+                    chainRepository = mock(ChainRepository::class.java),
+                    isPooltool = true,
+                    pooltoolService = pooltoolService,
+                    pooltoolApiKey = "test-api-key",
+                    poolId = "test-pool-id",
+                )
+            try {
+                val block1 = F.block(6, 2, previous = ByteArray(32) { 0x11 })
+                val hash1 = F.blockHash(block1)
+                val block2 = F.block(6, 3, previous = hash1)
+                val hash2 = F.blockHash(block2)
+
+                // Intersect
+                muxByteBufferPool.recycle(sync.sendData())
+                sync.receiveData(ByteBuffer.wrap(F.intersectFound(F.array(), F.tip(2, hash1, 2))))
+
+                val awaitReplyFrame = F.array(F.integer(MsgAwaitReply.MESSAGE_ID))
+                val rollBackwardFrame = F.array(F.integer(MsgRollBackward.MESSAGE_ID), F.point(2, hash1), F.tip(2, hash1, 2))
+
+                // Cycle 1: RequestNext -> MsgAwaitReply -> MsgRollForward (at tip)
+                muxByteBufferPool.recycle(sync.sendData())
+                sync.receiveData(ByteBuffer.wrap(awaitReplyFrame))
+                sync.receiveData(ByteBuffer.wrap(F.rollForward(6, block1, 2, hash1, 2)))
+
+                // Cycle 2: RequestNext -> MsgAwaitReply -> MsgRollBackward (at tip)
+                muxByteBufferPool.recycle(sync.sendData())
+                sync.receiveData(ByteBuffer.wrap(awaitReplyFrame))
+                sync.receiveData(ByteBuffer.wrap(rollBackwardFrame))
+
+                // Cycle 3: RequestNext -> MsgAwaitReply -> MsgRollForward (next tip block)
+                muxByteBufferPool.recycle(sync.sendData())
+                sync.receiveData(ByteBuffer.wrap(awaitReplyFrame))
+                sync.receiveData(ByteBuffer.wrap(F.rollForward(6, block2, 3, hash2, 3)))
+
+                assertThat(receivedBlocks[0].get(5, TimeUnit.SECONDS).data.blockNo).isEqualTo(2L)
+                assertThat(receivedBlocks[1].get(5, TimeUnit.SECONDS).data.blockNo).isEqualTo(3L)
+            } finally {
+                sync.shutdown()
+            }
+        }
 }

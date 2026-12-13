@@ -1117,6 +1117,64 @@ class NodeControllerTest {
 
         assertThat(systemd).doesNotContain("--tracer-socket-network-accept")
         assertThat(systemd).contains("--bulk-credentials-file ${'$'}{BULK_CREDENTIALS}")
+        assertThat(systemd).doesNotContain("--bulk-credentials-file ${'$'}{BULK_CREDENTIALS} \\")
+        assertThat(systemd).contains("--bulk-credentials-file ${'$'}{BULK_CREDENTIALS}\nKillSignal=SIGINT")
+
+        val coreSystemd =
+            target.renderSystemdContent(
+                startupNodeType = NodeController.NODE_TYPE_CORE,
+                host = testHost,
+                name = "core1",
+                processorThreads = 6,
+                tracingHost = "0.0.0.0",
+                tracingPort = null,
+            )
+        assertThat(coreSystemd).doesNotContain("--shelley-operational-certificate ${'$'}{SHELLEY_OPCERT} \\")
+        assertThat(coreSystemd).contains("--shelley-operational-certificate ${'$'}{SHELLEY_OPCERT}\nKillSignal=SIGINT")
+
+        val manualScript =
+            target.renderManualStartupScript(
+                request =
+                    CreateNodeRequest(
+                        requestId = "req",
+                        spendingPassword = "pw",
+                        color = "#fff",
+                        hostId = 1L,
+                        parentId = null,
+                        name = "core1",
+                        isDefault = false,
+                        type = NodeController.NODE_TYPE_CORE,
+                        processorThreads = 6,
+                        listen = "0.0.0.0",
+                        port = 3001,
+                        enableTracingListener = false,
+                        generateColdKeys = true,
+                        coldSKey = null,
+                        coldVKey = null,
+                        coldCounter = null,
+                        generateVRFKeys = true,
+                        vrfSKey = null,
+                        vrfVKey = null,
+                        generateKESKeys = true,
+                        kesSKey = null,
+                        kesVKey = null,
+                        registrationFeesAccount = null,
+                        ownerStakingAccount = null,
+                        rewardsStakingAccount = null,
+                        poolPledge = null,
+                        poolCost = null,
+                        poolMargin = "0.02",
+                        relays = null,
+                        metadata = null,
+                        sudoPassword = "",
+                    ),
+                startupNodeType = NodeController.NODE_TYPE_CORE,
+                host = testHost,
+                tracingHost = "0.0.0.0",
+                tracingPort = null,
+            )
+        assertThat(manualScript).contains("--shelley-operational-certificate ${'$'}{SHELLEY_OPCERT} \\\n  > core1.log 2>&1 &")
+        assertThat(manualScript).doesNotContain("\\\n\n")
     }
 
     @Test
@@ -1708,6 +1766,13 @@ class NodeControllerTest {
                     },
                 )
             }
+
+            // If the remaining active child is also soft-deleted, rotating KES on the bulk-mode core still rewrites credentials.json (1 entry)
+            remoteFiles.remove("/nodes/core-1/credentials.json")
+            every { nodeRepository.findByParentId(10L) } returns listOf(deletedChild)
+            target.rotateKes(RotateKesRequest(id = 10L, spendingPassword = "secret"))
+            val singleBulkJson = objectMapper.readTree(remoteFiles.getValue("/nodes/core-1/credentials.json"))
+            assertThat(singleBulkJson.size()).isEqualTo(1)
         } finally {
             unmockkConstructor(HostConnection::class)
         }

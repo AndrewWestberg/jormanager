@@ -345,32 +345,103 @@ class PoolCreationService(
                 configurationFiles.resolve(request)
             } else {
                 val parentFolder = "${host.nodeHomePath}/${parent.name}"
-                val ids =
-                    mapOf(
-                        "byron-genesis.json" to parent.genesisByronFileId,
-                        "shelley-genesis.json" to parent.genesisShelleyFileId,
-                        "alonzo-genesis.json" to parent.genesisAlonzoFileId,
-                        "conway-genesis.json" to parent.genesisConwayFileId,
-                    ) + listOfNotNull(parent.genesisDijkstraFileId?.let { "dijkstra-genesis.json" to it }).toMap()
-                val inherited = ids.mapValues { requireNotNull(files.findByIdOrNull(it.value)).content.toByteArray(Charsets.UTF_8) }
-                val remote =
-                    listOf("config.json", "topology.json", "peer-snapshot.json", "checkpoints.json")
-                        .filter { it in setOf("config.json", "topology.json") || targetConnection.commandFileExists("$parentFolder/$it") }
-                        .associateWith { targetConnection.commandReadFile("$parentFolder/$it").toByteArray(Charsets.UTF_8) }
-                inherited + remote
+
+                fun safeParentRelativeFile(raw: String?): String? =
+                    raw
+                        ?.trim()
+                        ?.takeIf {
+                            it.isNotEmpty() &&
+                                !it.startsWith("/") &&
+                                !it.contains("..") &&
+                                !it.contains("\\") &&
+                                it.matches(Regex("[A-Za-z0-9._/-]+"))
+                        }
+
+                val configBytes = targetConnection.commandReadFile("$parentFolder/config.json").toByteArray(Charsets.UTF_8)
+                val topologyBytes = targetConnection.commandReadFile("$parentFolder/topology.json").toByteArray(Charsets.UTF_8)
+                val parentConfig = json.readTree(configBytes.toString(Charsets.UTF_8))
+                val parentTopology = json.readTree(topologyBytes.toString(Charsets.UTF_8))
+
+                fun resolveParentGenesis(
+                    fileId: Long,
+                    configField: String,
+                    fallbackRequestId: Long?,
+                ): ByteArray {
+                    if (fileId > 0L) {
+                        files.findByIdOrNull(fileId)?.let { return it.content.toByteArray(Charsets.UTF_8) }
+                    }
+                    val referencedName = safeParentRelativeFile(parentConfig.path(configField).let { if (it.isString) it.asString() else null })
+                    if (referencedName != null && targetConnection.commandFileExists("$parentFolder/$referencedName")) {
+                        return targetConnection.commandReadFile("$parentFolder/$referencedName").toByteArray(Charsets.UTF_8)
+                    }
+                    if (fallbackRequestId != null && fallbackRequestId > 0L) {
+                        files.findByIdOrNull(fallbackRequestId)?.let { return it.content.toByteArray(Charsets.UTF_8) }
+                    }
+                    throw IllegalArgumentException("Parent core node is missing $configField")
+                }
+
+                val resolvedAssets = linkedMapOf<String, ByteArray>()
+                resolvedAssets["byron-genesis.json"] =
+                    resolveParentGenesis(parent.genesisByronFileId, "ByronGenesisFile", request.genesisByronFileId)
+                resolvedAssets["shelley-genesis.json"] =
+                    resolveParentGenesis(parent.genesisShelleyFileId, "ShelleyGenesisFile", request.genesisShelleyFileId)
+                resolvedAssets["alonzo-genesis.json"] =
+                    resolveParentGenesis(parent.genesisAlonzoFileId, "AlonzoGenesisFile", request.genesisAlonzoFileId)
+                resolvedAssets["conway-genesis.json"] =
+                    resolveParentGenesis(parent.genesisConwayFileId, "ConwayGenesisFile", request.genesisConwayFileId)
+                parent.genesisDijkstraFileId?.takeIf { it > 0L }?.let { dijkstraId ->
+                    resolvedAssets["dijkstra-genesis.json"] =
+                        requireNotNull(files.findByIdOrNull(dijkstraId)) { "Parent core node is missing DijkstraGenesisFile" }
+                            .content
+                            .toByteArray(Charsets.UTF_8)
+                }
+                resolvedAssets["config.json"] = configBytes
+                resolvedAssets["topology.json"] = topologyBytes
+
+                val peerSnapshotCandidate =
+                    safeParentRelativeFile(parentTopology.path("peerSnapshotFile").let { if (it.isString) it.asString() else null })
+                        ?: "peer-snapshot.json"
+                val peerSnapshotPath =
+                    when {
+                        targetConnection.commandFileExists("$parentFolder/$peerSnapshotCandidate") -> "$parentFolder/$peerSnapshotCandidate"
+                        peerSnapshotCandidate != "peer-snapshot.json" && targetConnection.commandFileExists("$parentFolder/peer-snapshot.json") ->
+                            "$parentFolder/peer-snapshot.json"
+                        else -> null
+                    }
+                if (peerSnapshotPath != null) {
+                    resolvedAssets["peer-snapshot.json"] = targetConnection.commandReadFile(peerSnapshotPath).toByteArray(Charsets.UTF_8)
+                }
+
+                val checkpointsCandidate =
+                    safeParentRelativeFile(parentConfig.path("CheckpointsFile").let { if (it.isString) it.asString() else null })
+                        ?: "checkpoints.json"
+                val checkpointsPath =
+                    when {
+                        targetConnection.commandFileExists("$parentFolder/$checkpointsCandidate") -> "$parentFolder/$checkpointsCandidate"
+                        checkpointsCandidate != "checkpoints.json" && targetConnection.commandFileExists("$parentFolder/checkpoints.json") ->
+                            "$parentFolder/checkpoints.json"
+                        else -> null
+                    }
+                if (checkpointsPath != null) {
+                    resolvedAssets["checkpoints.json"] = targetConnection.commandReadFile(checkpointsPath).toByteArray(Charsets.UTF_8)
+                }
+                resolvedAssets
             }
         configurationFiles.validate(assets)
 
-        val observedGenesis =
-            mapOf(
-                "byron-genesis.json" to observer.genesisByronFileId,
-                "shelley-genesis.json" to observer.genesisShelleyFileId,
-                "alonzo-genesis.json" to observer.genesisAlonzoFileId,
-                "conway-genesis.json" to observer.genesisConwayFileId,
-            ) + listOfNotNull(observer.genesisDijkstraFileId?.let { "dijkstra-genesis.json" to it }).toMap()
-        require(assets.keys.filter { it.endsWith("-genesis.json") }.toSet() == observedGenesis.keys) {
+        val observerDijkstraFileId = observer.genesisDijkstraFileId
+        val observerHasDijkstra = observerDijkstraFileId != null && observerDijkstraFileId > 0L
+        require(("dijkstra-genesis.json" in assets) == observerHasDijkstra) {
             "Selected genesis files do not match observer era"
         }
+        val observedGenesis =
+            buildMap<String, Long> {
+                put("byron-genesis.json", observer.genesisByronFileId)
+                put("shelley-genesis.json", observer.genesisShelleyFileId)
+                if (observer.genesisAlonzoFileId > 0L) put("alonzo-genesis.json", observer.genesisAlonzoFileId)
+                if (observer.genesisConwayFileId > 0L) put("conway-genesis.json", observer.genesisConwayFileId)
+                observerDijkstraFileId?.takeIf { it > 0L }?.let { put("dijkstra-genesis.json", it) }
+            }
         observedGenesis.forEach { (name, id) ->
             require(assets.getValue(name).contentEquals(requireNotNull(files.findByIdOrNull(id)).content.toByteArray(Charsets.UTF_8))) {
                 "Genesis differs from observer"
@@ -390,6 +461,13 @@ class PoolCreationService(
             parent?.tracingPort
                 ?: if (request.enableTracingListener) {
                     nodeController.allocateTracingPort(promPort) { it == request.port || portUsed(it) }
+                } else {
+                    null
+                }
+        val tracingHost =
+            parent?.tracingHost
+                ?: if (tracingPort != null) {
+                    request.tracingListen ?: if (host.isRemote) "0.0.0.0" else "127.0.0.1"
                 } else {
                     null
                 }
@@ -416,7 +494,7 @@ class PoolCreationService(
                 listen = request.listen,
                 port = request.port,
                 promPort = promPort,
-                tracingHost = request.tracingListen,
+                tracingHost = tracingHost,
                 tracingPort = tracingPort,
                 assets = assets,
                 config = config,
@@ -554,7 +632,7 @@ class PoolCreationService(
                                     listen = request.listen,
                                     port = request.port,
                                     promPort = promPort,
-                                    tracingHost = request.tracingListen,
+                                    tracingHost = tracingHost,
                                     tracingPort = tracingPort,
                                     genesisByronFileId = byronId,
                                     genesisShelleyFileId = shelleyId,
@@ -759,17 +837,19 @@ class PoolCreationService(
             val poolId = runCli("stake-pool", "id", "--cold-verification-key-file", "$directory/cold.vkey", "--output-hex").trim().lowercase()
             require(poolId.matches(Regex("[0-9a-f]{56}"))) { "Invalid derived pool ID" }
             require(nodes.findByPoolId(poolId) == null) { "Pool is already managed by an active node" }
-            val existingPoolState =
-                json.readTree(
-                    observerConnection
-                        .commandArgs(
-                            listOf(observerHost.cardanoCliPath, era, "query", "pool-state", "--stake-pool-id", poolId) +
-                                networkArgs +
-                                listOf("--socket-path", observerSocketPath, "--output-json"),
-                        ).trim(),
-                )
-            require(PoolStateParser.isUnregistered(existingPoolState, poolId)) {
-                "Pool is already registered on chain"
+            if (request.generateColdKeys) {
+                val existingPoolState =
+                    json.readTree(
+                        observerConnection
+                            .commandArgs(
+                                listOf(observerHost.cardanoCliPath, era, "query", "pool-state", "--stake-pool-id", poolId) +
+                                    networkArgs +
+                                    listOf("--socket-path", observerSocketPath, "--output-json"),
+                            ).trim(),
+                    )
+                require(PoolStateParser.isUnregistered(existingPoolState, poolId)) {
+                    "Pool is already registered on chain"
+                }
             }
 
             val bls =
@@ -931,11 +1011,15 @@ class PoolCreationService(
             val pledge = requireNotNull(request.poolPledge)
             val cost = requireNotNull(request.poolCost)
             require(cost >= minPoolCost) { "Pool cost is below the current minimum" }
-            val poolDeposit = BigInteger(protocol.path("stakePoolDeposit").asString().also { require(it.matches(decimal)) })
+            val protocolPoolDeposit = BigInteger(protocol.path("stakePoolDeposit").asString().also { require(it.matches(decimal)) })
             val stakeDepositPerAccount = BigInteger(protocol.path("stakeAddressDeposit").asString().also { require(it.matches(decimal)) })
 
             val poolState = queryObserver("pool-state", "--stake-pool-id", preparedKeys.poolId)
-            require(PoolStateParser.isUnregistered(poolState, preparedKeys.poolId)) { "Pool is already registered on chain" }
+            val poolIsUnregistered = PoolStateParser.isUnregistered(poolState, preparedKeys.poolId)
+            if (request.generateColdKeys) {
+                require(poolIsUnregistered) { "Pool is already registered on chain" }
+            }
+            val poolDeposit = if (poolIsUnregistered) protocolPoolDeposit else BigInteger.ZERO
 
             val inputs = walletUtils.getUtxos(observerHost, observerConnection, magicString, socketFlag, era, payer.paymentAddr)
             require(inputs.isNotEmpty()) { "Available fee payer inputs unavailable" }

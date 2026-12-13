@@ -1,18 +1,14 @@
 package com.swiftmako.jormanager.model
 
+import com.fasterxml.jackson.annotation.JsonCreator
 import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonProperty
 
 data class QueryTip(
-    @param:JsonProperty("era")
     val era: String?,
-    @param:JsonProperty("epoch")
     val epoch: Long = 0,
-    @param:JsonProperty("block")
     val block: Long = 0,
-    @param:JsonProperty("hash")
     val hash: String = "",
-    @param:JsonProperty("slot")
     val slot: Long = 0,
 ) {
     @get:JsonIgnore
@@ -31,6 +27,23 @@ data class QueryTip(
             }
 
     companion object {
+        @JvmStatic
+        @JsonCreator
+        fun fromJson(
+            @JsonProperty("era") era: String? = null,
+            @JsonProperty("epoch") epoch: Long? = null,
+            @JsonProperty("block") block: Long? = null,
+            @JsonProperty("hash") hash: String? = null,
+            @JsonProperty("slot") slot: Long? = null,
+        ): QueryTip =
+            QueryTip(
+                era = era,
+                epoch = epoch ?: 0L,
+                block = block ?: 0L,
+                hash = hash ?: "",
+                slot = slot ?: 0L,
+            )
+
         const val ERA_BYRON = 0
         const val ERA_SHELLEY = 1
         const val ERA_ALLEGRA = 2
