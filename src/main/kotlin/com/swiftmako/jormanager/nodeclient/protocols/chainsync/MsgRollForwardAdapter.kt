@@ -76,7 +76,7 @@ object MsgRollForwardAdapter {
                     MsgRollForward(
                         header.blockNumber.longValueExact(),
                         header.slot.longValueExact(),
-                        CborSpans.parse(wrappedBlockHeaderBytes).hash256().toHexString(),
+                        header.headerHash.toHexString(),
                         header.previousHash?.toHexString() ?: "",
                         header.issuerVkey.toHexString(),
                         Blake2b.hash256(NONCE_VRF_HEADER + header.vrfResult).toHexString(),

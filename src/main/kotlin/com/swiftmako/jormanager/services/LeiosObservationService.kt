@@ -114,8 +114,8 @@ class LeiosObservationService(
         fun publicKey(value: JsonNode?): ByteArray? {
             if (value == null || value.isMissingNode || value.isNull) return null
             val key = if (value.has("blsPubKey")) value else value.path("bksKey")
-            val hex = key.path("blsPubKey").asString()
-            require(hex.matches(Regex("[0-9a-fA-F]{192}")))
+            val hex = if (key.isString) key.asString() else key.path("blsPubKey").asString()
+            require(hex.matches(Regex("([0-9a-fA-F]{192}|[0-9a-fA-F]{384})")))
             return hex.hexToByteArray()
         }
         // GetStakePoolState is a map of pool IDs to flat QueryResultStakePoolState.

@@ -159,7 +159,7 @@ class ChainCatchupIntegrationTest {
         }
     }
 
-    private fun point(block: com.swiftmako.jormanager.model.DecodedLedgerBlock): ChainPoint = ChainPoint(requireNotNull(block.headerDetails).slot.toString(), block.header.hash256().toHexString())
+    private fun point(block: com.swiftmako.jormanager.model.DecodedLedgerBlock): ChainPoint = ChainPoint(requireNotNull(block.headerDetails).slot.toString(), requireNotNull(block.headerDetails).headerHash.toHexString())
 
     private fun closure(replay: CatchupFixtures.Replay): LeiosContentResolver.Closure? {
         val endorsement = replay.endorsement ?: return null
@@ -1179,7 +1179,7 @@ class ChainCatchupIntegrationTest {
                     listOf(
                         mapOf(
                             "txId" to CatchupFixtures.transactionId(rolledBackDepositTx).toHexString(),
-                            "inclusionHash" to d3.header.hash256().toHexString(),
+                            "inclusionHash" to requireNotNull(d3.headerDetails).headerHash.toHexString(),
                             "slot" to "3",
                             "kind" to "DIRECT_DEPOSIT",
                             "amount" to "3000",
@@ -1187,7 +1187,7 @@ class ChainCatchupIntegrationTest {
                         ),
                         mapOf(
                             "txId" to CatchupFixtures.transactionId(invalidDepositTx).toHexString(),
-                            "inclusionHash" to d2.header.hash256().toHexString(),
+                            "inclusionHash" to requireNotNull(d2.headerDetails).headerHash.toHexString(),
                             "slot" to "2",
                             "kind" to "DIRECT_DEPOSIT",
                             "amount" to "2000",
@@ -1195,7 +1195,7 @@ class ChainCatchupIntegrationTest {
                         ),
                         mapOf(
                             "txId" to CatchupFixtures.transactionId(validDepositTx).toHexString(),
-                            "inclusionHash" to d1.header.hash256().toHexString(),
+                            "inclusionHash" to requireNotNull(d1.headerDetails).headerHash.toHexString(),
                             "slot" to "1",
                             "kind" to "DIRECT_DEPOSIT",
                             "amount" to "1000",
@@ -1209,7 +1209,7 @@ class ChainCatchupIntegrationTest {
                 source.connection.use { conn ->
                     conn.prepareStatement("UPDATE chain_inclusions SET raw_body = decode('deadbeef', 'hex') WHERE network_key = ? AND header_hash = ?").use { ps ->
                         ps.setString(1, fixture.network)
-                        ps.setBytes(2, d3.header.hash256())
+                        ps.setBytes(2, requireNotNull(d3.headerDetails).headerHash)
                         assertEquals(1, ps.executeUpdate())
                     }
                     conn.commit()

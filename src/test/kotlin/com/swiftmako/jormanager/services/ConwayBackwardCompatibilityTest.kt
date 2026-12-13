@@ -1172,6 +1172,89 @@ class ConwayBackwardCompatibilityTest {
     }
 
     @Test
+    fun `Liquibase changelog 056 and DijkstraBlockDecoder support Musashi uncompressed 192B BLS keys and 96B proofs`() {
+        val sql =
+            requireNotNull(
+                javaClass.classLoader.getResourceAsStream("db/changelog/056-dijkstra-bls-uncompressed-lengths.xml"),
+            ).bufferedReader().readText()
+        assertThat(sql).contains("octet_length(public_key) IN (96, 192)")
+        assertThat(sql).contains("octet_length(proof) IN (48, 96)")
+
+        val txHash = ByteArray(32) { 0x11 }
+        val addr = byteArrayOf(0x61) + ByteArray(28) { 0x22 }
+        val rewardAddr = byteArrayOf(0xe0.toByte()) + ByteArray(28) { 0x33 }
+        val poolOp = ByteArray(28) { 0x44 }
+        val vrf = ByteArray(32) { 0x55 }
+        val owner = ByteArray(28) { 0x66 }
+        val blsPub192 = ByteArray(192) { 0x77 }
+        val blsProof96 = ByteArray(96) { 0x88.toByte() }
+        val poolRegCert =
+            cborArray(
+                cborUint(3),
+                cborBytes(poolOp),
+                cborBytes(vrf),
+                cborArray(cborBytes(blsPub192), cborBytes(blsProof96)),
+                cborUint(1_000_000_000),
+                cborUint(170_000_000),
+                cborTag(30, cborArray(cborUint(1), cborUint(20))),
+                cborBytes(rewardAddr),
+                cborTag(258, cborArray(cborBytes(owner))),
+                cborArray(),
+                byteArrayOf(0xf6.toByte()),
+            )
+        val bodyBytes =
+            cborMap(
+                0 to cborTag(258, cborArray(cborArray(cborBytes(txHash), cborUint(0)))),
+                1 to cborArray(cborArray(cborBytes(addr), cborUint(2_000_000))),
+                2 to cborUint(170_000),
+                4 to cborTag(258, cborArray(poolRegCert)),
+            )
+        val decoded =
+            DijkstraBlockDecoder.member(
+                body = CborSpans.parse(bodyBytes),
+                witnesses = CborSpans.parse(cborHead(5, 0)),
+                aux = null,
+                top = true,
+                era = 7,
+            )
+        val params = requireNotNull(decoded.certificates.single().poolParameters)
+        assertThat(params.blsPublicKey).isEqualTo(blsPub192)
+        assertThat(params.blsProof).isEqualTo(blsProof96)
+
+        // Mismatched (192B pubkey paired with 48B compressed proof) is rejected
+        val badCert =
+            cborArray(
+                cborUint(3),
+                cborBytes(poolOp),
+                cborBytes(vrf),
+                cborArray(cborBytes(blsPub192), cborBytes(ByteArray(48) { 0x88.toByte() })),
+                cborUint(1_000_000_000),
+                cborUint(170_000_000),
+                cborTag(30, cborArray(cborUint(1), cborUint(20))),
+                cborBytes(rewardAddr),
+                cborTag(258, cborArray(cborBytes(owner))),
+                cborArray(),
+                byteArrayOf(0xf6.toByte()),
+            )
+        val badBody =
+            cborMap(
+                0 to cborTag(258, cborArray(cborArray(cborBytes(txHash), cborUint(0)))),
+                1 to cborArray(cborArray(cborBytes(addr), cborUint(2_000_000))),
+                2 to cborUint(170_000),
+                4 to cborTag(258, cborArray(badCert)),
+            )
+        assertThrows(IllegalArgumentException::class.java) {
+            DijkstraBlockDecoder.member(
+                body = CborSpans.parse(badBody),
+                witnesses = CborSpans.parse(cborHead(5, 0)),
+                aux = null,
+                top = true,
+                era = 7,
+            )
+        }
+    }
+
+    @Test
     fun `Host dialAddress, Node OBSERVER_PRIORITY, and CardanoNetworkEpochs handle local LAN hosts, virtual pools, and Musashi magic 164`() {
         val localLanHost = Host(1L, "local", "/bin/cli", "/bin/node", "192.168.1.50", "user", nodeHomePath = "/nodes")
         val remoteHost = localLanHost.copy(id = 2L, type = "remote")

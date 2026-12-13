@@ -61,5 +61,6 @@
     <include file="changelog/053-conway-compat-hardening.xml" relativeToChangelogFile="true"/>
     <include file="changelog/054-widen-ledger-address.xml" relativeToChangelogFile="true"/>
     <include file="changelog/055-widen-node-numeric-columns.xml" relativeToChangelogFile="true"/>
+    <include file="changelog/056-dijkstra-bls-uncompressed-lengths.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

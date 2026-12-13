@@ -778,7 +778,7 @@ class LedgerProjectionAndThrottleTest {
             val third = LedgerBlockDecoder.decode(7, thirdBytes)
             val fourth = LedgerBlockDecoder.decode(7, fourthBytes)
 
-            fun point(block: DecodedLedgerBlock) = ChainPoint(requireNotNull(block.headerDetails).slot.toString(), block.header.hash256().toHexString())
+            fun point(block: DecodedLedgerBlock) = ChainPoint(requireNotNull(block.headerDetails).slot.toString(), requireNotNull(block.headerDetails).headerHash.toHexString())
 
             // beginSession forces initial publish at t = 1.000s
             val gen = coordinator.beginSession(network)
@@ -842,13 +842,13 @@ class LedgerProjectionAndThrottleTest {
 
             val blockBytes = CatchupFixtures.block(7, 1)
             val decoded = LedgerBlockDecoder.decode(7, blockBytes)
-            val blockPoint = ChainPoint(requireNotNull(decoded.headerDetails).slot.toString(), decoded.header.hash256().toHexString())
+            val blockPoint = ChainPoint(requireNotNull(decoded.headerDetails).slot.toString(), requireNotNull(decoded.headerDetails).headerHash.toHexString())
 
             // Pre-populate an inclusion with the same (network, header_hash) but conflicting body bytes
             store.inclusions[1L] = InclusionRow(
                 id = 1L,
                 network = network,
-                hash = decoded.header.hash256(),
+                hash = requireNotNull(decoded.headerDetails).headerHash,
                 slot = requireNotNull(decoded.headerDetails).slot.toBigDecimal(),
                 height = requireNotNull(decoded.headerDetails).blockNumber.toBigDecimal(),
                 previousHash = null,

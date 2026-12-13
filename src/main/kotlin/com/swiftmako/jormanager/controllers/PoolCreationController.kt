@@ -13,6 +13,7 @@ import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.CreateNodeRequest
 import com.swiftmako.jormanager.model.CreateNodeResult
+import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -833,7 +834,10 @@ class PoolCreationService(
                     targetConnection.commandArgs(listOf("chmod", "600", blsSkeyPath))
                     runCli("key", "verification-key", "--signing-key-file", blsSkeyPath, "--verification-key-file", blsDerivedVkeyPath)
                     val derivedPublic = keyBytes(readEnvelope(blsDerivedVkeyPath))
-                    require(derivedPublic.size == 96 && derivedPublic.contentEquals(keyBytes(readEnvelope(blsGeneratedVkeyPath)))) {
+                    require(
+                        DijkstraBlockDecoder.isValidBlsPublicKeySize(derivedPublic.size) &&
+                            derivedPublic.contentEquals(keyBytes(readEnvelope(blsGeneratedVkeyPath))),
+                    ) {
                         "Derived BLS verification key mismatch"
                     }
                     val blsSecretEnvelope = readEnvelope(blsSkeyPath)
@@ -876,7 +880,7 @@ class PoolCreationService(
                     require(blsParts.size == 2) { "Missing BLS certificate fields" }
                     val certPublic = blsParts[0].payload()
                     val certProof = blsParts[1].payload()
-                    require(certPublic.size == 96 && certProof.size == 48 && certPublic.contentEquals(derivedPublic)) {
+                    require(DijkstraBlockDecoder.isValidBlsKeyAndProof(certPublic, certProof) && certPublic.contentEquals(derivedPublic)) {
                         "BLS proof verification failed"
                     }
                     val digest = MessageDigest.getInstance("SHA-256")

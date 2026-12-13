@@ -95,7 +95,8 @@ object LedgerBlockDecoder {
             bytes(h[3], 32),
             bytes(h[4], 32),
             bytes(vrf[0], 64),
-            bytes(vrf[1], 80)
+            bytes(vrf[1], 80),
+            raw.hash256(),
         )
     }
 }

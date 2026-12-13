@@ -170,7 +170,7 @@ class ChainIngestionCoordinator(
         val bytes = decoded.encoded
         val byron = decoded.byronHeader
         val header = decoded.headerDetails
-        val hash = byron?.headerHash ?: decoded.header.hash256()
+        val hash = byron?.headerHash ?: header?.headerHash ?: decoded.header.hash256()
         val slot = byron?.slot ?: requireNotNull(header).slot
         val height = byron?.blockNumber ?: requireNotNull(header).blockNumber
         val previous = byron?.previousHash ?: header?.previousHash

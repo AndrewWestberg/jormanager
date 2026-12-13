@@ -260,7 +260,11 @@ class PoolRegistrationCertificateBuilder(
                 require(key.networkKey == eras.networkKey(pool) && key.poolId == pool.poolId && key.signingFileId != null)
                 key.publicKey.toHexString()
             } else {
-                blsState?.path("blsPubKey")?.takeIf { it.isString }?.asString()
+                when {
+                    blsState == null || blsState.isMissingNode || blsState.isNull -> null
+                    blsState.isString -> blsState.asString()
+                    else -> blsState.path("blsPubKey").takeIf { it.isString }?.asString()
+                }
             }
             var expectedProof: String? = null
             if (era == "dijkstra") {
@@ -273,7 +277,15 @@ class PoolRegistrationCertificateBuilder(
                 }
                 val secret = walletUtils.getSKeyContent(requireNotNull(files.findByIdOrNull(requireNotNull(key.signingFileId))), password)
                 expectedProof = key.proof.toHexString()
-                if (keyId == null) require(blsState?.path("blsPossessionProof")?.asString()?.equals(expectedProof, true) == true) { "Scheduled voting proof differs" }
+                val scheduledProof =
+                    blsState
+                        ?.takeIf { it.isObject }
+                        ?.path("blsPossessionProof")
+                        ?.takeIf { it.isString }
+                        ?.asString()
+                if (keyId == null && scheduledProof != null) {
+                    require(scheduledProof.equals(expectedProof, true)) { "Scheduled voting proof differs" }
+                }
                 command += listOf("--bls-signing-key-file", file("bls.skey", secret, true))
             }
             val relays = value("relays", field("relays", "spsRelays"))
