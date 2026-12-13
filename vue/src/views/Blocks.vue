@@ -293,7 +293,7 @@ import { startCase } from '@/utils/filters'
 import type { Block } from '@/types'
 
 const store = useJorManagerStore()
-const { blocks, epoch } = storeToRefs(store)
+const { blocks, liveEpoch } = storeToRefs(store)
 const modalStore = useSpendingPasswordModalStore()
 
 const selectedEpoch = ref<number | null>(null)
@@ -323,7 +323,7 @@ const epochOptions = computed(() => store.epochSelectOptions)
 const coreNodeOptions = computed(() => store.coreNodeSelectOptions)
 
 const filteredBlocks = computed(() => {
-  const targetEpoch = selectedEpoch.value ?? epoch.value
+  const targetEpoch = selectedEpoch.value ?? liveEpoch.value
   return blocks.value.filter((block: Block) => {
     const matchPool = selectedPool.value == null || block.pool === selectedPool.value
     const matchEpoch = targetEpoch == null || block.epoch === targetEpoch
@@ -382,8 +382,8 @@ async function handleLeaderLogs() {
   const requestType = formLeaderLogs.value.requestType
   const isFuture = requestType === 'futureEpoch'
   const epochDesc = isFuture
-    ? `Future epoch${epoch.value != null ? ` (${epoch.value + 1})` : ''}`
-    : `Current epoch${epoch.value != null ? ` (${epoch.value})` : ''}`
+    ? `Future epoch${liveEpoch.value != null ? ` (${liveEpoch.value + 1})` : ''}`
+    : `Current epoch${liveEpoch.value != null ? ` (${liveEpoch.value})` : ''}`
   const poolCountDesc = poolNames.length > 0
     ? `${poolNames.length} pool${poolNames.length === 1 ? '' : 's'}`
     : 'active pools'

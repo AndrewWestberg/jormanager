@@ -355,8 +355,8 @@ class HostControllerTest {
         val unauthDelete = controller.deleteHost(HostDeleteRequest(UUID.randomUUID().toString(), 21L, "bad"))
         assertThat((unauthDelete as SocketResponse.Error).exception.code).isEqualTo("UNAUTHORIZED")
 
-        // Delete blocked when nodes exist
-        every { nodeRepository.countForHost(21L) } returns 2
+        // Delete blocked when active nodes exist
+        every { nodeRepository.countActiveForHost(21L) } returns 2
         every { keyInstallationRepository.countByHostId(21L) } returns 0L
         every {
             jdbcTemplate.queryForObject(
@@ -368,8 +368,9 @@ class HostControllerTest {
         val inUseDelete = controller.deleteHost(HostDeleteRequest(UUID.randomUUID().toString(), 21L, "good"))
         assertThat((inUseDelete as SocketResponse.Error).exception.code).isEqualTo("HOST_IN_USE")
 
-        // Delete succeeds when zero nodes/keys/active previews remain, cleaning terminal previews and evicting pool
-        every { nodeRepository.countForHost(21L) } returns 0
+        // Delete succeeds when only soft-deleted nodes remain (countForHost > 0, countActiveForHost == 0), cleaning terminal previews and evicting pool
+        every { nodeRepository.countForHost(21L) } returns 2
+        every { nodeRepository.countActiveForHost(21L) } returns 0
         SSHClientPool.getInstance(cleanRemote)
         assertThat(SSHClientPool.activePoolCount()).isEqualTo(1)
 

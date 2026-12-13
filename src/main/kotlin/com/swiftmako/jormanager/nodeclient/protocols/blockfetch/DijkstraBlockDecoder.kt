@@ -11,6 +11,7 @@ import java.math.BigInteger
 object DijkstraBlockDecoder {
     private val commonKeys = setOf(0, 1, 3, 4, 5, 7, 8, 9, 11, 14, 15, 18, 19, 20, 21, 22, 24, 25, 26)
     private val topKeys = commonKeys + setOf(2, 13, 16, 17, 23, 27)
+    private val nonStrictConwayWitnessKeys = setOf(0, 1, 2, 4)
     private val maxWord64 = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
     private val minInt64 = BigInteger.ONE.shiftLeft(63).negate()
     private val maxInt64 = BigInteger.ONE.shiftLeft(63).subtract(BigInteger.ONE)
@@ -138,8 +139,8 @@ object DijkstraBlockDecoder {
             }
         )
         require(fields.keys.containsAll(if (top) setOf(0, 1, 2) else setOf(0, 1))) { "Missing required transaction body field" }
-        val witnessData = witnessSet(witnesses, historical)
-        val strictNonEmpty = era >= 7
+        val witnessData = witnessSet(witnesses, era)
+        val strictNonEmpty = era >= QueryTip.ERA_DIJKSTRA
         val inputs = inputs(fields.getValue(0), false, allowDuplicates = historical && fields.getValue(0).major != 6)
         val outputs = fields.getValue(1).array().map { output(it, era) }
         val collateral = fields[13]?.let { inputs(it, strictNonEmpty, allowDuplicates = historical && it.major != 6) } ?: emptyList()
@@ -174,7 +175,7 @@ object DijkstraBlockDecoder {
             fields[27]?.let(::intervals) ?: emptyList(),
             fields[9]?.let { assets(it, true, era) } ?: emptyList(),
             witnessData,
-            aux?.let(::nullable)?.let { auxiliary(it, historical) },
+            aux?.let(::nullable)?.let { auxiliary(it, era) },
             fields,
             certificates,
             votes,
@@ -752,15 +753,19 @@ object DijkstraBlockDecoder {
 
     private fun witnessSet(
         span: CborSpan,
-        historical: Boolean
+        era: Int,
     ): DecodedWitnessData {
+        val strictNonEmpty = era >= QueryTip.ERA_DIJKSTRA
         val fields = sparse(span, (0..8).toSet())
         val scripts = mutableListOf<DecodedScript>()
         val datums = mutableListOf<CborSpan>()
         val redeemers = mutableListOf<DecodedRedeemer>()
         for ((key, value) in fields) {
             if (key != 5) {
-                val entries = setItems(value, !historical, allowDuplicates = historical && value.major != 6)
+                val allowDuplicates =
+                    era < QueryTip.ERA_CONWAY ||
+                        (era == QueryTip.ERA_CONWAY && key in nonStrictConwayWitnessKeys)
+                val entries = setItems(value, strictNonEmpty, allowDuplicates = allowDuplicates)
                 when (key) {
                     1, 3, 6, 7, 8 -> {
                         val language = when (key) {
@@ -790,7 +795,7 @@ object DijkstraBlockDecoder {
                     }
                 }
             } else {
-                if (historical && value.major == 4) {
+                if (!strictNonEmpty && value.major == 4) {
                     for (entry in value.array()) {
                         val p = entry.array()
                         require(p.size == 4)
@@ -805,22 +810,27 @@ object DijkstraBlockDecoder {
                     continue
                 }
                 val entries = value.entries()
-                require(historical || entries.isNotEmpty()) { "Empty redeemers" }
-                val pointers = HashSet<Pair<Int, BigInteger>>()
+                require(!strictNonEmpty || entries.isNotEmpty()) { "Empty redeemers" }
+                val byPointer = LinkedHashMap<Pair<Int, BigInteger>, DecodedRedeemer>()
                 for ((pointer, payload) in entries) {
                     val p = pointer.array()
                     require(p.size == 2) { "Invalid redeemer pointer" }
                     val tag = unsigned(p[0])
                     val index = unsigned(p[1])
                     require(tag <= BigInteger.valueOf(6) && index.bitLength() <= 32) { "Invalid redeemer pointer" }
-                    require(pointers.add(tag.toInt() to index)) { "Duplicate redeemer pointer" }
                     val data = payload.array()
                     require(data.size == 2) { "Invalid redeemer" }
                     val units = data[1].array()
                     require(units.size == 2 && units.all { unsigned(it) <= maxInt64 }) { "Invalid execution units" }
                     plutusData(data[0])
-                    redeemers.add(DecodedRedeemer(tag.toInt(), index, data[0], unsigned(units[0]), unsigned(units[1])))
+                    val previous =
+                        byPointer.put(
+                            tag.toInt() to index,
+                            DecodedRedeemer(tag.toInt(), index, data[0], unsigned(units[0]), unsigned(units[1])),
+                        )
+                    require(!strictNonEmpty || previous == null) { "Duplicate redeemer pointer" }
                 }
+                redeemers.addAll(byPointer.values)
             }
         }
         return DecodedWitnessData(scripts, datums, redeemers)
@@ -952,7 +962,7 @@ object DijkstraBlockDecoder {
 
     private fun auxiliary(
         span: CborSpan,
-        historical: Boolean = false,
+        era: Int = QueryTip.ERA_DIJKSTRA,
     ): DecodedAuxiliaryData {
         var metadata: CborSpan? = null
         val scripts = mutableListOf<DecodedScript>()
@@ -985,21 +995,24 @@ object DijkstraBlockDecoder {
             val labels = HashSet<BigInteger>()
             for ((key, value) in entries.entries()) {
                 val label = coin(key)
-                require(historical || labels.add(label)) { "Duplicate metadata label" }
-                metadatum(value)
+                require(era < QueryTip.ERA_DIJKSTRA || labels.add(label)) { "Duplicate metadata label" }
+                metadatum(value, era)
             }
         }
         return DecodedAuxiliaryData(metadata, scripts)
     }
 
-    private fun metadatum(value: CborSpan) {
+    private fun metadatum(
+        value: CborSpan,
+        era: Int,
+    ) {
         val pending = ArrayDeque<CborSpan>()
         pending.addLast(value)
         while (pending.isNotEmpty()) {
             val item = pending.removeLast()
             when (item.major) {
                 0, 1 -> item.integer()
-                2, 3 -> require(item.payload().size <= 64) { "Metadata string exceeds 64 bytes" }
+                2, 3 -> require(era < QueryTip.ERA_ALLEGRA || item.payload().size <= 64) { "Metadata string exceeds 64 bytes" }
                 4, 5 -> pending.addAll(item.children)
                 else -> throw IllegalArgumentException("Invalid metadata at offset ${item.start}")
             }

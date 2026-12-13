@@ -437,7 +437,7 @@ class HostController(
                 ?: return deleteFailure(request.requestId, request.hostId, "HOST_NOT_FOUND", "Host not found.")
 
         val hostId = requireNotNull(existing.id)
-        val nodeCount = nodeRepository?.countForHost(hostId)?.toLong() ?: 0L
+        val nodeCount = nodeRepository?.countActiveForHost(hostId)?.toLong() ?: 0L
         val keyInstallationCount = keyInstallationRepository?.countByHostId(hostId) ?: 0L
         val activeLeiosPreviewCount =
             jdbcTemplate?.queryForObject(

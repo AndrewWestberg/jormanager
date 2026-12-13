@@ -30,6 +30,7 @@ import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.services.NodeConfigurationFiles
 import com.swiftmako.jormanager.services.MetadataService
+import com.swiftmako.jormanager.services.PoolDeploymentService
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.swiftmako.jormanager.spring.config.JdkBackedRestClientBuilder
 import com.swiftmako.jormanager.utils.CardanoNetworkEpochs
@@ -37,7 +38,9 @@ import com.swiftmako.jormanager.utils.Blake2b
 import java.io.File
 import java.io.IOException
 import java.net.URI
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -81,6 +84,7 @@ class NodeController
         // @param:Value("\${jormanager.era}") private val eraString: String,
     ) {
         private val log by lazy { LoggerFactory.getLogger("NodeController") }
+        internal var clock: Clock = Clock.systemUTC()
         private val objectMapper by lazy {
             JsonMapper.builder().enable(SerializationFeature.INDENT_OUTPUT).build()
         }
@@ -129,24 +133,34 @@ class NodeController
         fun restartNode(nodeId: Long): SocketResponse<String> =
             try {
                 val node = nodeRepository.findByIdOrNull(nodeId) ?: throw IllegalArgumentException("Node not found!")
+                require(!node.isDeleted) { "Node not found!" }
+                require(node.hasStandaloneProcess) {
+                    "Child pool shares its parent core node process; restart the parent core node instead."
+                }
                 val host = hostRepository.findByIdOrNull(node.hostId) ?: throw IllegalArgumentException("Host not found!")
                 val hostConnection = HostConnection(host)
-                val processId =
-                    if (hostConnection.hasSystemd) {
-                        hostConnection
-                            .command("systemctl show --property MainPID --value ${node.name}-node.service")
-                            .trim()
-                    } else {
-                        throw IllegalAccessError("This node does not support automatic restart.")
+                if (!hostConnection.hasSystemd) {
+                    throw IllegalAccessError("This node does not support automatic restart.")
+                }
+                val unitName = "${node.name}-node.service"
+
+                fun currentMainPid(): Long? =
+                    hostConnection
+                        .commandArgs(listOf("systemctl", "show", "--property", "MainPID", "--value", unitName))
+                        .trim()
+                        .toLongOrNull()
+                        ?.takeIf { it > 1L }
+
+                val pid = currentMainPid() ?: throw IllegalStateException("Node service $unitName is not currently running.")
+                hostConnection.commandArgs(listOf("kill", "-INT", pid.toString()))
+                for (signal in listOf("-TERM", "-KILL")) {
+                    Thread.sleep(1_000)
+                    if (currentMainPid() != pid) break
+                    try {
+                        hostConnection.commandArgs(listOf("kill", signal, pid.toString()))
+                    } catch (t: Throwable) {
+                        log.debug("kill command error!", t)
                     }
-                hostConnection.command("kill -INT $processId")
-                try {
-                    Thread.sleep(1000)
-                    hostConnection.command("kill -TERM $processId")
-                    Thread.sleep(1000)
-                    hostConnection.command("kill -KILL $processId")
-                } catch (t: Throwable) {
-                    log.debug("kill command error!", t)
                 }
                 SocketResponse.Success(type = "restartnode", data = "triggered")
             } catch (e: Throwable) {
@@ -426,37 +440,44 @@ class NodeController
                     val kesSKeyId = fileRepository.save(kesSKey).id!!
                     val kesVKeyId = fileRepository.save(kesVKey).id!!
 
-                    // calculate current kes period
-                    val slotLength = genesisShelley.slotLength
-                    val epochLength = genesisShelley.epochLength
+                    // calculate current kes period from observed chain tip slot (with pure java.time fallback)
+                    val currentTimeSec = clock.instant().epochSecond
                     val slotsPerKESPeriod = genesisShelley.slotsPerKESPeriod
-                    val startTimeByron = genesisByron.startTime
-                    val startTimeGenesis = genesisShelley.systemStart
-
-                    val startTimeSec = defaultHostConnection.command("date --date=$startTimeGenesis +%s").trim().toLong()
-                    val transTimeEnd = startTimeSec + (byronToShelleyEpochs * epochLength)
-                    val byronSlots = (startTimeSec - startTimeByron) / 20L
-                    val transSlots = (byronToShelleyEpochs * epochLength) / 20L
-
-                    val currentTimeSec = defaultHostConnection.command("date -u +%s").trim().toLong()
-
+                    val observedSlot =
+                        runCatching {
+                            cardanoRepository
+                                .evidence(defaultNode)
+                                .observedPoint
+                                ?.slot
+                                ?.toLongOrNull()
+                        }.getOrNull()
                     val currentSlot =
-                        if (currentTimeSec < transTimeEnd) {
-                            // in transition phase between shelley genesis start and transition end
-                            (byronSlots + (currentTimeSec - startTimeSec) / 20L)
-                        } else {
-                            // after transition phase
-                            (byronSlots + transSlots + ((currentTimeSec - transTimeEnd) / slotLength))
+                        observedSlot ?: run {
+                            val slotLength = maxOf(1L, genesisShelley.slotLength)
+                            val epochLength = genesisShelley.epochLength
+                            val startTimeSec = Instant.parse(genesisShelley.systemStart).epochSecond
+                            val transTimeEnd = startTimeSec + (byronToShelleyEpochs * epochLength)
+                            val transSlots = (byronToShelleyEpochs * epochLength) / 20L
+                            if (currentTimeSec < transTimeEnd) {
+                                (currentTimeSec - startTimeSec) / 20L
+                            } else {
+                                transSlots + ((currentTimeSec - transTimeEnd) / slotLength)
+                            }
                         }
-                    var currentKESPeriod = ((currentSlot - byronSlots) / (slotsPerKESPeriod * slotLength))
-                    if (currentKESPeriod < 0L) {
-                        currentKESPeriod = 0L
-                    }
-
+                    val currentKESPeriod = maxOf(0L, currentSlot / maxOf(1L, slotsPerKESPeriod))
                     val maxKESEvolutions = genesisShelley.maxKESEvolutions
                     val expiresKESPeriod = currentKESPeriod + maxKESEvolutions
-                    val kesExpireTimeSec = (currentTimeSec + (slotLength * maxKESEvolutions * slotsPerKESPeriod))
-                    val kesExpireDate = defaultHostConnection.command("date --date=@$kesExpireTimeSec").trim()
+                    val (kesExpireTimeSec, kesExpireDate) =
+                        PoolDeploymentService
+                            .computeKesExpiration(
+                                slotLengthSec = genesisShelley.slotLength.toDouble(),
+                                slotsPerKesPeriod = slotsPerKESPeriod,
+                                maxKesEvolutions = maxKESEvolutions,
+                                nowEpochSec = currentTimeSec,
+                            ).let { (sec, formatted) ->
+                                requireNotNull(sec) { "Invalid KES expiration parameters" } to
+                                    requireNotNull(formatted) { "Invalid KES expiration parameters" }
+                            }
                     log.warn(
                         "RotatingKES: currentKESPeriod: $currentKESPeriod, expiresKESPeriod: $expiresKESPeriod, expireDate: $kesExpireDate"
                     )
@@ -621,11 +642,14 @@ class NodeController
         fun getMetadata(nodeId: Long) {
             try {
                 val node = nodeRepository.findByIdOrNull(nodeId) ?: throw IOException("Node id not found!")
+                val metadataUrl =
+                    node.metadataUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: throw IOException("Pool metadata URL is not configured!")
                 val metadata =
                     try {
                         metadataHttpClient
                             .get()
-                            .uri(URI.create(node.metadataUrl!!))
+                            .uri(URI.create(metadataUrl))
                             .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                             .exchange { _, response ->
                                 response.use {
@@ -640,24 +664,30 @@ class NodeController
                     } catch (e: RestClientException) {
                         throw IOException("Unable to download metadata!", e)
                     }
+                val extendedMetadataUrl =
+                    node.extendedMetadataUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: metadata.extended?.trim()?.takeIf { it.isNotEmpty() }
                 val extendedMetadata =
-                    try {
-                        metadataHttpClient
-                            .get()
-                            .uri(URI.create(node.extendedMetadataUrl!!))
-                            .header(HttpHeaders.CACHE_CONTROL, "no-cache")
-                            .exchange { _, response ->
-                                response.use {
-                                    if (!it.statusCode.is2xxSuccessful) {
-                                        throw IOException("Unable to download extendedmetadata!")
-                                    }
-                                    it.body.use { stream ->
-                                        jsonMapper.readValue(stream, ExtendedMetadata::class.java)
+                    extendedMetadataUrl?.let { url ->
+                        try {
+                            metadataHttpClient
+                                .get()
+                                .uri(URI.create(url))
+                                .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                                .exchange { _, response ->
+                                    response.use {
+                                        if (!it.statusCode.is2xxSuccessful) {
+                                            throw IOException("Unable to download extendedmetadata!")
+                                        }
+                                        it.body.use { stream ->
+                                            jsonMapper.readValue(stream, ExtendedMetadata::class.java)
+                                        }
                                     }
                                 }
-                            } ?: throw IOException("Unable to download extendedmetadata!")
-                    } catch (e: RestClientException) {
-                        throw IOException("Unable to download extendedmetadata!", e)
+                        } catch (e: Exception) {
+                            log.warn("Unable to download extended metadata from $url; continuing with primary metadata", e)
+                            null
+                        }
                     }
                 webSocketTemplate.convertAndSend(
                     "/topic/messages",
@@ -1263,7 +1293,11 @@ class NodeController
             root.put("AlonzoGenesisFile", "alonzo-genesis.json")
             root.put("ByronGenesisFile", "byron-genesis.json")
             root.put("ShelleyGenesisFile", "shelley-genesis.json")
-            if (root.has("DijkstraGenesisFile")) root.put("DijkstraGenesisFile", "dijkstra-genesis.json")
+            if (root.hasNonNull("DijkstraGenesisFile")) {
+                root.put("DijkstraGenesisFile", "dijkstra-genesis.json")
+            } else {
+                root.remove("DijkstraGenesisFile")
+            }
             root.remove("GenesisFile")
             root.path("CheckpointsFile")?.takeIf { !it.isMissingNode && it.isString }?.let {
                 root.put("CheckpointsFile", "checkpoints.json")

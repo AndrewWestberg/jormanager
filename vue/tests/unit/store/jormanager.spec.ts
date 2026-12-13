@@ -131,7 +131,7 @@ describe('store/jormanager - getters', () => {
       expect(result.map(e => e.value)).toEqual([500, 499])
     })
 
-    it('orders epochs in descending order by text and preserves multi-digit string sort order', () => {
+    it('orders epochs numerically in descending order across multi-digit values', () => {
       const store = useJorManagerStore()
       const blocks: Block[] = [
         { epoch: 9, slot: 1 },
@@ -142,12 +142,11 @@ describe('store/jormanager - getters', () => {
       ]
       store.blocks = blocks
       const result = store.epochSelectOptions
-      // Sorted by String(epoch) descending: '9' > '300' > '20' > '100'
       expect(result).toEqual([
-        { value: 9, text: '9' },
         { value: 300, text: '300' },
+        { value: 100, text: '100' },
         { value: 20, text: '20' },
-        { value: 100, text: '100' }
+        { value: 9, text: '9' }
       ])
     })
   })
@@ -229,6 +228,38 @@ describe('store/jormanager - getters', () => {
       ]
       expect(store.hostSelectOptions.map(opt => opt.value)).toEqual([4, 3, 2, 5, 1, 6])
       expect(store.hosts.map(h => h.id)).toEqual([1, 2, 3, 4, 5, 6])
+    })
+
+    it('sorts epochSelectOptions numerically descending across 3-digit and 4-digit epochs and tracks liveEpoch', () => {
+      const store = useJorManagerStore()
+      expect(store.liveEpoch).toBeNull()
+
+      store.setBlocks([
+        { epoch: 999, slot: 100, status: 'completed', hash: 'h1' },
+        { epoch: 1450, slot: 300, status: 'completed', hash: 'h3' },
+        { epoch: 1000, slot: 200, status: 'completed', hash: 'h2' },
+        { epoch: 512, slot: 50, status: 'completed', hash: 'h0' }
+      ])
+      expect(store.epochSelectOptions.map(opt => opt.value)).toEqual([1450, 1000, 999, 512])
+
+      // Genuine epoch 0 reported by NodeMonitor sets epochNodeName and makes liveEpoch === 0
+      store.saveNodeStats([
+        {
+          nodeName: 'MUSASHI_RELAY',
+          timestamp: 1000,
+          blockHeight: 10,
+          peers: 2,
+          incomingPeers: 1,
+          remainingKESPeriods: null,
+          epoch: 0,
+          slotInEpoch: 42,
+          epochLength: 86400,
+          txsProcessed: 0,
+          color: '#fff',
+          isDefault: true
+        }
+      ])
+      expect(store.liveEpoch).toBe(0)
     })
   })
 

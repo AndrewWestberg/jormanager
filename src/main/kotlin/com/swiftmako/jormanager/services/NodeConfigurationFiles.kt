@@ -58,10 +58,17 @@ class NodeConfigurationFiles(
         request.peerSnapshotFileId?.let { assets["peer-snapshot.json"] = selected(it, "peer snapshot").content.toByteArray(Charsets.UTF_8) }
         val config = parse(assets.getValue("config.json"), "config.json")
         if (config.hasNonNull("CheckpointsFile")) {
-            val name = configFile.name.removeSuffix("-config.json") + "-checkpoints.json"
-            assets["checkpoints.json"] = requireNotNull(files.findByName(name)) { "Referenced checkpoints file not found: $name" }
-                .content
-                .toByteArray(Charsets.UTF_8)
+            val declared = config.path("CheckpointsFile").asString().substringAfterLast('/')
+            val candidates =
+                listOf(
+                    configFile.name.removeSuffix("-config.json") + "-checkpoints.json",
+                    declared,
+                    "checkpoints.json",
+                ).filter { it.isNotBlank() }.distinct()
+            val checkpoints =
+                candidates.firstNotNullOfOrNull(files::findByName)
+                    ?: throw IllegalArgumentException("Referenced checkpoints file not found: ${candidates.first()}")
+            assets["checkpoints.json"] = checkpoints.content.toByteArray(Charsets.UTF_8)
         }
         validate(assets, config)
         return assets
@@ -193,4 +200,45 @@ class NodeConfigurationFiles(
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(bytes))
             .toString()
+
+    companion object {
+        private val SAFE_RELATIVE_ASSET_PATH = Regex("[A-Za-z0-9._/-]+")
+
+        fun safeRelativeAssetFilename(raw: String?): String? =
+            raw
+                ?.trim()
+                ?.takeIf {
+                    it.isNotEmpty() &&
+                        !it.startsWith("/") &&
+                        !it.startsWith("-") &&
+                        !it.contains("\\") &&
+                        !it.split('/').contains("..") &&
+                        it.matches(SAFE_RELATIVE_ASSET_PATH)
+                }
+
+        fun resolveInstalledFilename(
+            canonicalName: String,
+            config: JsonNode,
+            topology: JsonNode,
+            exists: (String) -> Boolean,
+        ): String? {
+            val declared =
+                when (canonicalName) {
+                    "byron-genesis.json" ->
+                        config.stringField("ByronGenesisFile") ?: config.stringField("GenesisFile")
+                    "shelley-genesis.json" -> config.stringField("ShelleyGenesisFile")
+                    "alonzo-genesis.json" -> config.stringField("AlonzoGenesisFile")
+                    "conway-genesis.json" -> config.stringField("ConwayGenesisFile")
+                    "dijkstra-genesis.json" -> config.stringField("DijkstraGenesisFile")
+                    "checkpoints.json" -> config.stringField("CheckpointsFile")
+                    "peer-snapshot.json" -> topology.stringField("peerSnapshotFile")
+                    else -> null
+                }?.let(::safeRelativeAssetFilename)
+            return listOfNotNull(declared, canonicalName)
+                .distinct()
+                .firstOrNull(exists)
+        }
+
+        private fun JsonNode.stringField(field: String): String? = path(field).takeIf { it.isString }?.asString()
+    }
 }

@@ -832,9 +832,39 @@ class NodeControllerTest {
         createTarget(requestFactory = extended500Factory, nodeRepository = nodes, webSocketTemplate = ws).getMetadata(7L)
         assertThat(extendedNon2xxResponses).hasSize(2)
         assertThat(extendedNon2xxResponses.all { it.closed }).isTrue()
-        val extendedError = (sentMessages.single() as SocketResponse.Error).exception
-        assertThat(extendedError.code).isEqualTo("IOException")
-        assertThat(extendedError.operation).isEqualTo("getmetadata")
+        val degradedSuccess = sentMessages.single() as SocketResponse.Success<*>
+        assertThat(degradedSuccess.type).isEqualTo("getmetadata")
+        val degradedData = degradedSuccess.data as Map<*, *>
+        assertThat(degradedData["nodeId"]).isEqualTo(7L)
+        assertThat(degradedData["metadata"]).isNotNull()
+        assertThat(degradedData["extendedMetadata"]).isNull()
+
+        val nodeWithoutExtended = node.copy(extendedMetadataUrl = null)
+        val noExtendedNodes = mockk<NodeRepository> { every { findById(7L) } returns Optional.of(nodeWithoutExtended) }
+        val primaryOnlyFactory =
+            ClientHttpRequestFactory { uri, method ->
+                object : AbstractClientHttpRequest() {
+                    override fun getMethod(): HttpMethod = method
+
+                    override fun getURI(): URI = uri
+
+                    override fun getBodyInternal(headers: HttpHeaders): OutputStream = ByteArrayOutputStream()
+
+                    override fun executeInternal(headers: HttpHeaders): ClientHttpResponse {
+                        assertThat(uri.path).isEqualTo("/pool.json")
+                        return StubClientHttpResponse(
+                            code = 200,
+                            bodyBytes =
+                                """{"name":"Pool","description":"Desc","ticker":"TICK","homepage":"https://example.org"}"""
+                                    .toByteArray(Charsets.UTF_8),
+                        )
+                    }
+                }
+            }
+        sentMessages.clear()
+        createTarget(requestFactory = primaryOnlyFactory, nodeRepository = noExtendedNodes, webSocketTemplate = ws).getMetadata(7L)
+        val primaryOnlySuccess = sentMessages.single() as SocketResponse.Success<*>
+        assertThat((primaryOnlySuccess.data as Map<*, *>)["extendedMetadata"]).isNull()
 
         val restClientFailureFactory =
             ClientHttpRequestFactory { _, _ ->
@@ -1700,9 +1730,7 @@ class NodeControllerTest {
                         remoteFiles[out] = """{"type":"NodeOperationalCertificate","description":"","cborHex":"5820${"99".repeat(32)}"}"""
                         ""
                     }
-                    cmd.startsWith("date --date=2017-") -> "1506203091"
-                    cmd == "date -u +%s" -> "1700000000"
-                    cmd.startsWith("date --date=@") -> "Sun Feb 01 00:00:00 UTC 2026"
+                    cmd.startsWith("date") -> error("rotateKes must not shell out to date: $cmd")
                     else -> ""
                 }
             }
@@ -1733,7 +1761,9 @@ class NodeControllerTest {
                     walletUtils = walletUtils,
                     webSocketTemplate = webSocketTemplate,
                     cardanoRepository = cardanoRepository,
-                )
+                ).also {
+                    it.clock = java.time.Clock.fixed(java.time.Instant.ofEpochSecond(1_700_000_000L), java.time.ZoneOffset.UTC)
+                }
 
             target.rotateKes(RotateKesRequest(id = 10L, spendingPassword = "secret"))
 
@@ -1911,9 +1941,7 @@ class NodeControllerTest {
                         remoteFiles[out] = """{"type":"NodeOperationalCertificate","description":"","cborHex":"5820${"99".repeat(32)}"}"""
                         ""
                     }
-                    cmd.startsWith("date --date=2017-") -> "1506203091"
-                    cmd == "date -u +%s" -> "1700000000"
-                    cmd.startsWith("date --date=@") -> "Sun Feb 01 00:00:00 UTC 2026"
+                    cmd.startsWith("date") -> error("rotateKes must not shell out to date: $cmd")
                     else -> ""
                 }
             }
@@ -1948,6 +1976,115 @@ class NodeControllerTest {
         } finally {
             unmockkConstructor(HostConnection::class)
         }
+    }
+
+    @Test
+    fun restartNodeRejectsZeroMainPidVirtualChildPoolsAndDeletedNodesAndVerifiesPidIdentity() {
+        val localHost =
+            Host(
+                id = 1L,
+                type = "local",
+                cardanoCliPath = "/bin/cardano-cli",
+                cardanoNodePath = "/bin/cardano-node",
+                hostname = "localhost",
+                sshUser = "user",
+                nodeHomePath = "/nodes",
+            )
+        val runningCore =
+            Node(
+                id = 10L,
+                hostId = 1L,
+                color = "#112233",
+                type = "core",
+                processorThreads = 2,
+                name = "core1",
+                listen = "127.0.0.1",
+                port = 3001,
+                promPort = 12798,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 5L,
+                isDefault = false,
+            )
+        val childPool = runningCore.copy(id = 11L, name = "child1", type = "pool", parentId = 10L)
+        val deletedCore = runningCore.copy(id = 12L, name = "deleted1", isDeleted = true)
+
+        val nodes =
+            mockk<NodeRepository> {
+                every { findById(10L) } returns Optional.of(runningCore)
+                every { findById(11L) } returns Optional.of(childPool)
+                every { findById(12L) } returns Optional.of(deletedCore)
+            }
+        val hosts = mockk<HostRepository> { every { findById(1L) } returns Optional.of(localHost) }
+        val commandArgsCalls = mutableListOf<List<String>>()
+        val pidQueue = ArrayDeque<String>()
+
+        mockkConstructor(HostConnection::class)
+        try {
+            every { anyConstructed<HostConnection>().hasSystemd } returns true
+            every { anyConstructed<HostConnection>().command(any<String>()) } answers {
+                error("restartNode must use commandArgs rather than shell command: ${firstArg<String>()}")
+            }
+            every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
+                val args = firstArg<List<String>>()
+                commandArgsCalls += args
+                if (args.firstOrNull() == "systemctl") pidQueue.removeFirst() else ""
+            }
+
+            val target = createTarget(nodeRepository = nodes, hostRepository = hosts)
+
+            // 1. Deleted node and virtual child pool are rejected before querying systemctl or signaling any PID
+            assertThat(target.restartNode(12L)).isInstanceOf(SocketResponse.Error::class.java)
+            assertThat(target.restartNode(11L)).isInstanceOf(SocketResponse.Error::class.java)
+            assertThat(commandArgsCalls).isEmpty()
+
+            // 2. Stopped systemd service (MainPID == "0") fails safely without ever calling kill 0
+            pidQueue.addLast("0")
+            val stoppedResponse = target.restartNode(10L)
+            assertThat(stoppedResponse).isInstanceOf(SocketResponse.Error::class.java)
+            assertThat(commandArgsCalls.none { it.firstOrNull() == "kill" }).isTrue()
+
+            // 3. Running service whose MainPID exits (or respawns under a new PID) after SIGINT skips SIGTERM/SIGKILL
+            commandArgsCalls.clear()
+            pidQueue.addLast("4242")
+            pidQueue.addLast("0")
+            val restarted = target.restartNode(10L)
+            assertThat(restarted).isInstanceOf(SocketResponse.Success::class.java)
+            assertThat(commandArgsCalls.filter { it.firstOrNull() == "kill" })
+                .containsExactly(listOf("kill", "-INT", "4242"))
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
+    fun renderManagedConfigRemovesNullDijkstraGenesisFileAndNormalizesNonNullReference() {
+        val target = createTarget()
+        val withNullDijkstra =
+            target.renderManagedConfig(
+                templateContent = """{"DijkstraGenesisFile":null,"TraceOptions":{}}""",
+                nodeType = "relay",
+                maxConcurrencyDeadline = "4",
+                peerSharing = true,
+                prometheusListen = "127.0.0.1",
+                promPort = 12798,
+            )
+        val parsedWithoutDijkstra = jsonMapper.readTree(withNullDijkstra)
+        assertThat(parsedWithoutDijkstra.has("DijkstraGenesisFile")).isFalse()
+
+        val withValidDijkstra =
+            target.renderManagedConfig(
+                templateContent = """{"DijkstraGenesisFile":"mainnet-dijkstra-genesis.json","TraceOptions":{}}""",
+                nodeType = "relay",
+                maxConcurrencyDeadline = "4",
+                peerSharing = true,
+                prometheusListen = "127.0.0.1",
+                promPort = 12798,
+            )
+        val parsedWithDijkstra = jsonMapper.readTree(withValidDijkstra)
+        assertThat(parsedWithDijkstra.path("DijkstraGenesisFile").asString()).isEqualTo("dijkstra-genesis.json")
     }
 
     @Test

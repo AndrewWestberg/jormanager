@@ -13,6 +13,28 @@ interface NodeRepository : JpaRepository<Node, Long> {
         @Param("hostId") hostId: Long
     ): Int
 
+    @Query("SELECT COUNT(n) FROM Node n WHERE n.hostId = :hostId AND n.isDeleted = false")
+    fun countActiveForHost(
+        @Param("hostId") hostId: Long,
+    ): Int
+
+    @Query(
+        """
+        SELECT CASE WHEN COUNT(n) > 0 THEN true ELSE false END FROM Node n
+        WHERE n.genesisByronFileId = :fileId
+           OR n.genesisShelleyFileId = :fileId
+           OR n.genesisAlonzoFileId = :fileId
+           OR n.genesisConwayFileId = :fileId
+           OR n.configFileId = :fileId
+           OR n.genesisDijkstraFileId = :fileId
+           OR n.topologyFileId = :fileId
+           OR n.peerSnapshotFileId = :fileId
+        """,
+    )
+    fun existsReferencingFileId(
+        @Param("fileId") fileId: Long,
+    ): Boolean
+
     @Query("SELECT n FROM Node n WHERE n.isDefault = true AND n.isDeleted = false")
     fun findDefault(): Node?
 

@@ -60,5 +60,6 @@
     <include file="changelog/052-archival-prune-indexes.xml" relativeToChangelogFile="true"/>
     <include file="changelog/053-conway-compat-hardening.xml" relativeToChangelogFile="true"/>
     <include file="changelog/054-widen-ledger-address.xml" relativeToChangelogFile="true"/>
+    <include file="changelog/055-widen-node-numeric-columns.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

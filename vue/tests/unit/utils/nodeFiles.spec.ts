@@ -28,10 +28,15 @@ describe('nodeFiles utilities', () => {
     })
   })
 
-  it('isolates matches by prefix and omits missing optional or required companion files cleanly', () => {
+  it('isolates matches by prefix and explicitly nulls unmatched optional or companion slots', () => {
     expect(matchingNetworkFiles(20, fullNetworkFiles)).toEqual({
       genesisShelley: 21,
-      config: 25
+      genesisAlonzo: null,
+      genesisConway: null,
+      genesisDijkstra: null,
+      config: 25,
+      topology: null,
+      peerSnapshot: null
     })
   })
 
@@ -50,8 +55,10 @@ describe('nodeFiles utilities', () => {
       genesisShelley: 2,
       genesisAlonzo: 3,
       genesisConway: 4,
+      genesisDijkstra: null,
       config: 5,
-      topology: 6
+      topology: 6,
+      peerSnapshot: null
     })
   })
 
@@ -86,22 +93,28 @@ describe('nodeFiles utilities', () => {
     ]
 
     expect(matchingNetworkFiles(1, duplicateFiles)).toEqual({
-      config: 2
+      genesisShelley: null,
+      genesisAlonzo: null,
+      genesisConway: null,
+      genesisDijkstra: null,
+      config: 2,
+      topology: null,
+      peerSnapshot: null
     })
   })
 
-  it('returns an empty object for null, unknown, empty, or non-Byron file selections', () => {
+  it('returns null for null, unknown, empty, or non-Byron file selections', () => {
     const miscFiles: FileChoice[] = [
       { value: 1, text: 'mainnet-shelley-genesis.json' },
       { value: 2, text: 'mainnet-byron-genesis.json.bak' },
       { value: 3, text: '' }
     ]
 
-    expect(matchingNetworkFiles(null, fullNetworkFiles)).toEqual({})
-    expect(matchingNetworkFiles(999, fullNetworkFiles)).toEqual({})
-    expect(matchingNetworkFiles(10, [])).toEqual({})
-    expect(matchingNetworkFiles(1, miscFiles)).toEqual({})
-    expect(matchingNetworkFiles(2, miscFiles)).toEqual({})
-    expect(matchingNetworkFiles(3, miscFiles)).toEqual({})
+    expect(matchingNetworkFiles(null, fullNetworkFiles)).toBeNull()
+    expect(matchingNetworkFiles(999, fullNetworkFiles)).toBeNull()
+    expect(matchingNetworkFiles(10, [])).toBeNull()
+    expect(matchingNetworkFiles(1, miscFiles)).toBeNull()
+    expect(matchingNetworkFiles(2, miscFiles)).toBeNull()
+    expect(matchingNetworkFiles(3, miscFiles)).toBeNull()
   })
 })

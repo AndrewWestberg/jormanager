@@ -291,6 +291,70 @@ class OutboundHttpClientsTest {
     }
 
     @Test
+    fun `EnvironmentMonitor archives referenced changed catalog files as bak and updates unreferenced changed files in place`() {
+        val catalogDone = CountDownLatch(1)
+        val savedFiles = CopyOnWriteArrayList<File>()
+        val catalogHtml =
+            """
+            <html><body>
+              <a href="https://bluecheesestakehouse.com/jormanager/mainnet-config.json">referenced config</a>
+              <a href="https://bluecheesestakehouse.com/jormanager/preprod-config.json">unreferenced config</a>
+            </body></html>
+            """.trimIndent()
+        val factory =
+            stubFactory { uri, _, _, _ ->
+                when (uri.path) {
+                    "/jormanager/index.html" ->
+                        InMemoryResponse(
+                            200,
+                            catalogHtml.toByteArray(),
+                            HttpHeaders().apply { contentType = MediaType.TEXT_HTML },
+                        )
+                    "/jormanager/mainnet-config.json" ->
+                        InMemoryResponse(200, """{"Conway":true,"Updated":1}""".toByteArray())
+                    "/jormanager/preprod-config.json" ->
+                        InMemoryResponse(200, """{"Conway":true,"Updated":2}""".toByteArray()).also {
+                            catalogDone.countDown()
+                        }
+                    else -> error("Unexpected URI: $uri")
+                }
+            }
+        val fileRepository =
+            mockk<FileRepository> {
+                every { findByName("mainnet-config.json") } returns File(id = 10L, name = "mainnet-config.json", content = """{"Old":1}""")
+                every { findByName("preprod-config.json") } returns File(id = 20L, name = "preprod-config.json", content = """{"Old":2}""")
+                every { save(any<File>()) } answers { firstArg<File>().also { savedFiles += it } }
+            }
+        val nodeRepository =
+            mockk<com.swiftmako.jormanager.repositories.NodeRepository> {
+                every { existsReferencingFileId(10L) } returns true
+                every { existsReferencingFileId(20L) } returns false
+            }
+
+        val monitor = EnvironmentMonitor(RestClient.builder().requestFactory(factory), fileRepository, nodeRepository)
+        monitor.start()
+        try {
+            assertThat(catalogDone.await(3, TimeUnit.SECONDS)).isTrue()
+            // Wait briefly for the second fileRepository.save after catalogDone latch counts down on response open
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (savedFiles.size < 3 && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
+        } finally {
+            val stopped = CountDownLatch(1)
+            monitor.stop { stopped.countDown() }
+            assertThat(stopped.await(3, TimeUnit.SECONDS)).isTrue()
+        }
+
+        assertThat(savedFiles)
+            .containsExactly(
+                File(id = 10L, name = "mainnet-config.json.10.bak", content = """{"Old":1}"""),
+                File(id = null, name = "mainnet-config.json", content = """{"Conway":true,"Updated":1}"""),
+                File(id = 20L, name = "preprod-config.json", content = """{"Conway":true,"Updated":2}"""),
+            ).inOrder()
+    }
+
+    @Test
     fun `PoolRegistrationCertificateBuilder enforces metadata 200 status 512-byte cap and Blake2b hash over RestClient`() {
         val poolHash = "aa".repeat(28)
         val vrfHash = "bb".repeat(32)

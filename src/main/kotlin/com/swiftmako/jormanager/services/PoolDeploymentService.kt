@@ -122,17 +122,13 @@ class PoolDeploymentService(
     fun computeKesExpiration(
         shelleyGenesis: JsonNode,
         nowEpochSec: Long = Instant.now().epochSecond,
-    ): Pair<Long?, String?> {
-        val periods = shelleyGenesis.path("slotsPerKESPeriod").asLong(0L)
-        val maxKesEvolutions = shelleyGenesis.path("maxKESEvolutions").asLong(0L)
-        val slotLengthSec = shelleyGenesis.path("slotLength").asDouble(0.0)
-        return if (periods > 0L && maxKesEvolutions > 0L && slotLengthSec > 0.0) {
-            val expireSec = nowEpochSec + (maxKesEvolutions * periods * slotLengthSec).toLong()
-            expireSec to KES_EXPIRE_DATE_FORMATTER.format(Instant.ofEpochSecond(expireSec))
-        } else {
-            null to null
-        }
-    }
+    ): Pair<Long?, String?> =
+        Companion.computeKesExpiration(
+            slotLengthSec = shelleyGenesis.path("slotLength").asDouble(0.0),
+            slotsPerKesPeriod = shelleyGenesis.path("slotsPerKESPeriod").asLong(0L),
+            maxKesEvolutions = shelleyGenesis.path("maxKESEvolutions").asLong(0L),
+            nowEpochSec = nowEpochSec,
+        )
 
     fun validateTarget(
         spec: TargetSpec,
@@ -181,8 +177,14 @@ class PoolDeploymentService(
                     "Parent core node is unavailable"
                 }
                 require(connection.commandReadFile("$folder/config.json") == spec.config) { "Parent configuration changed" }
+                val parentConfig = json.readTree(spec.config)
+                val parentTopology = json.readTree(spec.assets.getValue("topology.json").toString(Charsets.UTF_8))
                 spec.assets.filterKeys { it != "config.json" && it != "topology.json" }.forEach { (name, content) ->
-                    require(remoteHash(connection, "$folder/$name") == hash(content.toString(Charsets.UTF_8))) {
+                    val installedName =
+                        NodeConfigurationFiles.resolveInstalledFilename(name, parentConfig, parentTopology) { candidate ->
+                            connection.commandFileExists("$folder/$candidate")
+                        } ?: name
+                    require(remoteHash(connection, "$folder/$installedName") == hash(content.toString(Charsets.UTF_8))) {
                         "Parent files differ from selected snapshot"
                     }
                 }
@@ -575,6 +577,19 @@ class PoolDeploymentService(
             Regex("(?m)^([ \\t]*--config[ \\t]+\\$\\{CONFIG\\})[ \\t]*\\\\[ \\t]*(\\r?\\n)")
         private val KES_EXPIRE_DATE_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("EEE MMM dd HH:mm:ss 'UTC' yyyy", Locale.US).withZone(ZoneOffset.UTC)
+
+        fun computeKesExpiration(
+            slotLengthSec: Double,
+            slotsPerKesPeriod: Long,
+            maxKesEvolutions: Long,
+            nowEpochSec: Long = Instant.now().epochSecond,
+        ): Pair<Long?, String?> =
+            if (slotsPerKesPeriod > 0L && maxKesEvolutions > 0L && slotLengthSec > 0.0) {
+                val expireSec = nowEpochSec + (maxKesEvolutions * slotsPerKesPeriod * slotLengthSec).toLong()
+                expireSec to KES_EXPIRE_DATE_FORMATTER.format(Instant.ofEpochSecond(expireSec))
+            } else {
+                null to null
+            }
 
         internal fun rewriteStartupForBulkCredentials(originalStartup: String): String {
             // Remove standalone continuation lines first so no blank lines remain inside systemd ExecStart= or multi-line shell commands.

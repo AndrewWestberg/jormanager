@@ -345,35 +345,29 @@ class PoolCreationService(
                 configurationFiles.resolve(request)
             } else {
                 val parentFolder = "${host.nodeHomePath}/${parent.name}"
-
-                fun safeParentRelativeFile(raw: String?): String? =
-                    raw
-                        ?.trim()
-                        ?.takeIf {
-                            it.isNotEmpty() &&
-                                !it.startsWith("/") &&
-                                !it.contains("..") &&
-                                !it.contains("\\") &&
-                                it.matches(Regex("[A-Za-z0-9._/-]+"))
-                        }
-
                 val configBytes = targetConnection.commandReadFile("$parentFolder/config.json").toByteArray(Charsets.UTF_8)
                 val topologyBytes = targetConnection.commandReadFile("$parentFolder/topology.json").toByteArray(Charsets.UTF_8)
                 val parentConfig = json.readTree(configBytes.toString(Charsets.UTF_8))
                 val parentTopology = json.readTree(topologyBytes.toString(Charsets.UTF_8))
 
+                fun readInstalledParentAsset(canonicalName: String): ByteArray? =
+                    NodeConfigurationFiles
+                        .resolveInstalledFilename(canonicalName, parentConfig, parentTopology) { candidate ->
+                            targetConnection.commandFileExists("$parentFolder/$candidate")
+                        }?.let { installed ->
+                            targetConnection.commandReadFile("$parentFolder/$installed").toByteArray(Charsets.UTF_8)
+                        }
+
                 fun resolveParentGenesis(
-                    fileId: Long,
+                    fileId: Long?,
+                    canonicalName: String,
                     configField: String,
                     fallbackRequestId: Long?,
                 ): ByteArray {
-                    if (fileId > 0L) {
+                    if (fileId != null && fileId > 0L) {
                         files.findByIdOrNull(fileId)?.let { return it.content.toByteArray(Charsets.UTF_8) }
                     }
-                    val referencedName = safeParentRelativeFile(parentConfig.path(configField).let { if (it.isString) it.asString() else null })
-                    if (referencedName != null && targetConnection.commandFileExists("$parentFolder/$referencedName")) {
-                        return targetConnection.commandReadFile("$parentFolder/$referencedName").toByteArray(Charsets.UTF_8)
-                    }
+                    readInstalledParentAsset(canonicalName)?.let { return it }
                     if (fallbackRequestId != null && fallbackRequestId > 0L) {
                         files.findByIdOrNull(fallbackRequestId)?.let { return it.content.toByteArray(Charsets.UTF_8) }
                     }
@@ -382,48 +376,24 @@ class PoolCreationService(
 
                 val resolvedAssets = linkedMapOf<String, ByteArray>()
                 resolvedAssets["byron-genesis.json"] =
-                    resolveParentGenesis(parent.genesisByronFileId, "ByronGenesisFile", request.genesisByronFileId)
+                    resolveParentGenesis(parent.genesisByronFileId, "byron-genesis.json", "ByronGenesisFile", request.genesisByronFileId)
                 resolvedAssets["shelley-genesis.json"] =
-                    resolveParentGenesis(parent.genesisShelleyFileId, "ShelleyGenesisFile", request.genesisShelleyFileId)
+                    resolveParentGenesis(parent.genesisShelleyFileId, "shelley-genesis.json", "ShelleyGenesisFile", request.genesisShelleyFileId)
                 resolvedAssets["alonzo-genesis.json"] =
-                    resolveParentGenesis(parent.genesisAlonzoFileId, "AlonzoGenesisFile", request.genesisAlonzoFileId)
+                    resolveParentGenesis(parent.genesisAlonzoFileId, "alonzo-genesis.json", "AlonzoGenesisFile", request.genesisAlonzoFileId)
                 resolvedAssets["conway-genesis.json"] =
-                    resolveParentGenesis(parent.genesisConwayFileId, "ConwayGenesisFile", request.genesisConwayFileId)
-                parent.genesisDijkstraFileId?.takeIf { it > 0L }?.let { dijkstraId ->
+                    resolveParentGenesis(parent.genesisConwayFileId, "conway-genesis.json", "ConwayGenesisFile", request.genesisConwayFileId)
+                if ((parent.genesisDijkstraFileId ?: 0L) > 0L || parentConfig.hasNonNull("DijkstraGenesisFile")) {
                     resolvedAssets["dijkstra-genesis.json"] =
-                        requireNotNull(files.findByIdOrNull(dijkstraId)) { "Parent core node is missing DijkstraGenesisFile" }
-                            .content
-                            .toByteArray(Charsets.UTF_8)
+                        resolveParentGenesis(parent.genesisDijkstraFileId, "dijkstra-genesis.json", "DijkstraGenesisFile", request.genesisDijkstraFileId)
                 }
                 resolvedAssets["config.json"] = configBytes
                 resolvedAssets["topology.json"] = topologyBytes
-
-                val peerSnapshotCandidate =
-                    safeParentRelativeFile(parentTopology.path("peerSnapshotFile").let { if (it.isString) it.asString() else null })
-                        ?: "peer-snapshot.json"
-                val peerSnapshotPath =
-                    when {
-                        targetConnection.commandFileExists("$parentFolder/$peerSnapshotCandidate") -> "$parentFolder/$peerSnapshotCandidate"
-                        peerSnapshotCandidate != "peer-snapshot.json" && targetConnection.commandFileExists("$parentFolder/peer-snapshot.json") ->
-                            "$parentFolder/peer-snapshot.json"
-                        else -> null
-                    }
-                if (peerSnapshotPath != null) {
-                    resolvedAssets["peer-snapshot.json"] = targetConnection.commandReadFile(peerSnapshotPath).toByteArray(Charsets.UTF_8)
+                if (parentTopology.hasNonNull("peerSnapshotFile")) {
+                    readInstalledParentAsset("peer-snapshot.json")?.let { resolvedAssets["peer-snapshot.json"] = it }
                 }
-
-                val checkpointsCandidate =
-                    safeParentRelativeFile(parentConfig.path("CheckpointsFile").let { if (it.isString) it.asString() else null })
-                        ?: "checkpoints.json"
-                val checkpointsPath =
-                    when {
-                        targetConnection.commandFileExists("$parentFolder/$checkpointsCandidate") -> "$parentFolder/$checkpointsCandidate"
-                        checkpointsCandidate != "checkpoints.json" && targetConnection.commandFileExists("$parentFolder/checkpoints.json") ->
-                            "$parentFolder/checkpoints.json"
-                        else -> null
-                    }
-                if (checkpointsPath != null) {
-                    resolvedAssets["checkpoints.json"] = targetConnection.commandReadFile(checkpointsPath).toByteArray(Charsets.UTF_8)
+                if (parentConfig.hasNonNull("CheckpointsFile")) {
+                    readInstalledParentAsset("checkpoints.json")?.let { resolvedAssets["checkpoints.json"] = it }
                 }
                 resolvedAssets
             }
@@ -431,8 +401,8 @@ class PoolCreationService(
 
         val observerDijkstraFileId = observer.genesisDijkstraFileId
         val observerHasDijkstra = observerDijkstraFileId != null && observerDijkstraFileId > 0L
-        require(("dijkstra-genesis.json" in assets) == observerHasDijkstra) {
-            "Selected genesis files do not match observer era"
+        if (era == "dijkstra") {
+            require("dijkstra-genesis.json" in assets) { "Selected genesis files do not match observer era" }
         }
         val observedGenesis =
             buildMap<String, Long> {
@@ -440,7 +410,9 @@ class PoolCreationService(
                 put("shelley-genesis.json", observer.genesisShelleyFileId)
                 if (observer.genesisAlonzoFileId > 0L) put("alonzo-genesis.json", observer.genesisAlonzoFileId)
                 if (observer.genesisConwayFileId > 0L) put("conway-genesis.json", observer.genesisConwayFileId)
-                observerDijkstraFileId?.takeIf { it > 0L }?.let { put("dijkstra-genesis.json", it) }
+                if (observerHasDijkstra && "dijkstra-genesis.json" in assets) {
+                    put("dijkstra-genesis.json", requireNotNull(observerDijkstraFileId))
+                }
             }
         observedGenesis.forEach { (name, id) ->
             require(assets.getValue(name).contentEquals(requireNotNull(files.findByIdOrNull(id)).content.toByteArray(Charsets.UTF_8))) {

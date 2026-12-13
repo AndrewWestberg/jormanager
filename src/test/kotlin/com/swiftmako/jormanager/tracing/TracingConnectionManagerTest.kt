@@ -140,6 +140,45 @@ class TracingConnectionManagerTest {
         }
 
     @Test
+    fun localHostDialsLoopbackOrExplicitTracingBindInsteadOfLanHostname() =
+        runBlocking {
+            val capturedEndpoints = mutableListOf<String>()
+            val lanLocalHost =
+                Host(
+                    id = 1L,
+                    type = "local",
+                    cardanoCliPath = "/usr/bin/cardano-cli",
+                    cardanoNodePath = "/usr/bin/cardano-node",
+                    hostname = "192.168.1.50",
+                    sshUser = "westbam",
+                    nodeHomePath = "/srv/cardano",
+                )
+            val wildcardNode = coreNode(id = 1L, hostId = 1L).copy(tracingHost = "0.0.0.0", tracingPort = 12790)
+            val explicitBindNode = coreNode(id = 2L, hostId = 1L).copy(tracingHost = "127.0.0.2", tracingPort = 12791)
+            val manager =
+                createManager(
+                    nodes = listOf(wildcardNode, explicitBindNode),
+                    hostById = mapOf(1L to lanLocalHost),
+                    connectionRunnerFactory =
+                        TraceForwardConnectionRunnerFactory { _ ->
+                            TraceForwardConnectionRunner { hostname, tracingPort ->
+                                flow {
+                                    synchronized(capturedEndpoints) {
+                                        capturedEndpoints += "$hostname:$tracingPort"
+                                    }
+                                    awaitCancellation()
+                                }
+                            }
+                        },
+                )
+
+            manager.start()
+            waitUntil { synchronized(capturedEndpoints) { capturedEndpoints.size == 2 } }
+            assertThat(capturedEndpoints).containsExactly("127.0.0.1:12790", "127.0.0.2:12791")
+            manager.stopAndWait()
+        }
+
+    @Test
     fun stopPreventsReconnectAfterConnectionEnds() =
         runBlocking {
             val attempts = AtomicInteger(0)

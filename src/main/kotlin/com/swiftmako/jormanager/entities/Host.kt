@@ -64,4 +64,11 @@ data class Host(
     @get:Transient
     val isRemote: Boolean
         get() = this.type == "remote"
+
+    fun dialAddress(bindAddress: String?): String =
+        if (isRemote) {
+            hostname
+        } else {
+            bindAddress?.trim()?.takeUnless { it.isEmpty() || it == "0.0.0.0" || it == "::" } ?: "127.0.0.1"
+        }
 }

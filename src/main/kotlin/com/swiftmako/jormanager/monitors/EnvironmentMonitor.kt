@@ -2,6 +2,7 @@ package com.swiftmako.jormanager.monitors
 
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.repositories.FileRepository
+import com.swiftmako.jormanager.repositories.NodeRepository
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
@@ -33,8 +34,14 @@ class EnvironmentMonitor
         @Qualifier("noRedirectRestClientBuilder")
         noRedirectRestClientBuilder: RestClient.Builder,
         private val fileRepository: FileRepository,
+        private val nodeRepository: NodeRepository?,
     ) : SmartLifecycle,
         CoroutineScope {
+        constructor(
+            noRedirectRestClientBuilder: RestClient.Builder,
+            fileRepository: FileRepository,
+        ) : this(noRedirectRestClientBuilder, fileRepository, null)
+
         private val log by lazy { LoggerFactory.getLogger("EnvironmentMonitor") }
         private val restClient: RestClient =
             noRedirectRestClientBuilder
@@ -102,7 +109,18 @@ class EnvironmentMonitor
                                 fileRepository.save(File(name = remoteFileName, content = remoteContent))
                                 log.info("Saved: $remoteFileName")
                             } else if (existing.content != remoteContent) {
-                                log.warn("Catalog file $remoteFileName changed; retaining existing node selections")
+                                val existingId = existing.id
+                                if (nodeRepository == null || existingId == null) {
+                                    log.warn("Catalog file $remoteFileName changed; retaining existing node selections")
+                                } else if (nodeRepository.existsReferencingFileId(existingId)) {
+                                    val archivedName = "$remoteFileName.$existingId.bak"
+                                    fileRepository.save(existing.copy(name = archivedName))
+                                    fileRepository.save(File(name = remoteFileName, content = remoteContent))
+                                    log.info("Archived referenced catalog file as $archivedName and saved updated $remoteFileName")
+                                } else {
+                                    fileRepository.save(existing.copy(content = remoteContent))
+                                    log.info("Updated unreferenced catalog file: $remoteFileName")
+                                }
                             }
                         }
                         log.info("Fetching environments done.")
