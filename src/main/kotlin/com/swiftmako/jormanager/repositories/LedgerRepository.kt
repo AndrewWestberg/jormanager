@@ -477,6 +477,19 @@ object LedgerRepository {
             cancellation.checkCancelled()
             val (candidateCount, prunedCount) = transaction {
                 val connection = TransactionManager.current().connection.connection as Connection
+                // Serialize each bounded archival prune batch against ChainIngestionCoordinator for this network
+                // so live block adoption and archival cleanup never race on output_occurrences, transaction_members,
+                // derived_account_governance_states, or reversible_changes foreign keys.
+                connection
+                    .prepareStatement("SELECT 1 FROM sync_states WHERE network_key = ? FOR UPDATE")
+                    .use { stmt ->
+                        stmt.setString(1, network)
+                        cancellation.withCancellableStatement(stmt) { it.executeQuery() }.use { rs ->
+                            while (rs.next()) {
+                                // Lock acquired for the duration of this bounded batch transaction.
+                            }
+                        }
+                    }
                 val candidateIds = ArrayList<Long>(batchSize)
                 connection
                     .prepareStatement(

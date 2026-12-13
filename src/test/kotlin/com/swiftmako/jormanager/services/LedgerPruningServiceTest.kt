@@ -395,6 +395,7 @@ class LedgerPruningServiceTest {
 
     @Test
     fun pruneArchivalHistoryDeletesChildTransactionMembersBeforeParentsWithoutNullingParentId() {
+        val executedQueries = mutableListOf<String>()
         val executedUpdates = mutableListOf<String>()
         val sqlArray = mockk<SqlArray>(relaxed = true)
 
@@ -434,6 +435,7 @@ class LedgerPruningServiceTest {
             val sql = firstArg<String>().trim()
             val stmt = mockk<PreparedStatement>(relaxed = true)
             every { stmt.executeQuery() } answers {
+                executedQueries += sql
                 when {
                     sql.startsWith("WITH protected AS") -> singleLongResultSet(listOf(100L))
                     sql.startsWith("SELECT id FROM transaction_batches") -> singleLongResultSet(listOf(200L))
@@ -464,6 +466,12 @@ class LedgerPruningServiceTest {
         } finally {
             TransactionManager.closeAndUnregister(db)
         }
+
+        // Must acquire the per-network sync_states row lock BEFORE selecting candidate inclusions
+        val syncStateLockIndex = executedQueries.indexOf("SELECT 1 FROM sync_states WHERE network_key = ? FOR UPDATE")
+        val candidateSelectIndex = executedQueries.indexOfFirst { it.startsWith("WITH protected AS") }
+        assertThat(syncStateLockIndex).isEqualTo(0)
+        assertThat(candidateSelectIndex).isGreaterThan(syncStateLockIndex)
 
         // Must never UPDATE transaction_members.parent_id to NULL (violates transaction_members_check and uq_batch_parent)
         assertThat(executedUpdates.none { it.startsWith("UPDATE transaction_members") }).isTrue()
