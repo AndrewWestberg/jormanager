@@ -132,7 +132,7 @@ class Configuration {
 
     @Bean("nodesChannel")
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
-    fun getNodesBroadcastChannel(): MutableSharedFlow<Node> = MutableSharedFlow()
+    fun getNodesBroadcastChannel(): MutableSharedFlow<Node> = MutableSharedFlow(extraBufferCapacity = 64)
 
     @Bean("refreshWalletChannel")
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)

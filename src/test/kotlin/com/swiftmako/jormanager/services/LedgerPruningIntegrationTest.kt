@@ -970,6 +970,84 @@ class LedgerPruningIntegrationTest {
             }
         }
 
+    @Test
+    fun archivalPruningSerializesWithLiveBlockAdoptionViaSyncStatesLock() =
+        withDatabase { dataSource, coordinator ->
+            val network = "conway-archival-sync-lock"
+            val genesisHash = "dd".repeat(32)
+            coordinator.registerNetwork(network, genesisHash)
+
+            val oldInclusion = insertInclusion(network, slot = 100L, height = 10L)
+            val tipInclusion = insertInclusion(network, slot = 200_000L, height = 2_000L)
+            transaction {
+                SyncStatesTable.update({ SyncStatesTable.network eq network }) {
+                    it[completeInclusion] = tipInclusion
+                    it[status] = "complete"
+                }
+            }
+
+            val lockHeld = CountDownLatch(1)
+            val releaseLock = CountDownLatch(1)
+            val pruneStarted = CountDownLatch(1)
+            val pruneFinished = CountDownLatch(1)
+            val errors = CopyOnWriteArrayList<Throwable>()
+            val prunedCount = AtomicInteger(-1)
+
+            val holderThread = Thread {
+                try {
+                    dataSource.connection.use { conn ->
+                        conn.autoCommit = false
+                        conn.prepareStatement("SELECT 1 FROM sync_states WHERE network_key = ? FOR UPDATE").use { stmt ->
+                            stmt.setString(1, network)
+                            stmt.executeQuery().use { rs -> check(rs.next()) }
+                        }
+                        lockHeld.countDown()
+                        assertThat(releaseLock.await(10, TimeUnit.SECONDS)).isTrue()
+                        conn.commit()
+                    }
+                } catch (t: Throwable) {
+                    errors += t
+                    lockHeld.countDown()
+                }
+            }
+
+            val prunerThread = Thread {
+                try {
+                    assertThat(lockHeld.await(10, TimeUnit.SECONDS)).isTrue()
+                    pruneStarted.countDown()
+                    val pruned = LedgerRepository.pruneArchivalHistory(
+                        network = network,
+                        beforeSlot = 100_000L.toBigDecimal(),
+                        minRetainedInclusions = 1,
+                        batchSize = 50,
+                    )
+                    prunedCount.set(pruned.toInt())
+                } catch (t: Throwable) {
+                    errors += t
+                } finally {
+                    pruneFinished.countDown()
+                }
+            }
+
+            holderThread.start()
+            prunerThread.start()
+            assertThat(pruneStarted.await(10, TimeUnit.SECONDS)).isTrue()
+            // While sync_states is held by live ingestion, archival pruning must wait instead of racing.
+            assertThat(pruneFinished.await(250, TimeUnit.MILLISECONDS)).isFalse()
+            releaseLock.countDown()
+            assertThat(pruneFinished.await(10, TimeUnit.SECONDS)).isTrue()
+            holderThread.join(10_000L)
+            prunerThread.join(10_000L)
+
+            assertThat(errors).isEmpty()
+            assertThat(prunedCount.get()).isEqualTo(1)
+            transaction {
+                val remainingIds = ChainInclusionsTable.selectAll().map { it[ChainInclusionsTable.id].value }
+                assertThat(remainingIds).containsExactly(tipInclusion)
+                assertThat(remainingIds).doesNotContain(oldInclusion)
+            }
+        }
+
     private data class StorageSizes(
         val databaseBytes: Long,
         val ledgerTablesBytes: Long,
