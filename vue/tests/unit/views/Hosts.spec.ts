@@ -461,6 +461,12 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
     ]
     vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
 
+    store.leiosStatus = {
+      target: { nodeId: 11, hostId: 1, networkKey: 'test' },
+      era: 'dijkstra',
+      readState: { status: 'complete' },
+      keys: []
+    }
     const remotePanel = mount(LeiosKeyPanel, {
       props: { nodeId: 11 },
       global: { stubs: { 'font-awesome-icon': true } }
@@ -468,12 +474,68 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
     wrappers.push(remotePanel)
     expect(remotePanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('NOPASSWD Sudo Ready')
 
+    store.leiosStatus = {
+      target: { nodeId: 12, hostId: 3, networkKey: 'test' },
+      era: 'dijkstra',
+      readState: { status: 'complete' },
+      keys: []
+    }
     const localPanel = mount(LeiosKeyPanel, {
       props: { nodeId: 12 },
       global: { stubs: { 'font-awesome-icon': true } }
     })
     wrappers.push(localPanel)
     expect(localPanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('Sudo Password Required')
+  })
+
+  it('shows neutral clock capability icons for unprobed upgraded v11.4.0 hosts before first preflight', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [
+      {
+        id: 7,
+        type: 'remote',
+        cardanoCliPath: '/usr/local/bin/cardano-cli',
+        cardanoNodePath: '/usr/local/bin/cardano-node',
+        hostname: 'legacy-relay.example',
+        sshUser: 'cardano',
+        sshPort: 22,
+        sshPemPath: '/home/user/.ssh/id_ed25519',
+        nodeHomePath: '/home/cardano/nodes',
+        lastCheckedAt: null,
+        osRelease: null,
+        cardanoNodeVersion: null,
+        cardanoCliVersion: null,
+        systemdActive: null,
+        passwordlessSudo: null,
+        nodeHomeExists: null
+      }
+    ]
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Hosts, {
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': {
+            props: ['icon'],
+            template: '<i :data-icon="Array.isArray(icon) ? icon.join(\':\') : String(icon)" />'
+          },
+          AddEditHostModal: true
+        }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const capabilityIcons = wrapper.findAll('.jm-capability-list i')
+    expect(capabilityIcons).toHaveLength(6)
+    for (const icon of capabilityIcons) {
+      expect(icon.attributes('data-icon')).toBe('fas:clock')
+      expect(icon.classes()).not.toContain('jm-text-rose')
+    }
   })
 
   it('renders Host Details & Edit tooltip text without leaked variant attributes', async () => {

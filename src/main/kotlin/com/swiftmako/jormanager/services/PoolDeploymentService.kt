@@ -344,6 +344,7 @@ class PoolDeploymentService(
                 if (credentials.blsSKey != null) {
                     writePrivate("$folder/${spec.name}.bls.skey", credentials.blsSKey)
                 }
+                val resolvedTracingHost = spec.tracingHost ?: if (spec.host.isRemote) "0.0.0.0" else "127.0.0.1"
                 val env =
                     nodeController.renderEnvContent(
                         "core",
@@ -351,7 +352,7 @@ class PoolDeploymentService(
                         folder,
                         spec.listen,
                         spec.port,
-                        spec.tracingHost ?: "127.0.0.1",
+                        resolvedTracingHost,
                         spec.tracingPort,
                     )
                 connection.commandWriteFile("$folder/env", env)
@@ -363,7 +364,7 @@ class PoolDeploymentService(
                             spec.host,
                             spec.name,
                             spec.processorThreads,
-                            spec.tracingHost ?: "127.0.0.1",
+                            resolvedTracingHost,
                             spec.tracingPort,
                         )
                     val renderedStartup =

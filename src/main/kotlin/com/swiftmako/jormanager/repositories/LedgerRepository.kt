@@ -506,14 +506,16 @@ object LedgerRepository {
                               OR octet_length(c.raw_header) > 0
                               OR EXISTS (SELECT 1 FROM transaction_batches b WHERE b.inclusion_id = c.id)
                               OR EXISTS (SELECT 1 FROM reversible_changes r WHERE r.inclusion_id = c.id)
-                              OR EXISTS (
-                                  SELECT 1 FROM reversible_changes r
-                                  WHERE r.prior_inclusion_id IS NOT NULL
-                                    AND r.prior_inclusion_id = c.id
-                              )
                               OR EXISTS (SELECT 1 FROM leios_announcements a WHERE a.inclusion_id = c.id)
                               OR EXISTS (SELECT 1 FROM leios_certifications lc WHERE lc.inclusion_id = c.id)
-                              OR NOT EXISTS (SELECT 1 FROM derived_account_governance_states d WHERE d.inclusion_id = c.id)
+                              OR (
+                                  NOT EXISTS (SELECT 1 FROM derived_account_governance_states d WHERE d.inclusion_id = c.id)
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM reversible_changes r
+                                      WHERE r.prior_inclusion_id IS NOT NULL
+                                        AND r.prior_inclusion_id = c.id
+                                  )
+                              )
                           )
                         ORDER BY c.slot ASC, c.id ASC
                         LIMIT ?
@@ -675,14 +677,9 @@ object LedgerRepository {
                                 batchArray.free()
                             }
                         }
-                        listOf(
-                            "DELETE FROM reversible_changes WHERE inclusion_id = ANY(?)",
-                            "DELETE FROM reversible_changes WHERE prior_inclusion_id IS NOT NULL AND prior_inclusion_id = ANY(?)",
-                        ).forEach { sql ->
-                            connection.prepareStatement(sql).use { stmt ->
-                                stmt.setArray(1, inclusionArray)
-                                cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
-                            }
+                        connection.prepareStatement("DELETE FROM reversible_changes WHERE inclusion_id = ANY(?)").use { stmt ->
+                            stmt.setArray(1, inclusionArray)
+                            cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
                         }
                         listOf(
                             "DELETE FROM leios_content_references WHERE certification_id IN (SELECT id FROM leios_certifications WHERE inclusion_id = ANY(?))",
@@ -703,6 +700,11 @@ object LedgerRepository {
                                     WHERE c.id = ANY(?)
                                       AND NOT EXISTS (
                                           SELECT 1 FROM derived_account_governance_states d WHERE d.inclusion_id = c.id
+                                      )
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM reversible_changes r
+                                          WHERE r.prior_inclusion_id IS NOT NULL
+                                            AND r.prior_inclusion_id = c.id
                                       )
                                     """.trimIndent(),
                                 ).use { stmt ->

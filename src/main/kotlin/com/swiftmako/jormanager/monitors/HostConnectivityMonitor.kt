@@ -184,22 +184,20 @@ class HostConnectivityMonitor(
                 try {
                     val conn = connectionFactory(current)
                     val snapshot = probeConnection(current, conn, ensureNodeHomeDir = false, nowMillis = now)
+                    val refreshedBase = hostRepository.findByIdOrNull(hostId) ?: return@withLock null
                     val pinnedFp =
-                        if (current.isRemote) {
-                            conn.pinnedSshFingerprint()
-                                ?: hostRepository.findByIdOrNull(hostId)?.sshFingerprint
-                                ?: current.sshFingerprint
+                        if (refreshedBase.isRemote) {
+                            conn.pinnedSshFingerprint() ?: refreshedBase.sshFingerprint
                         } else {
                             null
                         }
-                    val refreshedBase = hostRepository.findByIdOrNull(hostId) ?: current
                     snapshot.applyTo(
                         refreshedBase.copy(
-                            sshFingerprint = if (refreshedBase.isRemote) pinnedFp else null,
+                            sshFingerprint = pinnedFp,
                         )
                     )
                 } catch (mismatch: HostKeyMismatchException) {
-                    val refreshed = hostRepository.findByIdOrNull(hostId) ?: current
+                    val refreshed = hostRepository.findByIdOrNull(hostId) ?: return@withLock null
                     refreshed.copy(
                         reachable = false,
                         sshLatencyMs = null,
@@ -210,7 +208,7 @@ class HostConnectivityMonitor(
                     if (e is CancellationException) {
                         throw e
                     }
-                    val refreshed = hostRepository.findByIdOrNull(hostId) ?: current
+                    val refreshed = hostRepository.findByIdOrNull(hostId) ?: return@withLock null
                     refreshed.copy(
                         reachable = false,
                         sshLatencyMs = null,

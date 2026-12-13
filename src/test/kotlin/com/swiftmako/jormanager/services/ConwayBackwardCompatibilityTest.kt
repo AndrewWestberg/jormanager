@@ -972,6 +972,105 @@ class ConwayBackwardCompatibilityTest {
         assertThat(sql).contains("ALTER COLUMN genesis_conway_file_id TYPE bigint")
     }
 
+    @Test
+    fun `Liquibase changelog 054 widens ledger address and stake_address to text`() {
+        val sql =
+            requireNotNull(
+                javaClass.classLoader.getResourceAsStream("db/changelog/054-widen-ledger-address.xml"),
+            ).bufferedReader().readText()
+        assertThat(sql).contains("ALTER COLUMN address TYPE text")
+        assertThat(sql).contains("ALTER COLUMN stake_address TYPE text")
+    }
+
+    @Test
+    fun `QueryTip tolerates explicit JSON nulls during Origin and Byron sync`() {
+        val mapper = JorManagerJackson.createJsonMapper()
+        val originTip = mapper.readValue("""{"block":null,"epoch":null,"era":null,"hash":null,"slot":null}""", com.swiftmako.jormanager.model.QueryTip::class.java)
+        assertThat(originTip.era).isNull()
+        assertThat(originTip.epoch).isEqualTo(0L)
+        assertThat(originTip.block).isEqualTo(0L)
+        assertThat(originTip.slot).isEqualTo(0L)
+        assertThat(originTip.hash).isEmpty()
+
+        val byronTip = mapper.readValue("""{"block":123,"epoch":null,"era":"Byron","hash":"abcd","slot":456}""", com.swiftmako.jormanager.model.QueryTip::class.java)
+        assertThat(byronTip.era).isEqualTo("Byron")
+        assertThat(byronTip.eraNumber).isEqualTo(com.swiftmako.jormanager.model.QueryTip.ERA_BYRON)
+        assertThat(byronTip.epoch).isEqualTo(0L)
+        assertThat(byronTip.block).isEqualTo(123L)
+        assertThat(byronTip.slot).isEqualTo(456L)
+        assertThat(byronTip.hash).isEqualTo("abcd")
+    }
+
+    @Test
+    fun `ChainSyncProtocol multi-batch backfill across pre-existing chain rows inserts zero duplicates`() {
+        val jdbc = com.swiftmako.jormanager.nodeclient.protocols
+            .RecordingChainJdbc()
+        val b1 = CatchupFixtures.block(6, 1, previous = ByteArray(32) { 0x01 })
+        val h1 = CatchupFixtures.blockHash(b1)
+        val b2 = CatchupFixtures.block(6, 2, previous = h1)
+        val h2 = CatchupFixtures.blockHash(b2)
+        val b3 = CatchupFixtures.block(6, 3, previous = h2)
+        val h3 = CatchupFixtures.blockHash(b3)
+        val b4 = CatchupFixtures.block(6, 4, previous = h3)
+        val h4 = CatchupFixtures.blockHash(b4)
+
+        // Pre-seed blocks 3 and 4 (simulating upgraded v11.4.0 chain starting after a Byron gap!)
+        fun toMsg(
+            block: ByteArray,
+            height: Long,
+            hash: ByteArray,
+        ): com.swiftmako.jormanager.nodeclient.protocols.chainsync.MsgRollForward {
+            val frame = CatchupFixtures.rollForward(6, block, height, hash, height)
+            val arr =
+                com.google.iot.cbor.CborReader
+                    .createFromByteArray(frame)
+                    .readDataItem() as com.google.iot.cbor.CborArray
+            return com.swiftmako.jormanager.nodeclient.protocols.chainsync.MsgRollForwardAdapter
+                .fromCborArray(arr, 21600L)
+                .orElseThrow()
+        }
+
+        val m1 = toMsg(b1, 1L, h1)
+        val m2 = toMsg(b2, 2L, h2)
+        val m3 = toMsg(b3, 3L, h3)
+        val m4 = toMsg(b4, 4L, h4)
+
+        jdbc.seed(
+            ChainBlock(blockNumber = 3L, slotNumber = m3.slotNumber, hash = m3.hash, prevHash = m3.prevHash, etaV = "11".repeat(32), poolId = "p", leaderVrf = "v"),
+            ChainBlock(blockNumber = 4L, slotNumber = m4.slotNumber, hash = m4.hash, prevHash = m4.prevHash, etaV = "22".repeat(32), poolId = "p", leaderVrf = "v"),
+        )
+
+        val host = Host(id = 1L, type = "local", cardanoCliPath = "/bin/true", cardanoNodePath = "/bin/true", hostname = "localhost", sshUser = "", sshPort = 22, sshPemPath = "", nodeHomePath = "/tmp")
+        val sync =
+            com.swiftmako.jormanager.nodeclient.protocols.chainsync.ChainSyncProtocol(
+                host = host,
+                shelleyGenesisHash = ByteArray(32),
+                chainBlocks = emptyList(),
+                chainRepository = jdbc.repository,
+                isPooltool = false,
+                pooltoolService = mockk(relaxed = true),
+                pooltoolApiKey = "",
+                poolId = "",
+                headerOnly = true,
+            )
+        try {
+            val saveMethod =
+                sync.javaClass.getDeclaredMethod("saveHeaderRuns", List::class.java).apply {
+                    isAccessible = true
+                }
+            // Batch 1 (blocks 1..2 before the existing Shelley rows 3..4)
+            saveMethod.invoke(sync, listOf(m1, m2))
+            // Batch 2 (blocks 3..4 overlapping existing rows!) — must NOT insert duplicate rows
+            saveMethod.invoke(sync, listOf(m3, m4))
+
+            val rows = jdbc.rows()
+            assertThat(rows.map { it.blockNumber }).containsExactly(1L, 2L, 3L, 4L).inOrder()
+            assertThat(rows.map { it.blockNumber }.distinct()).hasSize(4)
+        } finally {
+            sync.shutdown()
+        }
+    }
+
     // Minimal CBOR encoding helpers for historical block decoder tests
     private fun cborHead(
         major: Int,

@@ -263,4 +263,23 @@ describe('direct key actions', () => {
     expect(actionValues).not.toContain('rotate')
     expect(actionValues).toContain('cancel')
   })
+
+  it('hides Dijkstra-only key preparation and sudo panels while status is loading or era is null', async () => {
+    const { store, wrapper } = mounted()
+    store.leiosStatus = null
+    await flushPromises()
+    expect(wrapper.find('#leios-signing-key').exists()).toBe(false)
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    expect(wrapper.findAll('button').find(b => b.text() === 'Prepare key')).toBeUndefined()
+
+    store.leiosStatus = {
+      target: { nodeId: 1, hostId: 2, networkKey: 'mainnet' },
+      era: null,
+      readState: { status: 'unavailable' },
+      keys: []
+    }
+    await flushPromises()
+    expect(wrapper.find('#leios-signing-key').exists()).toBe(false)
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+  })
 })

@@ -136,6 +136,9 @@ class ChainSyncProtocol(
 
     @Volatile
     private var cachedTipEtaV: CachedTipEtaV? = null
+
+    @Volatile
+    private var reconcileUntilBlockNumber: Long? = null
     private val stateLock = Any()
 
     private val _agencyFlow = MutableSharedFlow<Agency>(replay = 1, extraBufferCapacity = 4).apply { tryEmit(agency) }
@@ -559,7 +562,10 @@ class ChainSyncProtocol(
                                             ) + chainBlocksPairs
                                             isIntersectFound = false
                                         }
-                                        state = State.Idle
+                                        synchronized(stateLock) {
+                                            awaitingReply = false
+                                            state = State.Idle
+                                        }
                                     } else {
                                         check(session != null || headerOnly) { "ChainSync session unavailable" }
                                         val tip = ChainPoint(msgRollForward.chainTip.slot.toString(), msgRollForward.chainTip.hash)
@@ -591,6 +597,7 @@ class ChainSyncProtocol(
                                                         active.rollback(point)
                                                         if (active.defaultNetwork && persistChainHeaders) {
                                                             cachedTipEtaV = null
+                                                            reconcileUntilBlockNumber = null
                                                             chainRepository.rollbackHeaders(point)
                                                         }
                                                         active.tipBlockNumber = tipHeight
@@ -611,11 +618,15 @@ class ChainSyncProtocol(
                                                 PendingUpdate.Control(holdsPermit = false) {
                                                     if (synchronized(stateLock) { state == State.Done }) return@Control
                                                     cachedTipEtaV = null
+                                                    reconcileUntilBlockNumber = null
                                                     chainRepository.rollbackHeaders(point)
                                                 },
                                         )
                                     } else {
-                                        state = State.Idle
+                                        synchronized(stateLock) {
+                                            awaitingReply = false
+                                            state = State.Idle
+                                        }
                                     }
                                 }
 
@@ -659,7 +670,10 @@ class ChainSyncProtocol(
                                             pendingUpdates.addLast(
                                                 PendingUpdate.Control(holdsPermit = false) {
                                                     if (synchronized(stateLock) { state == State.Done }) return@Control
-                                                    if (active.defaultNetwork && persistChainHeaders) cachedTipEtaV = null
+                                                    if (active.defaultNetwork && persistChainHeaders) {
+                                                        cachedTipEtaV = null
+                                                        reconcileUntilBlockNumber = null
+                                                    }
                                                     if (point != intersectionPoints.firstOrNull()) {
                                                         active.rollback(point)
                                                         if (active.defaultNetwork && persistChainHeaders) chainRepository.rollbackHeaders(point)
@@ -682,6 +696,7 @@ class ChainSyncProtocol(
                                                 PendingUpdate.Control(holdsPermit = false) {
                                                     if (synchronized(stateLock) { state == State.Done }) return@Control
                                                     cachedTipEtaV = null
+                                                    reconcileUntilBlockNumber = null
                                                     if (point != null && firstKnown != null && point != firstKnown) {
                                                         chainRepository.rollbackHeaders(point)
                                                     }
@@ -781,7 +796,8 @@ class ChainSyncProtocol(
             cached != null &&
                 cached.blockNumber == first.blockNumber - 1 &&
                 (first.prevHash.isEmpty() || first.prevHash == cached.hash)
-        val reconcile = !contiguousWithCache
+        val highWaterMark = reconcileUntilBlockNumber
+        val reconcile = !contiguousWithCache || (highWaterMark != null && first.blockNumber <= highWaterMark)
         var rollingPrevious =
             if (contiguousWithCache) {
                 cached.etaV
@@ -809,7 +825,8 @@ class ChainSyncProtocol(
                 ),
             )
         }
-        chainRepository.saveHeaderBatch(blocksToSave, reconcile = reconcile)
+        val remainingMax = chainRepository.saveHeaderBatch(blocksToSave, reconcile = reconcile)
+        reconcileUntilBlockNumber = if (reconcile) remainingMax else null
         val last = run.last()
         cachedTipEtaV = CachedTipEtaV(last.blockNumber, last.hash, rollingPrevious)
         for (index in run.indices) {

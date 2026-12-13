@@ -219,4 +219,79 @@ class HostConnectivityMonitorTest {
             monitor.stop()
             assertThat(SSHClientPool.activePoolCount()).isEqualTo(0)
         }
+
+    @Test
+    fun `pollSavedHost aborts without resurrecting a deleted host and preserves concurrent fingerprint reset`() =
+        runBlocking {
+            val hostId = 30L
+            val initialHost =
+                Host(
+                    id = hostId,
+                    type = "remote",
+                    cardanoCliPath = "/usr/local/bin/cardano-cli",
+                    cardanoNodePath = "/usr/local/bin/cardano-node",
+                    hostname = "relay-race.pool.io",
+                    sshUser = "cardano",
+                    sshPort = 22,
+                    sshPemPath = "/home/user/.ssh/id_ed25519",
+                    nodeHomePath = "/home/cardano/nodes",
+                    sshFingerprint = fpA,
+                )
+
+            val hostRepository = mockk<HostRepository>()
+            val messaging = mockk<SimpMessagingTemplate>(relaxed = true)
+            val provider =
+                mockk<ObjectProvider<SimpMessagingTemplate>> {
+                    every { ifAvailable } returns messaging
+                }
+
+            // Case 1: Host is deleted while probe is in flight -> pollSavedHost must return null and never call save()
+            var currentRow: Host? = initialHost
+            every { hostRepository.findById(hostId) } answers { Optional.ofNullable(currentRow) }
+            val savedRows = mutableListOf<Host>()
+            every { hostRepository.save(any()) } answers {
+                val h = firstArg<Host>()
+                savedRows += h
+                currentRow = h
+                h
+            }
+            val deleteMonitor =
+                HostConnectivityMonitor(
+                    hostRepository = hostRepository,
+                    webSocketTemplateProvider = provider,
+                    clockMillis = { 100_000L },
+                    connectionFactory = {
+                        val conn = mockk<HostConnection>()
+                        every { conn.pinnedSshFingerprint() } returns null
+                        every { conn.command(any<String>()) } answers {
+                            currentRow = null
+                            "JM_OS=Ubuntu 24.04\nJM_SYSD_ACTIVE=true\nJM_SUDO=true\nJM_HOME_EXISTS=true\nJM_CLI_EXISTS=true\nJM_CLI_RC=0\nJM_CLI_VER=11.6\nJM_NODE_EXISTS=true\nJM_NODE_RC=0\nJM_NODE_VER=11.6"
+                        }
+                        conn
+                    },
+                )
+            assertThat(deleteMonitor.pollSavedHost(hostId, broadcast = false)).isNull()
+            assertThat(savedRows).isEmpty()
+
+            // Case 2: Host fingerprint is reset (sshFingerprint = null) while probe is in flight -> must not restore stale fpA
+            currentRow = initialHost
+            val resetMonitor =
+                HostConnectivityMonitor(
+                    hostRepository = hostRepository,
+                    webSocketTemplateProvider = provider,
+                    clockMillis = { 200_000L },
+                    connectionFactory = {
+                        val conn = mockk<HostConnection>()
+                        every { conn.pinnedSshFingerprint() } returns null
+                        every { conn.command(any<String>()) } answers {
+                            currentRow = initialHost.copy(sshFingerprint = null)
+                            "JM_OS=Ubuntu 24.04\nJM_SYSD_ACTIVE=true\nJM_SUDO=true\nJM_HOME_EXISTS=true\nJM_CLI_EXISTS=true\nJM_CLI_RC=0\nJM_CLI_VER=11.6\nJM_NODE_EXISTS=true\nJM_NODE_RC=0\nJM_NODE_VER=11.6"
+                        }
+                        conn
+                    },
+                )
+            val savedAfterReset = resetMonitor.pollSavedHost(hostId, broadcast = false)
+            assertThat(savedAfterReset).isNotNull()
+            assertThat(savedAfterReset!!.sshFingerprint).isNull()
+        }
 }

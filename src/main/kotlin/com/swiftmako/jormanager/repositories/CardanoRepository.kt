@@ -147,14 +147,16 @@ class CardanoRepository
             ) { "Incomplete network identity" }
             val hashes = listOf(byronHash, parsed.shelleyGenesisHash, parsed.alonzoGenesisHash, parsed.conwayGenesisHash, parsed.dijkstraGenesisHash)
             require(hashes.filterNotNull().all { it.matches(HEX_64_REGEX) }) { "Invalid genesis identity" }
-            // Preserve existing persisted network keys; new networks use the reserved empty slot.
+            // Key strictly on immutable Byron + Shelley genesis anchors so nodes whose DB config_file_id
+            // snapshots come from different hard-fork eras still resolve to the same network.
             val resolved = listOf(
                 genesis.networkMagic.toString(),
                 genesis.systemStart,
                 shelley.sha256Hex,
                 requiresNetworkMagic,
                 node.networkKeyDiscriminator ?: "-",
-                *hashes.map { it?.lowercase() ?: "-" }.toTypedArray()
+                byronHash.lowercase(),
+                parsed.shelleyGenesisHash.lowercase(),
             ).joinToString(":")
             networkKeyCache[cacheKey] = CachedNetworkKey(
                 genesisShelleyFileId = shelley.fileId,

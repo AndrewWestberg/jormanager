@@ -27,8 +27,9 @@ class ChainRepositoryImpl(
     override fun saveHeaderBatch(
         headers: List<ChainBlock>,
         reconcile: Boolean,
-    ) {
-        if (headers.isEmpty()) return
+    ): Long? {
+        if (headers.isEmpty()) return null
+        var remainingMaxBlockAboveBatch: Long? = null
         val toInsert =
             if (reconcile) {
                 val minBlock = headers.minOf { it.blockNumber }
@@ -36,7 +37,7 @@ class ChainRepositoryImpl(
                 val existingByBlockNumber =
                     jdbcTemplate
                         .query(
-                            "SELECT block_number, slot_number, hash, prev_hash FROM chain WHERE block_number BETWEEN ? AND ?",
+                            "SELECT block_number, slot_number, hash, prev_hash FROM chain WHERE block_number BETWEEN ? AND ? OR block_number = (SELECT MAX(block_number) FROM chain)",
                             { rs, _ ->
                                 rs.getLong(1) to ExistingHeader(
                                     slotNumber = rs.getLong(2),
@@ -81,13 +82,17 @@ class ChainRepositoryImpl(
                             )
                             headers
                         }
-                        else -> headers.filter { it.blockNumber !in existingByBlockNumber }
+                        else -> {
+                            remainingMaxBlockAboveBatch =
+                                existingByBlockNumber.keys.maxOrNull()?.takeIf { it > maxBlock }
+                            headers.filter { it.blockNumber !in existingByBlockNumber }
+                        }
                     }
                 }
             } else {
                 headers
             }
-        if (toInsert.isEmpty()) return
+        if (toInsert.isEmpty()) return remainingMaxBlockAboveBatch
         for (chunk in toInsert.chunked(MAX_INSERT_ROWS)) {
             val sql = buildInsertSql(chunk.size)
             jdbcTemplate.update(sql) { ps ->
@@ -103,6 +108,7 @@ class ChainRepositoryImpl(
                 }
             }
         }
+        return remainingMaxBlockAboveBatch
     }
 
     override fun rollbackHeaders(point: ChainPoint?) {

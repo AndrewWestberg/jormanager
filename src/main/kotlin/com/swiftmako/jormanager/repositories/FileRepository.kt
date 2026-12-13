@@ -8,7 +8,7 @@ import org.springframework.stereotype.Repository
 
 @Repository
 interface FileRepository : JpaRepository<File, Long> {
-    @Query("SELECT f FROM File f WHERE f.name = :name")
+    @Query("SELECT f FROM File f WHERE f.name = :name ORDER BY f.id ASC LIMIT 1")
     fun findByName(
         @Param("name") name: String
     ): File?

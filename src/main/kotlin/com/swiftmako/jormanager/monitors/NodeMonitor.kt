@@ -14,7 +14,9 @@ import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.services.PoolStateParser
 import com.swiftmako.jormanager.tracing.TracingDashboardSignalService
 import java.io.IOException
+import java.math.BigDecimal
 import java.math.BigInteger
+import java.math.RoundingMode
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
@@ -213,7 +215,14 @@ class NodeMonitor
                 node.isObject -> {
                     val numerator = parsePoolInteger(node.path("numerator")) ?: return null
                     val denominator = parsePoolInteger(node.path("denominator")) ?: return null
-                    if (denominator == BigInteger.ZERO) null else "$numerator/$denominator"
+                    if (denominator == BigInteger.ZERO) {
+                        null
+                    } else {
+                        BigDecimal(numerator)
+                            .divide(BigDecimal(denominator), 6, RoundingMode.HALF_UP)
+                            .stripTrailingZeros()
+                            .toPlainString()
+                    }
                 }
                 node.isNumber -> node.decimalValue().stripTrailingZeros().toPlainString()
                 node.isString -> node.asString().trim().takeIf { it.isNotEmpty() }

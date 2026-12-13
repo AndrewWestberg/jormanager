@@ -503,9 +503,9 @@ class NodeController
                                 hostConnection,
                                 nodeFolder
                             )
-                            val hasActiveChildren =
-                                nodeRepository.findByParentId(updatedNode.id!!).any { !it.isDeleted }
-                            Triple(updatedNode, nodeFolder, hasActiveChildren)
+                            val hasChildren =
+                                nodeRepository.findByParentId(updatedNode.id!!).isNotEmpty()
+                            Triple(updatedNode, nodeFolder, hasChildren)
                         } else {
                             // node.type == "pool"
                             val coreNode =
@@ -1376,78 +1376,42 @@ class NodeController
             tracingPort: Int?,
         ): String {
             val listenerArgument = renderTracingListenerArgument(tracingHost, tracingPort)
-            val listenerLine = listenerArgument?.let { "|  $it \\\n" } ?: ""
-
-            return when (startupNodeType) {
-                NODE_TYPE_RELAY -> {
-                    """
-                |#!/bin/bash
-                |OLDPWD=`pwd`
-                |cd ${host.nodeHomePath}/${request.name}
-                |source ${host.nodeHomePath}/${request.name}/env
-                |nohup ${host.cardanoNodePath} \
-                |  +RTS -N${request.processorThreads} -RTS run \
-                |  --topology ${'$'}{TOPOLOGY} \
-                |  --database-path ${'$'}{DATABASE_PATH} \
-                |  --socket-path ${'$'}{SOCKET_PATH} \
-                |  --host-addr ${'$'}{HOST_ADDR} \
-                |  --port ${'$'}{PORT} \
-                |  --config ${'$'}{CONFIG} \
-                $listenerLine
-                |  > ${request.name}.log 2>&1 &
-                |echo ${'$'}! > ${request.name}.pid
-                |cd ${'$'}OLDPWD
-                |echo "Started with logfile ${request.name}.log"
-                    """.trimMargin()
-                }
-
+            val commonArgs =
+                mutableListOf(
+                    "+RTS -N${request.processorThreads} -RTS run",
+                    "--topology \${TOPOLOGY}",
+                    "--database-path \${DATABASE_PATH}",
+                    "--socket-path \${SOCKET_PATH}",
+                    "--host-addr \${HOST_ADDR}",
+                    "--port \${PORT}",
+                    "--config \${CONFIG}",
+                )
+            when (startupNodeType) {
+                NODE_TYPE_RELAY -> Unit
                 NODE_TYPE_CORE -> {
-                    """
-                |#!/bin/bash
-                |OLDPWD=`pwd`
-                |cd ${host.nodeHomePath}/${request.name}
-                |source ${host.nodeHomePath}/${request.name}/env
-                |nohup ${host.cardanoNodePath} \
-                |  +RTS -N${request.processorThreads} -RTS run \
-                |  --topology ${'$'}{TOPOLOGY} \
-                |  --database-path ${'$'}{DATABASE_PATH} \
-                |  --socket-path ${'$'}{SOCKET_PATH} \
-                |  --host-addr ${'$'}{HOST_ADDR} \
-                |  --port ${'$'}{PORT} \
-                |  --config ${'$'}{CONFIG} \
-                |  --shelley-kes-key ${'$'}{SHELLEY_KES_KEY} \
-                |  --shelley-vrf-key ${'$'}{SHELLEY_VRF_KEY} \
-                |  --shelley-operational-certificate ${'$'}{SHELLEY_OPCERT} \
-                $listenerLine
-                |  > ${request.name}.log 2>&1 &
-                |echo ${'$'}! > ${request.name}.pid
-                |cd ${'$'}OLDPWD
-                |echo "Started with logfile ${request.name}.log"
-                    """.trimMargin()
+                    commonArgs += "--shelley-kes-key \${SHELLEY_KES_KEY}"
+                    commonArgs += "--shelley-vrf-key \${SHELLEY_VRF_KEY}"
+                    commonArgs += "--shelley-operational-certificate \${SHELLEY_OPCERT}"
                 }
-
                 else -> {
-                    """
-                |#!/bin/bash
-                |OLDPWD=`pwd`
-                |cd ${host.nodeHomePath}/${request.name}
-                |source ${host.nodeHomePath}/${request.name}/env
-                |nohup ${host.cardanoNodePath} \
-                |  +RTS -N${request.processorThreads} -RTS run \
-                |  --topology ${'$'}{TOPOLOGY} \
-                |  --database-path ${'$'}{DATABASE_PATH} \
-                |  --socket-path ${'$'}{SOCKET_PATH} \
-                |  --host-addr ${'$'}{HOST_ADDR} \
-                |  --port ${'$'}{PORT} \
-                |  --config ${'$'}{CONFIG} \
-                |  --bulk-credentials-file ${'$'}{BULK_CREDENTIALS} \
-                $listenerLine
-                |  > ${request.name}.log 2>&1 &
-                |echo ${'$'}! > ${request.name}.pid
-                |cd ${'$'}OLDPWD
-                |echo "Started with logfile ${request.name}.log"
-                    """.trimMargin()
+                    commonArgs += "--bulk-credentials-file \${BULK_CREDENTIALS}"
                 }
+            }
+            if (listenerArgument != null) {
+                commonArgs += listenerArgument
+            }
+            val renderedArgs = commonArgs.joinToString("\n") { "  $it \\" }
+            return buildString {
+                appendLine("#!/bin/bash")
+                appendLine("OLDPWD=`pwd`")
+                appendLine("cd ${host.nodeHomePath}/${request.name}")
+                appendLine("source ${host.nodeHomePath}/${request.name}/env")
+                appendLine("nohup ${host.cardanoNodePath} \\")
+                appendLine(renderedArgs)
+                appendLine("  > ${request.name}.log 2>&1 &")
+                appendLine("echo \$! > ${request.name}.pid")
+                appendLine("cd \$OLDPWD")
+                append("echo \"Started with logfile ${request.name}.log\"")
             }
         }
 
@@ -1460,108 +1424,52 @@ class NodeController
             tracingPort: Int?,
         ): String {
             val listenerArgument = renderTracingListenerArgument(tracingHost, tracingPort)
-            val listenerLine = listenerArgument?.let { "|  $it\n" } ?: ""
-
-            return when (startupNodeType) {
-                NODE_TYPE_RELAY -> {
-                    """
-                |[Unit]
-                |Description=Cardano Haskell Node - $name
-                |After=syslog.target
-                |StartLimitIntervalSec=0
-                |
-                |[Service]
-                |Type=simple
-                |Restart=always
-                |RestartSec=5
-                |User=${host.sshUser}
-                |LimitNOFILE=131072
-                |WorkingDirectory=${host.nodeHomePath}/$name
-                |EnvironmentFile=${host.nodeHomePath}/$name/env
-                |ExecStart=${host.cardanoNodePath} \
-                |  +RTS -N$processorThreads -RTS run \
-                |  --topology ${'$'}{TOPOLOGY} \
-                |  --database-path ${'$'}{DATABASE_PATH} \
-                |  --socket-path ${'$'}{SOCKET_PATH} \
-                |  --host-addr ${'$'}{HOST_ADDR} \
-                |  --port ${'$'}{PORT} \
-                |  --config ${'$'}{CONFIG} \
-                $listenerLine
-                |KillSignal=SIGINT
-                |SyslogIdentifier=$name-node
-                |
-                |[Install]
-                |WantedBy=multi-user.target
-                    """.trimMargin()
-                }
-
+            val commonArgs =
+                mutableListOf(
+                    "+RTS -N$processorThreads -RTS run",
+                    "--topology \${TOPOLOGY}",
+                    "--database-path \${DATABASE_PATH}",
+                    "--socket-path \${SOCKET_PATH}",
+                    "--host-addr \${HOST_ADDR}",
+                    "--port \${PORT}",
+                    "--config \${CONFIG}",
+                )
+            when (startupNodeType) {
+                NODE_TYPE_RELAY -> Unit
                 NODE_TYPE_CORE -> {
-                    """
-                |[Unit]
-                |Description=Cardano Haskell Node - $name
-                |After=syslog.target
-                |StartLimitIntervalSec=0
-                |
-                |[Service]
-                |Type=simple
-                |Restart=always
-                |RestartSec=5
-                |User=${host.sshUser}
-                |LimitNOFILE=131072
-                |WorkingDirectory=${host.nodeHomePath}/$name
-                |EnvironmentFile=${host.nodeHomePath}/$name/env
-                |ExecStart=${host.cardanoNodePath} \
-                |  +RTS -N$processorThreads -RTS run \
-                |  --topology ${'$'}{TOPOLOGY} \
-                |  --database-path ${'$'}{DATABASE_PATH} \
-                |  --socket-path ${'$'}{SOCKET_PATH} \
-                |  --host-addr ${'$'}{HOST_ADDR} \
-                |  --port ${'$'}{PORT} \
-                |  --config ${'$'}{CONFIG} \
-                |  --shelley-kes-key ${'$'}{SHELLEY_KES_KEY} \
-                |  --shelley-vrf-key ${'$'}{SHELLEY_VRF_KEY} \
-                |  --shelley-operational-certificate ${'$'}{SHELLEY_OPCERT} \
-                $listenerLine
-                |KillSignal=SIGINT
-                |SyslogIdentifier=$name-node
-                |
-                |[Install]
-                |WantedBy=multi-user.target
-                    """.trimMargin()
+                    commonArgs += "--shelley-kes-key \${SHELLEY_KES_KEY}"
+                    commonArgs += "--shelley-vrf-key \${SHELLEY_VRF_KEY}"
+                    commonArgs += "--shelley-operational-certificate \${SHELLEY_OPCERT}"
                 }
-
                 else -> {
-                    """
-                |[Unit]
-                |Description=Cardano Haskell Node - $name
-                |After=syslog.target
-                |StartLimitIntervalSec=0
-                |
-                |[Service]
-                |Type=simple
-                |Restart=always
-                |RestartSec=5
-                |User=${host.sshUser}
-                |LimitNOFILE=131072
-                |WorkingDirectory=${host.nodeHomePath}/$name
-                |EnvironmentFile=${host.nodeHomePath}/$name/env
-                |ExecStart=${host.cardanoNodePath} \
-                |  +RTS -N$processorThreads -RTS run \
-                |  --topology ${'$'}{TOPOLOGY} \
-                |  --database-path ${'$'}{DATABASE_PATH} \
-                |  --socket-path ${'$'}{SOCKET_PATH} \
-                |  --host-addr ${'$'}{HOST_ADDR} \
-                |  --port ${'$'}{PORT} \
-                |  --config ${'$'}{CONFIG} \
-                |  --bulk-credentials-file ${'$'}{BULK_CREDENTIALS} \
-                $listenerLine
-                |KillSignal=SIGINT
-                |SyslogIdentifier=$name-node
-                |
-                |[Install]
-                |WantedBy=multi-user.target
-                    """.trimMargin()
+                    commonArgs += "--bulk-credentials-file \${BULK_CREDENTIALS}"
                 }
+            }
+            if (listenerArgument != null) {
+                commonArgs += listenerArgument
+            }
+            val renderedArgs = commonArgs.joinToString(" \\\n") { "  $it" }
+            return buildString {
+                appendLine("[Unit]")
+                appendLine("Description=Cardano Haskell Node - $name")
+                appendLine("After=syslog.target")
+                appendLine("StartLimitIntervalSec=0")
+                appendLine()
+                appendLine("[Service]")
+                appendLine("Type=simple")
+                appendLine("Restart=always")
+                appendLine("RestartSec=5")
+                appendLine("User=${host.sshUser}")
+                appendLine("LimitNOFILE=131072")
+                appendLine("WorkingDirectory=${host.nodeHomePath}/$name")
+                appendLine("EnvironmentFile=${host.nodeHomePath}/$name/env")
+                appendLine("ExecStart=${host.cardanoNodePath} \\")
+                appendLine(renderedArgs)
+                appendLine("KillSignal=SIGINT")
+                appendLine("SyslogIdentifier=$name-node")
+                appendLine()
+                appendLine("[Install]")
+                append("WantedBy=multi-user.target")
             }
         }
 

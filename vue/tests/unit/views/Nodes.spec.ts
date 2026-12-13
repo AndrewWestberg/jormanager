@@ -442,4 +442,58 @@ describe('KES Pending Restart indicator', () => {
       expect(tooltip.getAttribute('variant')).toBeNull()
     }
   })
+
+  it('normalizes -1 staking account sentinels to null when opening pool config modal', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [{ id: 1, type: 'local', hostname: 'localhost', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', sshUser: 'cardano', sshPort: 22, sshPemPath: '', nodeHomePath: '/nodes' }]
+    store.nodes = [
+      {
+        id: 77,
+        hostId: 1,
+        name: 'legacy-pool',
+        type: 'core',
+        color: '#22d3ee',
+        poolId: 'a'.repeat(56),
+        poolPledge: 1000000000,
+        poolCost: 170000000,
+        poolMargin: 0.02,
+        registrationFeesAccountId: -1,
+        ownerStakingAccountId: -1,
+        rewardsStakingAccountId: -1
+      }
+    ]
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Nodes, {
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': true,
+          LeiosKeyPanel: true,
+          AddNodeWizard: true,
+          GovernanceVoteModal: true
+        },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    await wrapper.find('button[aria-label="Edit Pool Config"]').trigger('click')
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      editPoolConfigForm: {
+        registrationFeesAccount: number | null
+        ownerStakingAccount: number | null
+        rewardsStakingAccount: number | null
+      }
+    }
+    expect(vm.editPoolConfigForm.registrationFeesAccount).toBeNull()
+    expect(vm.editPoolConfigForm.ownerStakingAccount).toBeNull()
+    expect(vm.editPoolConfigForm.rewardsStakingAccount).toBeNull()
+  })
 })

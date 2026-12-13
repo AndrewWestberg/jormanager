@@ -626,8 +626,8 @@
               <div class="jm-capability-row">
                 <div class="jm-capability-label">
                   <font-awesome-icon
-                    :icon="capabilityIcon(Boolean(selectedHost.osRelease), selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(Boolean(selectedHost.osRelease), selectedHost.lastCheckedAt)"
+                    :icon="capabilityIcon(selectedHost.osRelease ? true : null, selectedHost.lastCheckedAt)"
+                    :class="capabilityIconClass(selectedHost.osRelease ? true : null, selectedHost.lastCheckedAt)"
                     aria-hidden="true"
                   />
                   <span>OS Release</span>
@@ -690,8 +690,8 @@
               <div class="jm-capability-row">
                 <div class="jm-capability-label">
                   <font-awesome-icon
-                    :icon="capabilityIcon(Boolean(selectedHost.cardanoNodeVersion), selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(Boolean(selectedHost.cardanoNodeVersion), selectedHost.lastCheckedAt)"
+                    :icon="capabilityIcon(selectedHost.cardanoNodeVersion ? true : null, selectedHost.lastCheckedAt)"
+                    :class="capabilityIconClass(selectedHost.cardanoNodeVersion ? true : null, selectedHost.lastCheckedAt)"
                     aria-hidden="true"
                   />
                   <div>
@@ -710,8 +710,8 @@
               <div class="jm-capability-row">
                 <div class="jm-capability-label">
                   <font-awesome-icon
-                    :icon="capabilityIcon(Boolean(selectedHost.cardanoCliVersion), selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(Boolean(selectedHost.cardanoCliVersion), selectedHost.lastCheckedAt)"
+                    :icon="capabilityIcon(selectedHost.cardanoCliVersion ? true : null, selectedHost.lastCheckedAt)"
+                    :class="capabilityIconClass(selectedHost.cardanoCliVersion ? true : null, selectedHost.lastCheckedAt)"
                     aria-hidden="true"
                   />
                   <div>

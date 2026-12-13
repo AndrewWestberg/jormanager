@@ -893,6 +893,83 @@ class LedgerPruningIntegrationTest {
             assertThat(live.getValue(child2Dest).single().lovelace).isEqualTo(BigInteger.valueOf(11_500_000L))
         }
 
+    @Test
+    fun archivalPruningPreservesReversibleChangesForProtectedTipBlocksReferencingOlderPriorInclusion() =
+        withDatabase { dataSource, coordinator ->
+            val network = "conway-archival-rollback"
+            val genesisHash = "ee".repeat(32)
+            coordinator.registerNetwork(network, genesisHash)
+
+            val oldInclusion = insertInclusion(network, slot = 100L, height = 10L)
+            val tipInclusion = insertInclusion(network, slot = 100_000L, height = 1_000L)
+
+            transaction {
+                val conn = TransactionManager.current().connection.connection as Connection
+                conn
+                    .prepareStatement(
+                        """
+                        INSERT INTO derived_account_governance_states
+                        (network_key, state_kind, state_key, inclusion_id, state_value)
+                        VALUES (?, 'pool_registration', 'pool_abc', ?, 'updated-at-tip')
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setString(1, network)
+                        stmt.setLong(2, tipInclusion)
+                        stmt.executeUpdate()
+                    }
+                conn
+                    .prepareStatement(
+                        """
+                        INSERT INTO reversible_changes
+                        (network_key, inclusion_id, state_kind, state_key, prior_inclusion_id, prior_value)
+                        VALUES (?, ?, 'pool_registration', 'pool_abc', ?, 'original-at-old')
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setString(1, network)
+                        stmt.setLong(2, tipInclusion)
+                        stmt.setLong(3, oldInclusion)
+                        stmt.executeUpdate()
+                    }
+                SyncStatesTable.update({ SyncStatesTable.network eq network }) {
+                    it[completeInclusion] = tipInclusion
+                    it[status] = "complete"
+                }
+            }
+
+            transaction {
+                LedgerRepository.pruneArchivalHistory(
+                    network = network,
+                    beforeSlot = 90_000L.toBigDecimal(),
+                    minRetainedInclusions = 1,
+                    batchSize = 100,
+                )
+            }
+
+            transaction {
+                val conn = TransactionManager.current().connection.connection as Connection
+                val remainingJournalCount =
+                    conn.prepareStatement("SELECT COUNT(*) FROM reversible_changes WHERE inclusion_id = ?").use { stmt ->
+                        stmt.setLong(1, tipInclusion)
+                        stmt.executeQuery().use { rs ->
+                            check(rs.next())
+                            rs.getLong(1)
+                        }
+                    }
+                assertThat(remainingJournalCount).isEqualTo(1L)
+
+                // Old inclusion must be compacted (header/body cleared) but retained so prior_inclusion_id FK stays valid
+                val oldHeaderBytes =
+                    conn.prepareStatement("SELECT octet_length(raw_header), octet_length(raw_body) FROM chain_inclusions WHERE id = ?").use { stmt ->
+                        stmt.setLong(1, oldInclusion)
+                        stmt.executeQuery().use { rs ->
+                            check(rs.next())
+                            rs.getInt(1) to rs.getInt(2)
+                        }
+                    }
+                assertThat(oldHeaderBytes).isEqualTo(0 to 0)
+            }
+        }
+
     private data class StorageSizes(
         val databaseBytes: Long,
         val ledgerTablesBytes: Long,

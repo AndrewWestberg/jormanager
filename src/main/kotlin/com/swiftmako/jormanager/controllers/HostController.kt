@@ -277,9 +277,6 @@ class HostController(
 
             val cleanSnapshot = snapshot.copy(preflightError = null)
             if (existingHost != null) {
-                if (existingPoolConfigChanged) {
-                    SSHClientPool.evictForHost(existingHost.id)
-                }
                 hostRepository.save(
                     cleanSnapshot.applyTo(
                         existingHost.copy(
@@ -296,7 +293,13 @@ class HostController(
                         )
                     )
                 )
-                SSHClientPool.currentStore().invalidateCache(existingHost.id)
+                runAfterCommit {
+                    if (existingPoolConfigChanged) {
+                        SSHClientPool.evictForHost(existingHost.id)
+                    }
+                    SSHClientPool.currentStore().invalidateCache(existingHost.id)
+                    broadcastHosts()
+                }
             } else {
                 hostRepository.save(
                     cleanSnapshot.applyTo(
@@ -307,8 +310,10 @@ class HostController(
                         )
                     )
                 )
+                runAfterCommit {
+                    broadcastHosts()
+                }
             }
-            broadcastHosts()
             val hostInfo =
                 buildString {
                     append(snapshot.osRelease ?: normalizedHost.hostname)
@@ -466,9 +471,11 @@ class HostController(
             hostId,
         )
         hostRepository.delete(existing)
-        SSHClientPool.evictForHost(hostId)
-        hostConnectivityMonitorProvider?.ifAvailable?.removeHostState(hostId)
-        broadcastHosts()
+        runAfterCommit {
+            SSHClientPool.evictForHost(hostId)
+            hostConnectivityMonitorProvider?.ifAvailable?.removeHostState(hostId)
+            broadcastHosts()
+        }
         log.info("Deleted host ${existing.hostname} (id=$hostId)")
         return SocketResponse.Success(
             type = "host_deleted",

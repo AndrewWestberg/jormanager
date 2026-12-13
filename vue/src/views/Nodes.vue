@@ -1191,9 +1191,12 @@ function openPoolConfigModal(nodeId: number) {
   if (node) {
     editPoolConfigForm.value = {
       nodeId,
-      registrationFeesAccount: node.registrationFeesAccountId || null,
-      ownerStakingAccount: node.ownerStakingAccountId || null,
-      rewardsStakingAccount: node.rewardsStakingAccountId || null,
+      registrationFeesAccount:
+        node.registrationFeesAccountId != null && node.registrationFeesAccountId > 0 ? node.registrationFeesAccountId : null,
+      ownerStakingAccount:
+        node.ownerStakingAccountId != null && node.ownerStakingAccountId > 0 ? node.ownerStakingAccountId : null,
+      rewardsStakingAccount:
+        node.rewardsStakingAccountId != null && node.rewardsStakingAccountId > 0 ? node.rewardsStakingAccountId : null,
       poolPledge: node.poolPledge ?? 0,
       poolCost: node.poolCost ?? 0,
       poolMargin: node.poolMargin ?? 0

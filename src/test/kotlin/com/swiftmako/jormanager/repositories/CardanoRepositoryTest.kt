@@ -238,4 +238,76 @@ class CardanoRepositoryTest {
         val keyNewConfigId = cachedRepo.networkKey(node.copy(configFileId = 55))
         assertThat(keyNewConfigId).isNotEqualTo(keyConfigChanged)
     }
+
+    @Test
+    fun `networkKey stays identical across pre-Conway Conway and Dijkstra config snapshots of the same network`() {
+        val byronHash = "1".repeat(64)
+        val shelleyHash = "2".repeat(64)
+        val alonzoHash = "3".repeat(64)
+        val conwayHash = "4".repeat(64)
+        val dijkstraHash = "5".repeat(64)
+        every { files.findById(2) } returns Optional.of(
+            File(
+                id = 2,
+                name = "mainnet-shelley-genesis.json",
+                content = """{
+                    "activeSlotsCoeff":0.05,
+                    "networkId":"Mainnet",
+                    "networkMagic":764824073,
+                    "slotLength":1,
+                    "epochLength":432000,
+                    "slotsPerKESPeriod":129600,
+                    "systemStart":"2017-09-23T21:44:51Z",
+                    "maxKESEvolutions":62
+                }""",
+            ),
+        )
+        every { files.findById(101) } returns Optional.of(
+            File(
+                id = 101,
+                name = "legacy-pre-conway-config.json",
+                content = """{
+                    "RequiresNetworkMagic":"RequiresNoMagic",
+                    "ByronGenesisHash":"$byronHash",
+                    "ShelleyGenesisHash":"$shelleyHash",
+                    "AlonzoGenesisHash":"$alonzoHash"
+                }""",
+            ),
+        )
+        every { files.findById(102) } returns Optional.of(
+            File(
+                id = 102,
+                name = "conway-config.json",
+                content = """{
+                    "RequiresNetworkMagic":"RequiresNoMagic",
+                    "ByronGenesisHash":"$byronHash",
+                    "ShelleyGenesisHash":"$shelleyHash",
+                    "AlonzoGenesisHash":"$alonzoHash",
+                    "ConwayGenesisHash":"$conwayHash"
+                }""",
+            ),
+        )
+        every { files.findById(103) } returns Optional.of(
+            File(
+                id = 103,
+                name = "dijkstra-config.json",
+                content = """{
+                    "RequiresNetworkMagic":"RequiresNoMagic",
+                    "ByronGenesisHash":"$byronHash",
+                    "ShelleyGenesisHash":"$shelleyHash",
+                    "AlonzoGenesisHash":"$alonzoHash",
+                    "ConwayGenesisHash":"$conwayHash",
+                    "DijkstraGenesisHash":"$dijkstraHash"
+                }""",
+            ),
+        )
+
+        val preConwayNode = node.copy(id = 10, configFileId = 101)
+        val conwayNode = node.copy(id = 11, configFileId = 102)
+        val dijkstraNode = node.copy(id = 12, configFileId = 103)
+
+        val preConwayKey = repository.networkKey(preConwayNode)
+        assertThat(repository.networkKey(conwayNode)).isEqualTo(preConwayKey)
+        assertThat(repository.networkKey(dijkstraNode)).isEqualTo(preConwayKey)
+    }
 }

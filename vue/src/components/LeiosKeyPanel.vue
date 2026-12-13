@@ -179,7 +179,7 @@
             </div>
           </dl>
           <BButton
-            v-if="!isNonDijkstraEra"
+            v-if="isDijkstraEra"
             variant="outline-primary"
             size="sm"
             :disabled="key.keyId == null || !targetReady() || !!pending"
@@ -192,7 +192,7 @@
     </template>
 
     <div
-      v-if="!isNonDijkstraEra"
+      v-if="isDijkstraEra"
       class="jm-sub-panel mb-3"
     >
       <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
@@ -273,7 +273,7 @@
     </div>
 
     <div
-      v-if="!isNonDijkstraEra"
+      v-if="isDijkstraEra"
       class="jm-sub-panel mb-3"
     >
       <div
@@ -476,7 +476,8 @@ const status = computed(() => {
 })
 const statusHistorical = computed(() => !store.connected || !!store.leiosStatusError ||
   !status.value?.readState || ['stale', 'unavailable'].includes(status.value.readState.status ?? 'unavailable'))
-const isNonDijkstraEra = computed(() => !!status.value?.era && status.value.era !== 'dijkstra')
+const isDijkstraEra = computed(() => status.value?.era?.toLowerCase() === 'dijkstra')
+const isNonDijkstraEra = computed(() => !!status.value?.era && status.value.era.toLowerCase() !== 'dijkstra')
 
 function formatPoint(point: unknown): string {
   if (point == null) return 'not observed'

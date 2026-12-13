@@ -114,6 +114,12 @@ class PoolCreationServiceTest {
         val failSubmit: Boolean = false,
         val failDeploy: Boolean = false,
         val failDbPersistence: Boolean = false,
+        val poolStateJson: String = "{}",
+        val observerAlonzoId: Long = 3L,
+        val observerConwayId: Long = 4L,
+        val parentAlonzoId: Long = 3L,
+        val parentConwayId: Long = 4L,
+        val targetHost: Host = host,
     ) {
         val nodes = mockk<NodeRepository>()
         val hosts = mockk<HostRepository>()
@@ -140,6 +146,8 @@ class PoolCreationServiceTest {
         val remoteFiles = mutableMapOf<String, String>()
         val commands = mutableListOf<List<String>>()
         val events = mutableListOf<String>()
+        val capturedDeposits = mutableListOf<BigInteger>()
+        val validatedAssets = mutableListOf<Map<String, ByteArray>>()
         var rollbackCalled = false
         var cleanupCalled = false
 
@@ -181,9 +189,17 @@ class PoolCreationServiceTest {
             )
 
         val eraObserver =
-            if (era == "dijkstra") observer.copy(genesisDijkstraFileId = 6L) else observer
+            observer.copy(
+                genesisAlonzoFileId = observerAlonzoId,
+                genesisConwayFileId = observerConwayId,
+                genesisDijkstraFileId = if (era == "dijkstra") 6L else null,
+            )
         val eraParent =
-            if (era == "dijkstra") parentCore.copy(genesisDijkstraFileId = 6L) else parentCore
+            parentCore.copy(
+                genesisAlonzoFileId = parentAlonzoId,
+                genesisConwayFileId = parentConwayId,
+                genesisDijkstraFileId = if (era == "dijkstra") 6L else null,
+            )
 
         val assets: Map<String, ByteArray> =
             buildMap {
@@ -248,21 +264,23 @@ class PoolCreationServiceTest {
             every { wallets.findById(2L) } returns Optional.of(owner)
             every { wallets.findById(3L) } returns Optional.of(reward)
 
-            every { hosts.findById(2L) } returns Optional.of(host)
+            every { hosts.findById(2L) } returns Optional.of(targetHost)
             every { nodes.findDefault() } returns eraObserver
             every { nodes.findById(10L) } returns Optional.of(eraParent)
             every { nodes.findByPoolId(poolIdHex) } returns null
             every { files.findById(any()) } answers { Optional.ofNullable(catalogFiles[firstArg()]) }
 
             every { eras.networkKey(any()) } returns "testnet-42"
-            every { eras.getEra(host, eraObserver, "--testnet-magic 42", "--socket-path /nodes/observer/db/socket") } returns era
+            every { eras.getEra(targetHost, eraObserver, "--testnet-magic 42", "--socket-path /nodes/observer/db/socket") } returns era
             every { eras.evidence(eraObserver) } returns
                 CardanoRepository.EraEvidence("testnet-42", era, "current", "host:2/node:1", generation = 1L)
 
-            every { protocolParams.query(host, eraObserver, any(), era, "--testnet-magic 42", "--socket-path /nodes/observer/db/socket") } returns
+            every { protocolParams.query(targetHost, eraObserver, any(), era, "--testnet-magic 42", "--socket-path /nodes/observer/db/socket") } returns
                 protocolParamsJson
             every { configFiles.resolve(any()) } returns assets
-            every { configFiles.validate(any()) } returns Unit
+            every { configFiles.validate(any()) } answers {
+                validatedAssets += firstArg<Map<String, ByteArray>>()
+            }
 
             every { nodeController.allocatePrometheusPort(2L, any(), any()) } returns 12798
             every { nodeController.allocateTracingPort(12798, any()) } returns 12799
@@ -280,7 +298,7 @@ class PoolCreationServiceTest {
             }
 
             every { ledger.withSubmissionLock("testnet-42", any<() -> String>()) } answers { secondArg<() -> String>().invoke() }
-            every { ledger.recordSubmitted(host, eraObserver, era, txIdHex, any()) } answers {
+            every { ledger.recordSubmitted(targetHost, eraObserver, era, txIdHex, any()) } answers {
                 events += "recordSubmitted"
             }
             every { txBuilder.selectAdminInputs(any(), any(), any(), any(), any(), any(), any()) } answers { firstArg() }
@@ -308,7 +326,10 @@ class PoolCreationServiceTest {
                     outputsForFee = any(),
                     changeLayout = any(),
                 )
-            } returns WalletTransactionBuilder.CliBody("""{"cborHex":"00"}""", txIdHex)
+            } answers {
+                capturedDeposits += arg<BigInteger>(7)
+                WalletTransactionBuilder.CliBody("""{"cborHex":"00"}""", txIdHex)
+            }
 
             every { installer.isValidBlsSigningEnvelope(any()) } returns true
             every { installer.validateTarget(any(), any(), any(), any(), any()) } returns null
@@ -420,7 +441,7 @@ class PoolCreationServiceTest {
                         ""
                     }
                     "tip" in args -> """{"slot":259200,"epoch":2,"era":"${era.replaceFirstChar { it.uppercase() }}","hash":"${"aa".repeat(32)}"}"""
-                    "pool-state" in args -> "{}"
+                    "pool-state" in args -> poolStateJson
                     "stake-address-info" in args -> """[{"address":"stake_test1"}]"""
                     args.contains("key-gen") -> {
                         val vkey = args[args.indexOf("--verification-key-file") + 1]
@@ -717,6 +738,73 @@ class PoolCreationServiceTest {
             assertThat(harness.savedRelays).isEmpty()
             assertThat(harness.savedKeys).isEmpty()
             assertThat(harness.savedInstallations).isEmpty()
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
+    fun `importing an existing on-chain pool with uploaded keys uses zero pool deposit while fresh keygen rejects collisions`() {
+        val registeredPoolState = """{"stakePoolParams":{"$poolIdHex":{"pledge":100000000}},"futureStakePoolParams":{},"retiring":{},"deposits":{"$poolIdHex":500000000}}"""
+        val remoteHost = host.copy(type = "remote", hostname = "bp1.example.org")
+        val importHarness = Harness(era = "conway", poolStateJson = registeredPoolState, targetHost = remoteHost)
+        importHarness.installHostConnectionMocks()
+        try {
+            val imported =
+                importHarness.service.create(
+                    createRequest(type = "core", era = "conway").copy(
+                        generateColdKeys = false,
+                        coldSKey = """{"cborHex":"$coldKeyCbor"}""",
+                        coldVKey = """{"cborHex":"$coldKeyCbor"}""",
+                        coldCounter = """{"cborHex":"$coldCounterInitialCbor"}""",
+                        tracingListen = null,
+                    ),
+                )
+            assertThat(imported.poolId).isEqualTo(poolIdHex)
+            assertThat(importHarness.capturedDeposits).containsExactly(BigInteger.ZERO)
+            // Remote host with tracingListen == null defaults tracingHost to 0.0.0.0
+            assertThat(imported.tracingHost).isEqualTo("0.0.0.0")
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+
+        val freshHarness = Harness(era = "conway", poolStateJson = registeredPoolState)
+        freshHarness.installHostConnectionMocks()
+        try {
+            val error =
+                assertThrows<IllegalArgumentException> {
+                    freshHarness.service.create(createRequest(type = "core", era = "conway"))
+                }
+            assertThat(error.message).contains("Pool is already registered on chain")
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
+    fun `upgraded v11_4_0 observer and parent core with -1 genesis IDs and non-literal peerSnapshotFile and CheckpointsFile succeed`() {
+        val harness =
+            Harness(
+                era = "conway",
+                observerAlonzoId = -1L,
+                observerConwayId = -1L,
+                parentAlonzoId = -1L,
+                parentConwayId = -1L,
+            )
+        harness.remoteFiles["/nodes/parent-core/config.json"] =
+            """{"AlonzoGenesisFile":"mainnet-alonzo-genesis.json","ConwayGenesisFile":"mainnet-conway-genesis.json","CheckpointsFile":"mainnet-checkpoints.json"}"""
+        harness.remoteFiles["/nodes/parent-core/topology.json"] =
+            """{"peerSnapshotFile":"mainnet-peer-snapshot.json","localRoots":[],"publicRoots":[]}"""
+        harness.remoteFiles["/nodes/parent-core/mainnet-alonzo-genesis.json"] = "{}"
+        harness.remoteFiles["/nodes/parent-core/mainnet-conway-genesis.json"] = "{}"
+        harness.remoteFiles["/nodes/parent-core/mainnet-peer-snapshot.json"] = """{"bigLedgerPools":[],"version":2}"""
+        harness.remoteFiles["/nodes/parent-core/mainnet-checkpoints.json"] = "{}"
+        harness.installHostConnectionMocks()
+        try {
+            val child = harness.service.create(createRequest(type = "pool", parentId = 10L, era = "conway"))
+            assertThat(child.parentId).isEqualTo(10L)
+            val assets = harness.validatedAssets.single()
+            assertThat(assets.keys).containsAtLeast("alonzo-genesis.json", "conway-genesis.json", "peer-snapshot.json", "checkpoints.json")
         } finally {
             unmockkConstructor(HostConnection::class)
         }
