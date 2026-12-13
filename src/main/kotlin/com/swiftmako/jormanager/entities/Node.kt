@@ -110,4 +110,18 @@ data class Node(
     @Transient
     @get:JsonProperty("kesPendingRestart")
     val kesPendingRestart: Boolean = false,
-)
+) {
+    @get:JsonIgnore
+    @get:Transient
+    val hasStandaloneProcess: Boolean
+        get() = !isDeleted && type in STANDALONE_PROCESS_TYPES
+
+    companion object {
+        private val STANDALONE_PROCESS_TYPES = setOf("relay", "core")
+
+        val OBSERVER_PRIORITY: Comparator<Node> =
+            compareByDescending<Node> { it.isDefault }
+                .thenBy { it.type != "relay" }
+                .thenBy { it.id ?: Long.MAX_VALUE }
+    }
+}

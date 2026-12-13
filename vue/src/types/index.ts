@@ -84,6 +84,8 @@ export interface Node {
   processorThreads?: number
   listen?: string
   port?: number
+  tracingHost?: string | null
+  tracingPort?: number | null
   genesisByronFileId?: number | null
   genesisShelleyFileId?: number | null
   genesisAlonzoFileId?: number | null

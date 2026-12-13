@@ -1003,6 +1003,8 @@ class ConwayBackwardCompatibilityTest {
 
     @Test
     fun `ChainSyncProtocol multi-batch backfill across pre-existing chain rows inserts zero duplicates`() {
+        com.muquit.libsodiumjna.SodiumLibrary
+            .setLibraryPath("/usr/local/lib/libsodium.so")
         val jdbc = com.swiftmako.jormanager.nodeclient.protocols
             .RecordingChainJdbc()
         val b1 = CatchupFixtures.block(6, 1, previous = ByteArray(32) { 0x01 })
@@ -1069,6 +1071,432 @@ class ConwayBackwardCompatibilityTest {
         } finally {
             sync.shutdown()
         }
+    }
+
+    @Test
+    fun `DijkstraBlockDecoder accepts Conway tagged witness and redeemer duplicates and Shelley oversized metadata strings while keeping later eras strict`() {
+        val txHash = ByteArray(32) { 0x11 }
+        val addr = byteArrayOf(0x61) + ByteArray(28) { 0x22 }
+        val vkey = ByteArray(32) { 0x33 }
+        val sig = ByteArray(64) { 0x44 }
+        val simpleBody =
+            cborMap(
+                0 to cborArray(cborArray(cborBytes(txHash), cborUint(0))),
+                1 to cborArray(cborArray(cborBytes(addr), cborUint(2_000_000))),
+                2 to cborUint(170_000),
+            )
+
+        // 1. Conway (era = 6): #6.258-tagged duplicate witnesses on keys 0 and 4 + duplicate map-redeemer pointers (last-entry-wins)
+        val vkeyWitness = cborArray(cborBytes(vkey), cborBytes(sig))
+        val datum = cborUint(42)
+        val redeemerPtr = cborArray(cborUint(0), cborUint(0))
+        val redeemerFirst = cborArray(cborUint(10), cborArray(cborUint(100), cborUint(200)))
+        val redeemerSecond = cborArray(cborUint(20), cborArray(cborUint(300), cborUint(400)))
+        val dupRedeemerMap =
+            cborHead(5, 2) +
+                redeemerPtr + redeemerFirst +
+                redeemerPtr + redeemerSecond
+        val conwayWitnesses =
+            cborMap(
+                0 to cborTag(258, cborArray(vkeyWitness, vkeyWitness)),
+                4 to cborTag(258, cborArray(datum, datum)),
+                5 to dupRedeemerMap,
+            )
+        val conwayMember =
+            DijkstraBlockDecoder.member(
+                body = CborSpans.parse(simpleBody),
+                witnesses = CborSpans.parse(conwayWitnesses),
+                aux = null,
+                top = true,
+                era = 6,
+            )
+        assertThat(conwayMember.witnessData.datums).hasSize(1)
+        assertThat(conwayMember.witnessData.redeemers).hasSize(1)
+        assertThat(
+            conwayMember.witnessData.redeemers
+                .single()
+                .memory
+        ).isEqualTo(BigInteger.valueOf(300))
+        assertThat(
+            conwayMember.witnessData.redeemers
+                .single()
+                .steps
+        ).isEqualTo(BigInteger.valueOf(400))
+
+        // Dijkstra (era = 7) still rejects #6.258-tagged duplicate witnesses and duplicate redeemer pointers
+        assertThrows(IllegalArgumentException::class.java) {
+            DijkstraBlockDecoder.member(
+                body = CborSpans.parse(simpleBody),
+                witnesses = CborSpans.parse(conwayWitnesses),
+                aux = null,
+                top = true,
+                era = 7,
+            )
+        }
+
+        // 2. Shelley (era = 1) allowed >64-byte metadata strings; Allegra..Dijkstra (era >= 2) enforce <= 64 bytes
+        val longBytes = ByteArray(80) { 0x61 }
+        val longMetaMap = cborHead(5, 1) + cborUint(1) + cborBytes(longBytes)
+        val emptyWitnesses = CborSpans.parse(cborHead(5, 0))
+        val shelleyMember =
+            DijkstraBlockDecoder.member(
+                body = CborSpans.parse(simpleBody),
+                witnesses = emptyWitnesses,
+                aux = CborSpans.parse(longMetaMap),
+                top = true,
+                era = 1,
+            )
+        assertThat(shelleyMember.auxiliaryData).isNotNull()
+
+        for (era in 2..7) {
+            assertThrows(IllegalArgumentException::class.java) {
+                DijkstraBlockDecoder.member(
+                    body = CborSpans.parse(simpleBody),
+                    witnesses = emptyWitnesses,
+                    aux = CborSpans.parse(longMetaMap),
+                    top = true,
+                    era = era,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `Liquibase changelog 055 widens nodes pool_cost and kes_expire_time_sec to bigint`() {
+        val sql =
+            requireNotNull(
+                javaClass.classLoader.getResourceAsStream("db/changelog/055-widen-node-numeric-columns.xml"),
+            ).bufferedReader().readText()
+        assertThat(sql).contains("ALTER COLUMN pool_cost TYPE bigint")
+        assertThat(sql).contains("ALTER COLUMN kes_expire_time_sec TYPE bigint")
+    }
+
+    @Test
+    fun `Host dialAddress, Node OBSERVER_PRIORITY, and CardanoNetworkEpochs handle local LAN hosts, virtual pools, and Musashi magic 164`() {
+        val localLanHost = Host(1L, "local", "/bin/cli", "/bin/node", "192.168.1.50", "user", nodeHomePath = "/nodes")
+        val remoteHost = localLanHost.copy(id = 2L, type = "remote")
+        assertThat(localLanHost.dialAddress(null)).isEqualTo("127.0.0.1")
+        assertThat(localLanHost.dialAddress("0.0.0.0")).isEqualTo("127.0.0.1")
+        assertThat(localLanHost.dialAddress("::")).isEqualTo("127.0.0.1")
+        assertThat(localLanHost.dialAddress("127.0.0.5")).isEqualTo("127.0.0.5")
+        assertThat(remoteHost.dialAddress("127.0.0.1")).isEqualTo("192.168.1.50")
+
+        fun node(
+            id: Long,
+            type: String,
+            isDefault: Boolean = false,
+            isDeleted: Boolean = false,
+        ) = Node(
+            id = id,
+            hostId = 1L,
+            color = "#000",
+            type = type,
+            processorThreads = 2,
+            name = "n$id",
+            listen = "0.0.0.0",
+            port = 3001,
+            promPort = 12798,
+            genesisByronFileId = 1L,
+            genesisShelleyFileId = 2L,
+            genesisAlonzoFileId = 3L,
+            genesisConwayFileId = 4L,
+            configFileId = 5L,
+            isDefault = isDefault,
+            isDeleted = isDeleted,
+        )
+
+        val candidates =
+            listOf(
+                node(1L, "pool", isDefault = true),
+                node(2L, "relay", isDeleted = true, isDefault = true),
+                node(3L, "core", isDefault = false),
+                node(4L, "relay", isDefault = false),
+                node(5L, "core", isDefault = true),
+            )
+        val ranked = candidates.filter(Node::hasStandaloneProcess).sortedWith(Node.OBSERVER_PRIORITY)
+        assertThat(ranked.map { it.id }).containsExactly(5L, 4L, 3L).inOrder()
+
+        fun shelley(
+            networkId: String,
+            magic: Long,
+        ) = com.swiftmako.jormanager.model.GenesisShelley(
+            activeSlotsCoeff = BigDecimal("0.05"),
+            networkId = networkId,
+            networkMagic = magic,
+            slotLength = 1L,
+            epochLength = 432_000L,
+            slotsPerKESPeriod = 129_600L,
+            systemStart = "2026-01-01T00:00:00Z",
+            maxKESEvolutions = 62L,
+        )
+        assertThat(
+            com.swiftmako.jormanager.utils.CardanoNetworkEpochs
+                .byronToShelleyEpochs(shelley("Testnet", 164L))
+        ).isEqualTo(0L)
+        assertThat(
+            com.swiftmako.jormanager.utils.CardanoNetworkEpochs
+                .byronToShelleyEpochs(shelley("Testnet", 2L))
+        ).isEqualTo(0L)
+        assertThat(
+            com.swiftmako.jormanager.utils.CardanoNetworkEpochs
+                .byronToShelleyEpochs(shelley("Testnet", 1L))
+        ).isEqualTo(4L)
+        assertThat(
+            com.swiftmako.jormanager.utils.CardanoNetworkEpochs
+                .byronToShelleyEpochs(shelley("Testnet", 1_097_911_063L))
+        ).isEqualTo(74L)
+        assertThat(
+            com.swiftmako.jormanager.utils.CardanoNetworkEpochs
+                .byronToShelleyEpochs(shelley("Mainnet", 764_824_073L))
+        ).isEqualTo(208L)
+    }
+
+    @Test
+    fun `PoolRegistrationCertificateBuilder recovers staking accounts by key-hash when stored IDs are -1 or soft-deleted and PoolLedgerParser parses 11x keys`() {
+        val poolHash = "aa".repeat(28)
+        val ownerHash = "bb".repeat(28)
+        val rewardHash = "cc".repeat(28)
+        val vrfHash = "dd".repeat(32)
+
+        // 1. PoolLedgerParser 11.x "stakePools" and "futureStakePoolParams" keys
+        val ledgerJson =
+            """
+            {
+              "stateBefore": {
+                "esLState": {
+                  "certState": {
+                    "pstate": {
+                      "stakePools": {
+                        "$poolHash": {"pledge": 1000000000, "cost": 340000000, "margin": 0.02}
+                      },
+                      "futureStakePoolParams": {
+                        "$poolHash": {"pledge": 2500000000, "cost": 340000000, "margin": 0.01}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        val parsedLedger = PoolLedgerParser(JorManagerJackson.createJsonMapper(), setOf(poolHash)).parse(ledgerJson)
+        assertThat(parsedLedger.poolIdToLedgerParams[poolHash]?.pledge).isEqualTo(BigInteger.valueOf(1_000_000_000L))
+        assertThat(parsedLedger.poolIdToFutureLedgerParams[poolHash]?.pledge).isEqualTo(BigInteger.valueOf(2_500_000_000L))
+
+        // 2. PoolRegistrationCertificateBuilder recovers owner (-1) and reward (soft-deleted ID 21 -> active ID 25)
+        val poolState =
+            json.readTree(
+                """
+                {
+                  "$poolHash": {
+                    "futureStakePoolParams": null,
+                    "stakePoolParams": {
+                      "cost": 340000000,
+                      "margin": 0.02,
+                      "metadata": null,
+                      "owners": ["$ownerHash"],
+                      "pledge": 1000000000,
+                      "publicKey": "$poolHash",
+                      "relays": [],
+                      "rewardAccount": {"credential": {"keyHash": "$rewardHash"}, "network": "Mainnet"},
+                      "vrf": "$vrfHash"
+                    },
+                    "retiring": null,
+                    "deposits": 500000000
+                  }
+                }
+                """.trimIndent(),
+            )
+        val files = mockk<FileRepository>()
+        val wallets = mockk<WalletRepository>()
+        val keys = mockk<LeiosKeyRepository>()
+        val walletUtils = mockk<WalletUtils>()
+        val eras = mockk<CardanoRepository>()
+        val snapshots = mockk<ProtocolParametersRepository>()
+        val host = Host(1L, "local", "/bin/cardano-cli", "/bin/cardano-node", "host", "user", nodeHomePath = "/nodes")
+        val observer =
+            Node(
+                id = 1L,
+                hostId = 1L,
+                color = "#000",
+                type = "relay",
+                processorThreads = 2,
+                name = "relay",
+                listen = "127.0.0.1",
+                port = 3001,
+                promPort = 12798,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 5L,
+                isDefault = true,
+            )
+        val legacyPool =
+            observer.copy(
+                id = 2L,
+                type = "core",
+                name = "core",
+                isDefault = false,
+                poolId = poolHash,
+                coreVKeyId = 10L,
+                coreSKeyId = 11L,
+                vrfVKeyId = 12L,
+                ownerStakingAccountId = -1L,
+                rewardsStakingAccountId = 21L,
+            )
+        val deletedReward =
+            WalletEntry(
+                id = 21L,
+                name = "old-reward",
+                type = "stake",
+                paymentAddr = "addr1old",
+                stakingVkey = File(31L, "old-reward.vkey", "{}"),
+                deleted = true,
+            )
+        val reimportedOwner =
+            WalletEntry(
+                id = 24L,
+                name = "owner",
+                type = "stake",
+                paymentAddr = "addr1owner",
+                stakingVkey = File(34L, "owner.vkey", """{"key":"owner"}"""),
+                stakingSkey = File(35L, "owner.skey", "{}"),
+            )
+        val reimportedReward =
+            WalletEntry(
+                id = 25L,
+                name = "reward",
+                type = "stake",
+                paymentAddr = "addr1reward",
+                stakingVkey = File(36L, "reward.vkey", """{"key":"reward"}"""),
+                stakingSkey = File(37L, "reward.skey", "{}"),
+            )
+
+        every { walletUtils.isValidSpendingPassword("secret") } returns true
+        every { eras.networkKey(any()) } returns "mainnet"
+        every { wallets.findById(21L) } returns Optional.of(deletedReward)
+        every { wallets.findAllNotDeleted() } returns listOf(reimportedOwner, reimportedReward)
+        every { files.findById(10L) } returns Optional.of(File(10L, "cold.vkey", "{}"))
+        every { files.findById(12L) } returns Optional.of(File(12L, "vrf.vkey", "{}"))
+        every { snapshots.query(any(), any(), any(), eq("conway"), any(), any()) } returns """{"minPoolCost":170000000}"""
+
+        val writtenFiles = mutableMapOf<String, String>()
+        mockkConstructor(HostConnection::class)
+        try {
+            every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } answers {
+                writtenFiles[firstArg()] = secondArg()
+                ""
+            }
+            every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
+                val args = firstArg<List<String>>()
+                when {
+                    "stake-pool" in args && "id" in args -> poolHash
+                    "key-hash-VRF" in args -> vrfHash
+                    "stake-address" in args && "key-hash" in args -> {
+                        val vkeyPath = args.last()
+                        if (writtenFiles[vkeyPath]?.contains("owner") == true) ownerHash else rewardHash
+                    }
+                    else -> ""
+                }
+            }
+
+            val builder = PoolRegistrationCertificateBuilder(json, files, wallets, keys, walletUtils, eras, snapshots)
+            val result =
+                builder.build(
+                    host = host,
+                    observer = observer,
+                    pool = legacyPool,
+                    era = "conway",
+                    networkArgs = listOf("--mainnet"),
+                    poolState = poolState,
+                    action = "update",
+                    keyId = null,
+                    password = "secret",
+                    prefix = "/tmp/jormanager-pool-registration-${UUID.randomUUID()}",
+                )
+            assertThat(result.ownerAccountIds).containsExactly(24L)
+            assertThat(result.rewardAccountId).isEqualTo(25L)
+            assertThat(result.signingFileIds).containsExactly(11L, 35L).inOrder()
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
+    fun `NodeConfigurationFiles resolves CheckpointsFile via declared filename fallback when custom config name lacks matching prefix`() {
+        val emptyJsonHash =
+            com.swiftmako.jormanager.utils.Blake2b
+                .hash256("{}".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        val shelleyContent = """{"networkMagic":2,"systemStart":"1970-01-01T00:00:00Z"}"""
+        val shelleyHash =
+            com.swiftmako.jormanager.utils.Blake2b
+                .hash256(shelleyContent.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        val customConfigContent =
+            """{
+                "RequiresNetworkMagic":"RequiresMagic",
+                "ShelleyGenesisHash":"$shelleyHash",
+                "AlonzoGenesisHash":"$emptyJsonHash",
+                "ConwayGenesisHash":"$emptyJsonHash",
+                "CheckpointsFile":"preview-checkpoints.json"
+            }"""
+        val storedFiles =
+            mapOf(
+                1L to File(1L, "preview-byron-genesis.json", """{"protocolConsts":{"protocolMagic":2},"startTime":0}"""),
+                2L to File(2L, "preview-shelley-genesis.json", shelleyContent),
+                3L to File(3L, "preview-alonzo-genesis.json", "{}"),
+                4L to File(4L, "preview-conway-genesis.json", "{}"),
+                5L to File(5L, "custom-operator-config.json", customConfigContent),
+                6L to File(6L, "preview-topology.json", """{"localRoots":[],"publicRoots":[]}"""),
+            )
+        val repo = mockk<FileRepository>()
+        every { repo.findById(any()) } answers { Optional.ofNullable(storedFiles[firstArg()]) }
+        every { repo.findByName("custom-operator-checkpoints.json") } returns null
+        every { repo.findByName("preview-checkpoints.json") } returns File(7L, "preview-checkpoints.json", """{"checkpoints":[]}""")
+
+        val resolved =
+            NodeConfigurationFiles(repo).resolve(
+                CreateNodeRequest(
+                    requestId = UUID.randomUUID().toString(),
+                    spendingPassword = "secret",
+                    color = "#123456",
+                    hostId = 1L,
+                    parentId = null,
+                    name = "relay1",
+                    isDefault = true,
+                    type = "relay",
+                    processorThreads = 2,
+                    listen = "0.0.0.0",
+                    port = 3001,
+                    genesisByronFileId = 1L,
+                    genesisShelleyFileId = 2L,
+                    genesisAlonzoFileId = 3L,
+                    genesisConwayFileId = 4L,
+                    configFileId = 5L,
+                    topologyFileId = 6L,
+                    generateColdKeys = false,
+                    coldSKey = null,
+                    coldVKey = null,
+                    coldCounter = null,
+                    generateVRFKeys = false,
+                    vrfSKey = null,
+                    vrfVKey = null,
+                    generateKESKeys = false,
+                    kesSKey = null,
+                    kesVKey = null,
+                    registrationFeesAccount = null,
+                    ownerStakingAccount = null,
+                    rewardsStakingAccount = null,
+                    poolPledge = null,
+                    poolCost = null,
+                    poolMargin = "0.0",
+                    relays = null,
+                    metadata = null,
+                    sudoPassword = "",
+                ),
+            )
+        assertThat(resolved["checkpoints.json"]?.toString(Charsets.UTF_8)).isEqualTo("""{"checkpoints":[]}""")
     }
 
     // Minimal CBOR encoding helpers for historical block decoder tests

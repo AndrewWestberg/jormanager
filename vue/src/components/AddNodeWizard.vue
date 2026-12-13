@@ -185,6 +185,7 @@
             <BFormGroup label="Prometheus Bind">
               <BFormRadioGroup
                 v-model="formNode.prometheusListen"
+                :disabled="parentId != null"
                 class="pt-1"
               >
                 <BFormRadio
@@ -202,6 +203,7 @@
             <BFormGroup label="Tracing Listener">
               <BFormCheckbox
                 v-model="formNode.enableTracingListener"
+                :disabled="parentId != null || formNode.type === 'relay'"
                 class="pt-1"
               >
                 Enable tracing listener for JorManager
@@ -214,6 +216,7 @@
             >
               <BFormRadioGroup
                 v-model="formNode.tracingListen"
+                :disabled="parentId != null"
                 class="pt-1"
               >
                 <BFormRadio
@@ -561,6 +564,8 @@
               <BFormInput
                 v-model.trim="formNode.poolPledge"
                 :state="poolPledgeState"
+                inputmode="numeric"
+                pattern="0|[1-9][0-9]*"
                 placeholder="e.g. 250000000000"
                 class="jm-mono"
               />
@@ -570,6 +575,8 @@
               <BFormInput
                 v-model.trim="formNode.poolCost"
                 :state="poolCostState"
+                inputmode="numeric"
+                pattern="0|[1-9][0-9]*"
                 placeholder="e.g. 340000000"
                 class="jm-mono"
               />
@@ -1344,7 +1351,10 @@ async function buildCreateRequest(): Promise<CreateNodeRequest> {
   return request
 }
 
-watch(() => formNode.value.type, type => { if (type !== 'relay') formNode.value.isDefault = false })
+watch(() => formNode.value.type, type => {
+  if (type !== 'relay') formNode.value.isDefault = false
+  if (type === 'relay') formNode.value.enableTracingListener = true
+})
 
 watch(intentSignature, signature => {
   if (requestSignature && requestSignature !== signature) {
@@ -1366,9 +1376,7 @@ const genesisFileOptions = jsonFileOptions
 watch(() => formNode.value.genesisByron, id => {
   if (props.parentId != null) return
   const matches = matchingNetworkFiles(id, store.files)
-  for (const key of Object.keys(matches) as Array<keyof typeof matches>) {
-    if (formNode.value[key] == null) formNode.value[key] = matches[key] ?? null
-  }
+  if (matches) Object.assign(formNode.value, matches)
 })
 
 const selectedFiles = computed(() => [
@@ -1399,8 +1407,13 @@ const genesisConwayState = computed(() => formNode.value.genesisConway != null)
 const registrationFeesAccountState = computed(() => formNode.value.registrationFeesAccount != null)
 const ownerStakingAccountState = computed(() => formNode.value.ownerStakingAccount != null)
 const rewardsStakingAccountState = computed(() => formNode.value.rewardsStakingAccount != null)
-const poolPledgeState = computed(() => formNode.value.poolPledge != null && formNode.value.poolPledge >= 0)
-const poolCostState = computed(() => formNode.value.poolCost != null && formNode.value.poolCost >= 0)
+const NON_NEGATIVE_INTEGER_PATTERN = /^(0|[1-9]\d*)$/
+const poolPledgeState = computed(() =>
+  formNode.value.poolPledge != null && NON_NEGATIVE_INTEGER_PATTERN.test(String(formNode.value.poolPledge).trim())
+)
+const poolCostState = computed(() =>
+  formNode.value.poolCost != null && NON_NEGATIVE_INTEGER_PATTERN.test(String(formNode.value.poolCost).trim())
+)
 const poolMarginState = computed(() => formNode.value.poolMargin >= 0 && formNode.value.poolMargin <= 1)
 const tickerState = computed(() => {
   const ticker = formNode.value.metadata.ticker
@@ -1692,6 +1705,12 @@ onMounted(() => {
       formNode.value.processorThreads = parent.processorThreads || 2
       formNode.value.listen = parent.listen || '0.0.0.0'
       formNode.value.port = parent.port || 3001
+      if (parent.tracingPort !== undefined) {
+        formNode.value.enableTracingListener = parent.tracingPort != null
+      }
+      if (typeof parent.tracingHost === 'string' && parent.tracingHost.length > 0) {
+        formNode.value.tracingListen = parent.tracingHost
+      }
       formNode.value.genesisByron = parent.genesisByronFileId ?? null
       formNode.value.genesisShelley = parent.genesisShelleyFileId ?? null
       formNode.value.genesisAlonzo = parent.genesisAlonzoFileId ?? null

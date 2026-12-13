@@ -227,7 +227,7 @@ class TracingConnectionManager(
             }
 
     private fun resolveTarget(node: Node): TracingNodeTarget? {
-        if (node.id == null || node.isDeleted || node.type !in setOf("core", "relay") || node.tracingPort == null) {
+        if (node.id == null || !node.hasStandaloneProcess || node.tracingPort == null) {
             return null
         }
 
@@ -244,7 +244,7 @@ class TracingConnectionManager(
         return TracingNodeTarget(
             nodeId = nodeId,
             nodeType = node.type,
-            hostname = host.hostname,
+            hostname = host.dialAddress(node.tracingHost),
             tracingPort = tracingPort,
             networkMagic = networkMagic,
         )

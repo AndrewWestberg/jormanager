@@ -94,7 +94,12 @@ class TransactionController(
             val account = requireNotNull(request.accountAddressHex)
             val history = members.accountHistory(request.requestId, request.networkKey, account)
             val point = (history["readState"] as com.swiftmako.jormanager.model.ChainReadState).lastCompletePoint
-            val node = nodes.findAll().firstOrNull { !it.isDeleted && runCatching { cardano.networkKey(it) }.getOrNull() == request.networkKey }
+            val node =
+                nodes
+                    .findAll()
+                    .filter(com.swiftmako.jormanager.entities.Node::hasStandaloneProcess)
+                    .sortedWith(com.swiftmako.jormanager.entities.Node.OBSERVER_PRIORITY)
+                    .firstOrNull { runCatching { cardano.networkKey(it) }.getOrNull() == request.networkKey }
             if (point == null || node == null) {
                 history
             } else {

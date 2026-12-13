@@ -43,9 +43,11 @@ class PoolLedgerParser(
                                             val pstateField = parser.currentName() ?: continue
                                             val pstateToken = parser.nextToken()
                                             when {
-                                                (pstateField == "_pParams" || pstateField == "pParams") && pstateToken == JsonToken.START_OBJECT ->
+                                                (pstateField == "_pParams" || pstateField == "pParams" || pstateField == "stakePools") &&
+                                                    pstateToken == JsonToken.START_OBJECT ->
                                                     parsePoolParamsMap(parser, poolIdToLedgerParams)
-                                                (pstateField == "_fPParams" || pstateField == "fPParams") && pstateToken == JsonToken.START_OBJECT ->
+                                                (pstateField == "_fPParams" || pstateField == "fPParams" || pstateField == "futureStakePoolParams") &&
+                                                    pstateToken == JsonToken.START_OBJECT ->
                                                     parsePoolParamsMap(parser, poolIdToFutureLedgerParams)
                                                 else -> parser.skipChildren()
                                             }

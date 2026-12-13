@@ -383,4 +383,65 @@ describe('node file selection', () => {
 
     wrapper.unmount()
   })
+
+  it('clears optional Dijkstra and peer-snapshot slots when switching Byron genesis to a Conway network, locks relay tracing, and rejects blank pledge or cost', async () => {
+    const store = useJorManagerStore()
+    store.files = [
+      ...files,
+      { value: 20, text: 'preprod-byron-genesis.json' },
+      { value: 21, text: 'preprod-shelley-genesis.json' },
+      { value: 22, text: 'preprod-alonzo-genesis.json' },
+      { value: 23, text: 'preprod-conway-genesis.json' },
+      { value: 24, text: 'preprod-config.json' },
+      { value: 25, text: 'preprod-topology.json' }
+    ]
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+
+    const wrapper = shallowMount(AddNodeWizard, { global: { stubs: ['font-awesome-icon'] } })
+    const state = wrapper.vm as unknown as WizardState & {
+      poolPledgeState: boolean
+      poolCostState: boolean
+    }
+
+    // Selecting Musashi populates genesisDijkstra (5) and peerSnapshot (8)
+    state.formNode.genesisByron = 1
+    await nextTick()
+    expect(state.formNode.genesisDijkstra).toBe(5)
+    expect(state.formNode.peerSnapshot).toBe(8)
+
+    // Switching Byron genesis to Conway preprod atomically updates matched files and clears unmatched optional slots
+    state.formNode.genesisByron = 20
+    await nextTick()
+    expect(state.formNode.genesisShelley).toBe(21)
+    expect(state.formNode.genesisAlonzo).toBe(22)
+    expect(state.formNode.genesisConway).toBe(23)
+    expect(state.formNode.config).toBe(24)
+    expect(state.formNode.topology).toBe(25)
+    expect(state.formNode.genesisDijkstra).toBeNull()
+    expect(state.formNode.peerSnapshot).toBeNull()
+
+    // Switching node type from core (with tracing unchecked) to relay forces enableTracingListener = true
+    state.formNode.type = 'core'
+    await nextTick()
+    state.formNode.enableTracingListener = false
+    state.formNode.type = 'relay'
+    await nextTick()
+    expect(state.formNode.enableTracingListener).toBe(true)
+
+    // Cleared empty-string pledge/cost inputs fail validation, while '0' and '340000000' pass
+    state.formNode.poolPledge = ''
+    state.formNode.poolCost = ''
+    await nextTick()
+    expect(state.poolPledgeState).toBe(false)
+    expect(state.poolCostState).toBe(false)
+
+    state.formNode.poolPledge = '0'
+    state.formNode.poolCost = '340000000'
+    await nextTick()
+    expect(state.poolPledgeState).toBe(true)
+    expect(state.poolCostState).toBe(true)
+
+    wrapper.unmount()
+  })
 })

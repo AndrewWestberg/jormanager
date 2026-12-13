@@ -433,4 +433,68 @@ class PoolDeploymentServiceTest {
             }
         }
     }
+
+    @Test
+    fun `child pool validation and deployment resolve non-canonical v11_4_0 parent asset filenames from config and topology`() {
+        val remote = mutableMapOf<String, String>()
+        val commands = mutableListOf<List<String>>()
+        setupHostMocks(remote, commands)
+        try {
+            val v114Config =
+                """{
+                    "ByronGenesisFile":"mainnet-byron-genesis.json",
+                    "ShelleyGenesisFile":"mainnet-shelley-genesis.json",
+                    "AlonzoGenesisFile":"mainnet-alonzo-genesis.json",
+                    "ConwayGenesisFile":"mainnet-conway-genesis.json",
+                    "CheckpointsFile":"mainnet-checkpoints.json"
+                }"""
+            val v114Topology = """{"peerSnapshotFile":"mainnet-peer-snapshot.json","localRoots":[],"publicRoots":[]}"""
+            val v114Assets =
+                defaultAssets +
+                    mapOf(
+                        "config.json" to v114Config.toByteArray(Charsets.UTF_8),
+                        "topology.json" to v114Topology.toByteArray(Charsets.UTF_8),
+                        "checkpoints.json" to """{"checkpoints":[]}""".toByteArray(Charsets.UTF_8),
+                        "peer-snapshot.json" to """{"bigLedgerPools":[],"version":2}""".toByteArray(Charsets.UTF_8),
+                    )
+            remote["/nodes/parent/config.json"] = v114Config
+            remote["/nodes/parent/topology.json"] = v114Topology
+            remote["/nodes/parent/mainnet-byron-genesis.json"] = "{}"
+            remote["/nodes/parent/mainnet-shelley-genesis.json"] = shelleyGenesisJson
+            remote["/nodes/parent/mainnet-alonzo-genesis.json"] = "{}"
+            remote["/nodes/parent/mainnet-conway-genesis.json"] = "{}"
+            remote["/nodes/parent/mainnet-checkpoints.json"] = """{"checkpoints":[]}"""
+            remote["/nodes/parent/mainnet-peer-snapshot.json"] = """{"bigLedgerPools":[],"version":2}"""
+            remote["/etc/systemd/system/parent-node.service"] =
+                "User=operator\n--config \${CONFIG} --shelley-kes-key /nodes/parent/parent.kes.skey --shelley-vrf-key /nodes/parent/parent.vrf.skey --shelley-operational-certificate /nodes/parent/parent.node.opcert"
+            remote["/nodes/parent/parent.kes.skey"] = """{"cborHex":"parent-kes"}"""
+            remote["/nodes/parent/parent.vrf.skey"] = """{"cborHex":"parent-vrf"}"""
+            remote["/nodes/parent/parent.node.opcert"] = """{"cert":"parent"}"""
+            remote["/nodes/parent/env"] = "CONFIG=/nodes/parent/config.json"
+            every { files.findById(16L) } returns Optional.of(File(16L, "parent.kes.skey", """{"cborHex":"parent-kes"}"""))
+            every { files.findById(14L) } returns Optional.of(File(14L, "parent.vrf.skey", """{"cborHex":"parent-vrf"}"""))
+            every { files.findById(18L) } returns Optional.of(File(18L, "parent.node.opcert", """{"cert":"parent"}"""))
+            every { wallet.getSKeyContent(any(), "password") } answers { firstArg<File>().content }
+
+            val spec = poolSpec().copy(assets = v114Assets, config = v114Config)
+            service.deploy(
+                spec = spec,
+                credentials =
+                    PoolDeploymentService.CredentialMaterial(
+                        kesSKey = """{"cborHex":"child-kes"}""",
+                        vrfSKey = """{"cborHex":"child-vrf"}""",
+                        opcert = """{"cert":"child"}""",
+                    ),
+                spendingPassword = "password",
+                sudoPassword = "sudo",
+            )
+
+            val bulk = json.readTree(remote.getValue("/nodes/parent/credentials.json"))
+            assertThat(bulk.size()).isEqualTo(2)
+            assertThat(bulk[0].size()).isEqualTo(3)
+            assertThat(bulk[1].size()).isEqualTo(3)
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
 }

@@ -117,6 +117,7 @@ class PoolCreationServiceTest {
         val poolStateJson: String = "{}",
         val observerAlonzoId: Long = 3L,
         val observerConwayId: Long = 4L,
+        val observerDijkstraId: Long? = if (era == "dijkstra") 6L else null,
         val parentAlonzoId: Long = 3L,
         val parentConwayId: Long = 4L,
         val targetHost: Host = host,
@@ -192,7 +193,7 @@ class PoolCreationServiceTest {
             observer.copy(
                 genesisAlonzoFileId = observerAlonzoId,
                 genesisConwayFileId = observerConwayId,
-                genesisDijkstraFileId = if (era == "dijkstra") 6L else null,
+                genesisDijkstraFileId = observerDijkstraId,
             )
         val eraParent =
             parentCore.copy(
@@ -805,6 +806,50 @@ class PoolCreationServiceTest {
             assertThat(child.parentId).isEqualTo(10L)
             val assets = harness.validatedAssets.single()
             assertThat(assets.keys).containsAtLeast("alonzo-genesis.json", "conway-genesis.json", "peer-snapshot.json", "checkpoints.json")
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
+
+    @Test
+    fun `Conway era accepts optional DijkstraGenesisFile mismatches between observer and target while Dijkstra era requires it`() {
+        // 1. Upgraded v11.4.0 observer (genesisDijkstraFileId = null) + Conway parent core whose 11.1.x config includes optional DijkstraGenesisFile
+        val conwayWithOptionalDijkstra = Harness(era = "conway")
+        conwayWithOptionalDijkstra.remoteFiles["/nodes/parent-core/config.json"] =
+            """{"DijkstraGenesisFile":"mainnet-dijkstra-genesis.json"}"""
+        conwayWithOptionalDijkstra.remoteFiles["/nodes/parent-core/mainnet-dijkstra-genesis.json"] = """{"era":"dijkstra-placeholder"}"""
+        conwayWithOptionalDijkstra.installHostConnectionMocks()
+        try {
+            val child = conwayWithOptionalDijkstra.service.create(createRequest(type = "pool", parentId = 10L, era = "conway"))
+            assertThat(child.parentId).isEqualTo(10L)
+            assertThat(child.genesisDijkstraFileId).isNotNull()
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+
+        // 2. Observer already configured with genesisDijkstraFileId = 6L while chain is still in Conway + parent without DijkstraGenesisFile
+        val observerAheadHarness = Harness(era = "conway", observerDijkstraId = 6L)
+        observerAheadHarness.installHostConnectionMocks()
+        try {
+            val child = observerAheadHarness.service.create(createRequest(type = "pool", parentId = 10L, era = "conway"))
+            assertThat(child.parentId).isEqualTo(10L)
+            assertThat(child.genesisDijkstraFileId).isNull()
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+
+        // 3. When both observer and target carry Dijkstra genesis in Conway, mismatched bytes are still rejected
+        val mismatchedDijkstraHarness = Harness(era = "conway", observerDijkstraId = 6L)
+        mismatchedDijkstraHarness.remoteFiles["/nodes/parent-core/config.json"] =
+            """{"DijkstraGenesisFile":"mainnet-dijkstra-genesis.json"}"""
+        mismatchedDijkstraHarness.remoteFiles["/nodes/parent-core/mainnet-dijkstra-genesis.json"] = """{"different":true}"""
+        mismatchedDijkstraHarness.installHostConnectionMocks()
+        try {
+            val error =
+                assertThrows<IllegalArgumentException> {
+                    mismatchedDijkstraHarness.service.create(createRequest(type = "pool", parentId = 10L, era = "conway"))
+                }
+            assertThat(error.message).contains("Genesis differs from observer")
         } finally {
             unmockkConstructor(HostConnection::class)
         }

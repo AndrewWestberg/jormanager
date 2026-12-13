@@ -12,5 +12,5 @@ data class Metadata(
     @param:JsonProperty("homepage")
     val homepage: String,
     @param:JsonProperty("extended")
-    val extended: String,
+    val extended: String? = null,
 )

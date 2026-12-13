@@ -96,18 +96,15 @@ class PooltoolMonitor
             launch {
                 nodesChannel.collect { node ->
                     mutex.withLock {
-                        if (node.type != "core") {
-                            log.info("Skip pooltool monitoring for non-running or relay node: ${node.name}")
+                        val existingJob = node.id?.let(monitorJobMap::remove)
+                        if (existingJob?.isActive == true) {
+                            existingJob.cancel()
+                        }
+                        if (node.isDeleted || node.type != "core" || node.poolId.isNullOrBlank()) {
+                            log.info("Skip pooltool monitoring for non-running, pool-less, or relay node: ${node.name}")
                             return@collect
                         }
                         log.info("Start pooltool monitoring for core node: ${node.name}")
-
-                        val existingJob = monitorJobMap[node.id]
-                        if (existingJob?.isActive == true) {
-                            // Respawn the monitoring job in case something changed.
-                            existingJob.cancel()
-                            monitorJobMap.remove(node.id)
-                        }
 
                         // Start a new monitoring job for this node
                         hostRepository.findByIdOrNull(node.hostId)?.let { host ->
@@ -141,6 +138,13 @@ class PooltoolMonitor
                     var mux: Mux? = null
                     var retryImmediately = false
                     try {
+                        val byronGenesisFile =
+                            fileRepository.findByIdOrNull(node.genesisByronFileId)
+                                ?: throw IOException("Unable to read byron genesis file!")
+                        val byron =
+                            requireNotNull(jsonMapper.readValue(byronGenesisFile.content, com.swiftmako.jormanager.model.GenesisByron::class.java))
+                        val byronEpochSlots = Math.multiplyExact(byron.protocolConsts.k, 10L)
+                        require(byronEpochSlots > 0L) { "Invalid Byron epoch slots" }
                         val shelleyGenesisFile =
                             fileRepository.findByIdOrNull(node.genesisShelleyFileId)
                                 ?: throw IOException("Unable to read shelley genesis file!")
@@ -156,10 +160,10 @@ class PooltoolMonitor
                                 .hexToByteArray()
 
                         val listen =
-                            if (host.isRemote || node.listen == "0.0.0.0") {
+                            if (host.isRemote) {
                                 "127.0.0.1"
                             } else {
-                                node.listen
+                                host.dialAddress(node.listen)
                             }
 
                         aSocket(ActorSelectorManager(coroutineContext))
@@ -185,7 +189,8 @@ class PooltoolMonitor
                                         isPooltool = true,
                                         pooltoolService = pooltoolService,
                                         pooltoolApiKey = pooltoolApiKey,
-                                        poolId = node.poolId!!,
+                                        poolId = requireNotNull(node.poolId) { "Pool ID is required for pooltool monitoring" },
+                                        byronEpochSlots = byronEpochSlots,
                                     )
                                 )
                             }
@@ -231,11 +236,7 @@ class PooltoolMonitor
                         ssh = sshClientPool.borrow()
                         val localPort = availableLocalPort()
                         val listen =
-                            if (node.listen == "0.0.0.0") {
-                                "127.0.0.1"
-                            } else {
-                                node.listen
-                            }
+                            node.listen.trim().takeUnless { it.isEmpty() || it == "0.0.0.0" || it == "::" } ?: "127.0.0.1"
                         val params = Parameters("127.0.0.1", localPort, listen, node.port)
                         val serverSocket =
                             ServerSocket().apply {

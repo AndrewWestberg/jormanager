@@ -111,50 +111,44 @@ class BlockController
                         ?: throw IOException("Host not found for default node!")
                 val defaultHostConnection = HostConnection(defaultHost, defaultNode)
                 val socketPath = "--socket-path ${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
-                try {
-                    val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
-                    val protocolParamsJson =
-                        defaultHostConnection
-                            .command(
-                                "${defaultHost.cardanoCliPath} $era query protocol-parameters $magicString $socketPath --output-json"
-                            ).trim()
-                    defaultHostConnection.commandWriteFile("/tmp/protocol-parameters.json", protocolParamsJson)
-                    val protocolParameters =
-                        runCatching { jsonMapper.readValue(protocolParamsJson, ProtocolParameters::class.java) }
-                            .getOrNull()
-                            ?: throw IOException("Invalid protocol params!")
+                val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
+                val protocolParamsJson =
+                    defaultHostConnection
+                        .command(
+                            "${defaultHost.cardanoCliPath} $era query protocol-parameters $magicString $socketPath --output-json"
+                        ).trim()
+                val protocolParameters =
+                    runCatching { jsonMapper.readValue(protocolParamsJson, ProtocolParameters::class.java) }
+                        .getOrNull()
+                        ?: throw IOException("Invalid protocol params!")
 
-                    val utxoEntrySizeWithoutVal = 27
-                    val adaOnlyUtxoSize = utxoEntrySizeWithoutVal + 2L
+                val utxoEntrySizeWithoutVal = 27
+                val adaOnlyUtxoSize = utxoEntrySizeWithoutVal + 2L
 
-                    val minUTxOValue = (
-                        if (protocolParameters.utxoCostPerByte != null) {
-                            protocolParameters.utxoCostPerByte * 8L * utxoEntrySizeWithoutVal
-                        } else if (protocolParameters.utxoCostPerWord != null) {
-                            protocolParameters.utxoCostPerWord * adaOnlyUtxoSize
-                        } else {
-                            protocolParameters.minUTxOValue!!
-                        }
+                val minUTxOValue = (
+                    if (protocolParameters.utxoCostPerByte != null) {
+                        protocolParameters.utxoCostPerByte * 8L * utxoEntrySizeWithoutVal
+                    } else if (protocolParameters.utxoCostPerWord != null) {
+                        protocolParameters.utxoCostPerWord * adaOnlyUtxoSize
+                    } else {
+                        protocolParameters.minUTxOValue!!
+                    }
+                )
+
+                log.debug("minUTxOValue: $minUTxOValue")
+
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(
+                        type = "version",
+                        data =
+                            JorManagerVersion(
+                                version = "JorManager ${buildProperties.version?.split('-')[0]}",
+                                mp = mp,
+                                minUTxOValue = minUTxOValue
+                            )
                     )
-
-                    log.debug("minUTxOValue: $minUTxOValue")
-
-                    webSocketTemplate.convertAndSend(
-                        "/topic/messages",
-                        SocketResponse.Success(
-                            type = "version",
-                            data =
-                                JorManagerVersion(
-                                    version = "JorManager ${buildProperties.version?.split('-')[0]}",
-                                    mp = mp,
-                                    minUTxOValue = minUTxOValue
-                                )
-                        )
-                    )
-                } finally {
-                    // Cleanup
-                    defaultHostConnection.command("rm -f /tmp/protocol-parameters.json")
-                }
+                )
             } catch (e: Throwable) {
                 log.error("Error Getting Version!", e)
                 webSocketTemplate.convertAndSend("/topic/messages", SocketResponse.Error(type = "version", exception = e))

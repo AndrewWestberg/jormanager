@@ -117,4 +117,48 @@ describe('Blocks.vue leader logs authorization', () => {
     expect(state.showLeaderLogs).toBe(false)
     expect(modalStore.isVisible).toBe(false)
   })
+
+  it('shows all blocks under Current epoch filter when no live epoch sample has arrived yet', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    // Initial state: epoch === 0, epochNodeName === null -> liveEpoch === null
+    store.blocks = [
+      {
+        id: 1,
+        at: '2026-12-06T00:00:00Z',
+        epoch: 512,
+        slotInEpoch: 1200,
+        slot: 10001200,
+        pool: 'TICKR',
+        status: 'forged',
+        hash: 'abcdef1234567890'
+      },
+      {
+        id: 2,
+        at: '2026-12-05T00:00:00Z',
+        epoch: 511,
+        slotInEpoch: 900,
+        slot: 9900900,
+        pool: 'TICKR',
+        status: 'completed',
+        hash: '1234567890abcdef'
+      }
+    ] as unknown as typeof store.blocks
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Blocks, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: { 'font-awesome-icon': true },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+  })
 })

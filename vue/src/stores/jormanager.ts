@@ -415,6 +415,7 @@ export const useJorManagerStore = defineStore('jormanager', {
 
     blocksCount: (state): number => state.blocks.length,
     hostsCount: (state): number => state.hosts.length,
+    liveEpoch: (state): number | null => (state.epochNodeName != null || state.epoch > 0 ? state.epoch : null),
     mismatchedHosts: (state): Host[] =>
       state.hosts.filter((host) => host.type === 'remote' && Boolean(host.sshMismatchFingerprint)),
 
@@ -440,7 +441,7 @@ export const useJorManagerStore = defineStore('jormanager', {
           })
         }
       }
-      return sortByKey(options, 'text', 'desc')
+      return sortByKey(options, 'value', 'desc')
     },
 
     coreNodeSelectOptions: (state): SelectOption[] => {

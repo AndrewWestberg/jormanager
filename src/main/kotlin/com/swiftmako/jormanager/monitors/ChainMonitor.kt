@@ -64,7 +64,7 @@ class ChainMonitor(
             try {
                 while (isActive) {
                     try {
-                        val nodes = nodeRepository.findAll().filterNot { it.isDeleted }.sortedByDescending { it.isDefault }
+                        val nodes = nodeRepository.findAll().filter(Node::hasStandaloneProcess).sortedWith(Node.OBSERVER_PRIORITY)
                         val selected = linkedMapOf<String, Node>()
                         for (node in nodes) {
                             try {
@@ -131,7 +131,7 @@ class ChainMonitor(
                 require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
                 aSocket(selector)
                     .tcp()
-                    .connect(InetSocketAddress(host.hostname, node.port)) {
+                    .connect(InetSocketAddress(host.dialAddress(node.listen), node.port)) {
                         noDelay = true
                         keepAlive = true
                         lingerSeconds = 0
@@ -250,7 +250,7 @@ class ChainMonitor(
                 coordinator.registerNetwork(key, byronGenesisHash.lowercase(), genesisOutputs)
                 aSocket(selector)
                     .tcp()
-                    .connect(InetSocketAddress(host.hostname, node.port)) {
+                    .connect(InetSocketAddress(host.dialAddress(node.listen), node.port)) {
                         noDelay = true
                         keepAlive = true
                         lingerSeconds = 0

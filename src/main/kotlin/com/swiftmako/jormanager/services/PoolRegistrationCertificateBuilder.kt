@@ -121,69 +121,107 @@ class PoolRegistrationCertificateBuilder(
                 name: String,
                 vararg aliases: String,
             ): JsonNode = PoolStateParser.paramField(state, name, *aliases)
-            val ownerChanges = changes?.get("ownerAccountIds")
-            val ownerIds = if (ownerChanges != null) {
-                require(ownerChanges.isArray && ownerChanges.size() > 0 && ownerChanges.all { it.isIntegralNumber && it.canConvertToLong() && it.asLong() > 0 })
-                ownerChanges.values().map { it.asLong() }.also { require(it.distinct().size == it.size) }
-            } else {
-                listOf(pool.ownerStakingAccountId)
-            }
-            val rewardChange = changes?.get("rewardAccountId")
-            val rewardId = if (rewardChange != null) {
-                require(rewardChange.isIntegralNumber && rewardChange.canConvertToLong() && rewardChange.asLong() > 0)
-                rewardChange.asLong()
-            } else {
-                pool.rewardsStakingAccountId
-            }
-            val owner = requireNotNull(wallets.findByIdOrNull(ownerIds.first()))
-            val reward = requireNotNull(wallets.findByIdOrNull(rewardId))
             val cold = file("cold.vkey", requireNotNull(files.findByIdOrNull(pool.coreVKeyId)).content)
             val vrf = file("vrf.vkey", requireNotNull(files.findByIdOrNull(pool.vrfVKeyId)).content)
-            val ownerV = file("owner.vkey", requireNotNull(owner.stakingVkey).content)
-            val rewardV = file("reward.vkey", requireNotNull(reward.stakingVkey).content)
             val expectedPool = normalized.poolHash
             val actualPool = command("stake-pool", "id", "--cold-verification-key-file", cold, "--output-hex")
             require(actualPool.equals(expectedPool, true)) { "Cold key does not match the target pool" }
-            val ownerHash = command("stake-address", "key-hash", "--stake-verification-key-file", ownerV)
-            val rewardHash = command("stake-address", "key-hash", "--stake-verification-key-file", rewardV)
             val vrfHash = command("node", "key-hash-VRF", "--verification-key-file", vrf)
-            require(ownerHash.matches(hex28) && rewardHash.matches(hex28) && vrfHash.matches(Regex("[0-9a-fA-F]{64}")))
-            val ownerFiles = mutableListOf(ownerV)
-            val ownerSigningIds = mutableListOf(requireNotNull(owner.stakingSkey?.id))
-            val selectedOwnerIds = ownerIds.toMutableList()
-            ownerIds.drop(1).forEach { ownerId ->
-                val account = requireNotNull(wallets.findByIdOrNull(ownerId))
-                ownerFiles.add(file("owner-$ownerId.vkey", requireNotNull(account.stakingVkey).content))
-                ownerSigningIds.add(requireNotNull(account.stakingSkey?.id))
-            }
+            require(vrfHash.matches(Regex("[0-9a-fA-F]{64}")))
             require(field("vrf", "spsVrf").asString().equals(vrfHash, true)) { "Scheduled VRF key differs from local key" }
-            if (ownerChanges == null) {
+
+            fun stakeKeyHash(vkeyPath: String): String =
+                command("stake-address", "key-hash", "--stake-verification-key-file", vkeyPath)
+                    .lowercase()
+                    .also { require(it.matches(hex28)) }
+
+            val activeWallets by lazy { wallets.findAllNotDeleted().filter { !it.deleted } }
+
+            val ownerChanges = changes?.get("ownerAccountIds")
+            val ownerFiles = mutableListOf<String>()
+            val ownerSigningIds = mutableListOf<Long>()
+            val selectedOwnerIds = mutableListOf<Long>()
+            if (ownerChanges != null) {
+                require(ownerChanges.isArray && ownerChanges.size() > 0 && ownerChanges.all { it.isIntegralNumber && it.canConvertToLong() && it.asLong() > 0 })
+                val explicitOwnerIds = ownerChanges.values().map { it.asLong() }.also { require(it.distinct().size == it.size) }
+                explicitOwnerIds.forEachIndexed { index, ownerId ->
+                    val account = requireNotNull(wallets.findByIdOrNull(ownerId)?.takeUnless { it.deleted })
+                    val suffix = if (index == 0) "owner.vkey" else "owner-$ownerId.vkey"
+                    val ownerPath = file(suffix, requireNotNull(account.stakingVkey).content)
+                    if (index == 0) stakeKeyHash(ownerPath)
+                    ownerFiles.add(ownerPath)
+                    ownerSigningIds.add(requireNotNull(account.stakingSkey?.id))
+                    selectedOwnerIds.add(ownerId)
+                }
+            } else {
                 val owners = field("owners", "spsOwners")
                 require(owners.isArray && owners.size() > 0)
                 val needed = owners.values().map { it.asString().lowercase() }.toMutableSet()
-                require(needed.all { it.matches(hex28) } && needed.remove(ownerHash.lowercase())) { "Scheduled owners differ from local pool owner" }
-                wallets.findAllNotDeleted().filter { it.id != owner.id && it.stakingVkey != null && it.stakingSkey != null }.forEach { candidate ->
+                require(needed.all { it.matches(hex28) }) { "Scheduled owners differ from local pool owner" }
+                val prioritizedOwners =
+                    (
+                        listOfNotNull(pool.ownerStakingAccountId.takeIf { it > 0L }?.let(wallets::findByIdOrNull)) +
+                            activeWallets
+                    ).filter { !it.deleted && it.stakingVkey != null && it.stakingSkey != null }
+                        .distinctBy { it.id }
+                prioritizedOwners.forEachIndexed { index, candidate ->
                     if (needed.isNotEmpty()) {
-                        val candidateV = file("owner-${candidate.id}.vkey", requireNotNull(candidate.stakingVkey).content)
-                        val hash = command("stake-address", "key-hash", "--stake-verification-key-file", candidateV).lowercase()
-                        if (needed.remove(hash)) {
-                            ownerFiles.add(candidateV)
+                        val candidateId = requireNotNull(candidate.id)
+                        val suffix = if (index == 0) "owner.vkey" else "owner-$candidateId.vkey"
+                        val candidatePath = file(suffix, requireNotNull(candidate.stakingVkey).content)
+                        if (needed.remove(stakeKeyHash(candidatePath))) {
+                            ownerFiles.add(candidatePath)
                             ownerSigningIds.add(requireNotNull(candidate.stakingSkey?.id))
-                            selectedOwnerIds.add(requireNotNull(candidate.id))
+                            selectedOwnerIds.add(candidateId)
                         }
                     }
                 }
                 require(needed.isEmpty()) { "Signing keys for scheduled owners are unavailable" }
             }
-            val rewardState = PoolStateParser.rewardAccountNode(state, future != null)
-            val rewardCredential =
-                when {
-                    rewardState.has("credential") -> rewardState.path("credential")
-                    rewardState.has("aaId") -> rewardState.path("aaId")
-                    else -> rewardState
+
+            val rewardChange = changes?.get("rewardAccountId")
+            val rewardV: String
+            val resolvedRewardId: Long
+            if (rewardChange != null) {
+                require(rewardChange.isIntegralNumber && rewardChange.canConvertToLong() && rewardChange.asLong() > 0)
+                resolvedRewardId = rewardChange.asLong()
+                val reward = requireNotNull(wallets.findByIdOrNull(resolvedRewardId)?.takeUnless { it.deleted })
+                rewardV = file("reward.vkey", requireNotNull(reward.stakingVkey).content)
+                stakeKeyHash(rewardV)
+            } else {
+                val rewardState = PoolStateParser.rewardAccountNode(state, future != null)
+                val rewardCredential =
+                    when {
+                        rewardState.has("credential") -> rewardState.path("credential")
+                        rewardState.has("aaId") -> rewardState.path("aaId")
+                        else -> rewardState
+                    }
+                val expectedRewardHash =
+                    (rewardCredential.path("keyHash").takeUnless { it.isMissingNode } ?: rewardCredential.path("key hash"))
+                        .asString()
+                        .lowercase()
+                require(expectedRewardHash.matches(hex28)) { "Scheduled reward credential differs" }
+                val prioritizedRewards =
+                    (
+                        listOfNotNull(pool.rewardsStakingAccountId.takeIf { it > 0L }?.let(wallets::findByIdOrNull)) +
+                            activeWallets
+                    ).filter { !it.deleted && it.stakingVkey != null }
+                        .distinctBy { it.id }
+                var matchedRewardPath: String? = null
+                var matchedRewardId: Long? = null
+                for ((index, candidate) in prioritizedRewards.withIndex()) {
+                    val candidateId = requireNotNull(candidate.id)
+                    val suffix = if (index == 0) "reward.vkey" else "reward-$candidateId.vkey"
+                    val candidatePath = file(suffix, requireNotNull(candidate.stakingVkey).content)
+                    if (stakeKeyHash(candidatePath) == expectedRewardHash) {
+                        matchedRewardPath = candidatePath
+                        matchedRewardId = candidateId
+                        break
+                    }
                 }
-            val rewardKeyHash = rewardCredential.path("keyHash").takeUnless { it.isMissingNode } ?: rewardCredential.path("key hash")
-            if (rewardChange == null) require(rewardKeyHash.asString().equals(rewardHash, true)) { "Scheduled reward credential differs" }
+                rewardV = requireNotNull(matchedRewardPath) { "Scheduled reward credential differs" }
+                resolvedRewardId = requireNotNull(matchedRewardId)
+            }
             val pledge = number(value("pledge", field("pledge", "spsPledge")))
             val cost = number(value("cost", field("cost", "spsCost")))
             val params = json.readTree(snapshots.query(host, observer, connection, era, networkArgs.joinToString(" "), "--socket-path ${host.nodeHomePath}/${observer.name}/db/socket"))
@@ -292,7 +330,7 @@ class PoolRegistrationCertificateBuilder(
                 require(bls.size == 2 && bls[0].payload().toHexString().equals(desiredPublic, true) && bls[1].payload().toHexString().equals(expectedProof, true)) { "Generated BLS proof does not match selected key" }
             }
             val deposit = BigInteger.ZERO
-            return Result(cert, listOf(pool.coreSKeyId) + ownerSigningIds, desiredPublic, deposit, cleanup, selectedOwnerIds, rewardId)
+            return Result(cert, listOf(pool.coreSKeyId) + ownerSigningIds, desiredPublic, deposit, cleanup, selectedOwnerIds, resolvedRewardId)
         } catch (error: Exception) {
             if (cleanup.isNotEmpty()) {
                 try {
