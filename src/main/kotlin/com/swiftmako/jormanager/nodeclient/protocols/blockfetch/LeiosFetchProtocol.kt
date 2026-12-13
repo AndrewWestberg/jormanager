@@ -101,7 +101,9 @@ class LeiosFetchProtocol(
                 val point = point(slot, hash)
                 val response = CborSpans.parse(exchange(byteArrayOf(0x82.toByte(), 1) + point)).array()
                 require(response.size == 2 && response[0].integer() == BigInteger.TWO) { "Invalid Leios block response" }
-                val body = response[1].bytes()
+                val wrappedBody = response[1].tagged(24)
+                require(wrappedBody.major == 2) { "Invalid Leios block payload" }
+                val body = wrappedBody.payload()
                 require(body.size <= 600_000)
                 val refs = LeiosContentResolver.references(hash, size, body)
                 require(refs.isNotEmpty() && refs.size <= 17142)
@@ -128,7 +130,8 @@ class LeiosFetchProtocol(
                         number(message, 0, group.toULong())
                         var bits = 0UL
                         for (offset in members) bits = bits or (1UL shl (63 - (offset % 64)))
-                        number(message, 0, bits)
+                        message.write(0x48)
+                        for (shift in 56 downTo 0 step 8) message.write(((bits shr shift) and 0xffUL).toInt())
                     }
                     val txResponse = CborSpans.parse(exchange(message.toByteArray())).array()
                     require(txResponse.size == 2 && txResponse[0].integer() == BigInteger.valueOf(4)) { "Invalid Leios transaction response" }

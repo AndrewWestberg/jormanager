@@ -406,7 +406,7 @@ class BlockFetchPipelineTest {
                                 input.readInt()
                                 assertThat(input.readUnsignedShort()).isEqualTo(19)
                                 input.readFully(ByteArray(input.readUnsignedShort()))
-                                val ebReply = F.array(F.integer(2), endorsement)
+                                val ebReply = F.array(F.integer(2), F.tagged24(endorsement))
                                 output.writeInt(0)
                                 output.writeShort(0x8013)
                                 output.writeShort(ebReply.size)
