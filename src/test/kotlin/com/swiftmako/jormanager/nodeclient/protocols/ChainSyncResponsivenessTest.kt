@@ -260,7 +260,7 @@ class ChainSyncResponsivenessTest {
                             val requestBody = readFrame(peer)
                             assertThat(requestBody.protocol).isEqualTo(19)
                             assertThat(messageId(requestBody.payload)).isEqualTo(1)
-                            reply(peer, 19, F.array(F.integer(2), body))
+                            reply(peer, 19, F.array(F.integer(2), F.tagged24(body)))
                             val requestTransactions = readFrame(peer)
                             assertThat(requestTransactions.protocol).isEqualTo(19)
                             assertThat(messageId(requestTransactions.payload)).isEqualTo(3)

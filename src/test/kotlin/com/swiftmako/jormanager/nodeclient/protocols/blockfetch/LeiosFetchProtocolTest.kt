@@ -50,20 +50,51 @@ class LeiosFetchProtocolTest {
         protocol: LeiosFetchProtocol,
         body: ByteArray
     ) {
-        protocol.receiveData(ByteBuffer.wrap(byteArrayOf(0x82.toByte(), 2) + body))
+        val header = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0x82.toByte(), 2, 0xd8.toByte(), 24))
+            val len = body.size
+            when {
+                len < 24 -> write(0x40 or len)
+                len <= 0xff -> {
+                    write(0x58)
+                    write(len)
+                }
+                len <= 0xffff -> {
+                    write(0x59)
+                    write(len shr 8)
+                    write(len and 0xff)
+                }
+                else -> {
+                    write(0x5a)
+                    for (shift in 24 downTo 0 step 8) write((len shr shift) and 0xff)
+                }
+            }
+            write(body)
+        }
+        protocol.receiveData(ByteBuffer.wrap(header.toByteArray()))
     }
 
-    // Upstream popLeftmostOffset consumes leading bits, then adds the 64-entry group base.
+    // Upstream NonEmptyBitmap stores 64-bit chunks as 8-byte MSB-first CBOR byte strings.
     private fun requestedOffsets(message: List<CborSpan>): List<Int> {
         assertThat(message[0].integer().toInt()).isEqualTo(3)
+        var previousGroup = -1
         return message[2].entries().flatMap { (group, bitmap) ->
+            val groupIndex = group.integer().toInt()
+            assertThat(groupIndex).isGreaterThan(previousGroup)
+            previousGroup = groupIndex
+            assertThat(bitmap.major).isEqualTo(2)
+            val bytes = bitmap.payload()
+            assertThat(bytes).hasLength(8)
             val offsets = mutableListOf<Int>()
-            var word = bitmap.integer()
-            while (word.signum() != 0) {
-                val leadingZeros = 64 - word.bitLength()
-                offsets.add(group.integer().toInt() * 64 + leadingZeros)
-                word = word.clearBit(63 - leadingZeros)
+            for (byteIdx in 0 until 8) {
+                val b = bytes[byteIdx].toInt() and 0xff
+                for (bitIdx in 0 until 8) {
+                    if ((b and (1 shl (7 - bitIdx))) != 0) {
+                        offsets.add(groupIndex * 64 + byteIdx * 8 + bitIdx)
+                    }
+                }
             }
+            assertThat(offsets).isNotEmpty()
             offsets
         }
     }
@@ -111,4 +142,38 @@ class LeiosFetchProtocolTest {
                 }
             }
         }
+
+    @Test
+    fun rejectsUnwrappedMsgLeiosBlockWithoutTag24() =
+        runBlocking {
+            withTimeout(5000) {
+                val protocol = LeiosFetchProtocol({ it == 1L })
+                val body = body(1, 1)
+                val acquisition = async { runCatching { protocol.acquire(185565, Blake2b.hash256(body), body.size.toLong(), 1) } }
+                try {
+                    request(protocol)
+                    protocol.receiveData(ByteBuffer.wrap(byteArrayOf(0x82.toByte(), 2) + body))
+                    val failure = acquisition.await().exceptionOrNull()
+                    assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
+                    assertThat(failure?.message).contains("Expected tag 24")
+                } finally {
+                    protocol.shutdown()
+                }
+            }
+        }
+
+    @Test
+    fun resolverHashesOriginalEndorserBytesVerbatimIncludingIndefiniteMap() {
+        val txHash = ByteArray(32) { 0x07 }
+        // Indefinite-length CBOR map: 0xbf, h'<32 bytes>', 0x18 0x64 (100), 0xff
+        val indefiniteBody = byteArrayOf(0xbf.toByte(), 0x58, 0x20) + txHash + byteArrayOf(0x18, 0x64, 0xff.toByte())
+        val refs = LeiosContentResolver.references(
+            Blake2b.hash256(indefiniteBody),
+            indefiniteBody.size.toLong(),
+            indefiniteBody,
+        )
+        assertThat(refs).hasSize(1)
+        assertThat(refs.single().first).isEqualTo(txHash)
+        assertThat(refs.single().second).isEqualTo(100L)
+    }
 }
