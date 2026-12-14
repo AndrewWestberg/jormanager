@@ -17,6 +17,11 @@ const routes: RouteRecordRaw[] = [
     component: () => import('./views/Nodes.vue')
   },
   {
+    path: '/topology',
+    name: 'topology',
+    component: () => import('./views/Topology.vue')
+  },
+  {
     path: '/blocks',
     name: 'blocks',
     component: () => import('./views/Blocks.vue')

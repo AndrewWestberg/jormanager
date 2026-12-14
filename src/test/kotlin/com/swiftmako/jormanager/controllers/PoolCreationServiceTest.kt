@@ -282,6 +282,9 @@ class PoolCreationServiceTest {
             every { configFiles.validate(any()) } answers {
                 validatedAssets += firstArg<Map<String, ByteArray>>()
             }
+            every { configFiles.renderTopology(any()) } answers {
+                firstArg<Map<String, ByteArray>>().getValue("topology.json").toString(Charsets.UTF_8)
+            }
 
             every { nodeController.allocatePrometheusPort(2L, any(), any()) } returns 12798
             every { nodeController.allocateTracingPort(12798, any()) } returns 12799

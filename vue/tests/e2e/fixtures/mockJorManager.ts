@@ -5,6 +5,7 @@ import type {
   Host,
   Node,
   NodeStatEvent,
+  NodeTopologySnapshot,
   WalletItem
 } from '../../../src/types'
 
@@ -30,6 +31,7 @@ export interface MockJorManagerOptions {
   files?: FileOption[]
   walletItems?: WalletItem[]
   nodeStats?: NodeStatEvent[]
+  topologySnapshots?: NodeTopologySnapshot[]
   spendingPassword?: string
   appVersion?: string
   mp?: boolean
@@ -327,13 +329,107 @@ export function createDefaultMockFixtures(nowMs = Date.now()) {
     }
   ]
 
+  const topologySnapshots: NodeTopologySnapshot[] = [
+    {
+      nodeId: 101,
+      nodeName: 'tickr-core-1',
+      nodeType: 'core',
+      hostId: 1,
+      hostname: 'core-local',
+      listen: '0.0.0.0',
+      port: 3001,
+      color: '#38bdf8',
+      source: 'remote',
+      error: null,
+      remoteTopologyJson: JSON.stringify(
+        {
+          bootstrapPeers: null,
+          localRoots: [
+            {
+              accessPoints: [{ address: 'relay-eu-1.stakepool.io', port: 3001 }],
+              advertise: false,
+              valency: 1,
+              warmValency: 1,
+              hotValency: 1,
+              trustable: true
+            }
+          ],
+          publicRoots: [],
+          useLedgerAfterSlot: -1,
+          peerSnapshotFile: '/opt/cardano/cnode/peer-snapshot.json'
+        },
+        null,
+        2
+      ),
+      dbTopologyJson: null,
+      configPeerSharing: false,
+      peerSnapshotPresent: true,
+      peerSnapshotFile: '/opt/cardano/cnode/peer-snapshot.json',
+      dbHashMismatch: false,
+      dirty: false,
+      childPools: [
+        {
+          id: 102,
+          name: 'tickr-pool-2',
+          poolId: 'ffeeddccbbaa99887766554433221100ffeeddccbbaa998877665544',
+          relays: [{ addr: 'relay-eu-1.stakepool.io', port: 3001 }]
+        }
+      ],
+      relayDrift: []
+    },
+    {
+      nodeId: 103,
+      nodeName: 'tickr-relay-1',
+      nodeType: 'relay',
+      hostId: 2,
+      hostname: 'relay-eu-1.stakepool.io',
+      listen: '0.0.0.0',
+      port: 3001,
+      color: '#f59e0b',
+      source: 'remote',
+      error: null,
+      remoteTopologyJson: JSON.stringify(
+        {
+          bootstrapPeers: null,
+          localRoots: [
+            {
+              accessPoints: [{ address: 'core-local', port: 3001 }],
+              advertise: false,
+              valency: 1
+            }
+          ],
+          publicRoots: [
+            {
+              accessPoints: [{ address: 'backbone.cardano.iog.io', port: 3001 }],
+              advertise: false,
+              valency: 2
+            }
+          ],
+          useLedgerAfterSlot: 128908821,
+          peerSnapshotFile: '/home/ubuntu/cardano/peer-snapshot.json'
+        },
+        null,
+        2
+      ),
+      dbTopologyJson: null,
+      configPeerSharing: true,
+      peerSnapshotPresent: true,
+      peerSnapshotFile: '/home/ubuntu/cardano/peer-snapshot.json',
+      dbHashMismatch: false,
+      dirty: false,
+      childPools: [],
+      relayDrift: []
+    }
+  ]
+
   return {
     hosts,
     nodes,
     nodeStats,
     blocks,
     files,
-    walletItems
+    walletItems,
+    topologySnapshots
   }
 }
 
@@ -349,6 +445,7 @@ export async function installMockJorManager(
     files: structuredClone(options.files ?? defaults.files),
     walletItems: structuredClone(options.walletItems ?? defaults.walletItems),
     nodeStats: structuredClone(options.nodeStats ?? defaults.nodeStats),
+    topologySnapshots: structuredClone(options.topologySnapshots ?? defaults.topologySnapshots),
     spendingPassword: options.spendingPassword ?? VALID_SPENDING_PASSWORD,
     appVersion: options.appVersion ?? '11.4.0',
     mp: options.mp ?? true,
@@ -548,6 +645,7 @@ function handleStompSend(
     files: FileOption[]
     walletItems: WalletItem[]
     nodeStats: NodeStatEvent[]
+    topologySnapshots: NodeTopologySnapshot[]
     spendingPassword: string
     appVersion: string
     mp: boolean
@@ -774,6 +872,110 @@ function handleStompSend(
           estimatedTxSize: 436
         }
       })
+      break
+    }
+
+    case '/jormanager/topology': {
+      const requestId = String(payload.requestId ?? '')
+      const nodeId = typeof payload.nodeId === 'number' ? payload.nodeId : null
+      const nodes =
+        nodeId != null
+          ? state.topologySnapshots.filter((s) => s.nodeId === nodeId)
+          : state.topologySnapshots
+      push({
+        type: 'topology_snapshot',
+        data: { requestId, nodes }
+      })
+      break
+    }
+
+    case '/jormanager/topology/save': {
+      const requestId = String(payload.requestId ?? '')
+      const nodeId = Number(payload.nodeId)
+      const topologyJson = String(payload.topologyJson ?? '')
+      const password = String(payload.spendingPassword ?? '')
+      if (password !== state.spendingPassword) {
+        push({
+          type: 'topology_saved',
+          exception: {
+            requestId,
+            code: 'INVALID_PASSWORD',
+            message: 'Invalid spending password'
+          }
+        })
+        break
+      }
+      state.topologySnapshots = state.topologySnapshots.map((snap) =>
+        snap.nodeId === nodeId
+          ? {
+              ...snap,
+              source: 'remote',
+              remoteTopologyJson: topologyJson,
+              dbTopologyJson: topologyJson,
+              dbHashMismatch: false,
+              dirty: true
+            }
+          : snap
+      )
+      state.nodes = state.nodes.map((n) =>
+        n.id === nodeId ? { ...n, topologyPendingReload: true } : n
+      )
+      push({
+        type: 'topology_saved',
+        data: {
+          requestId,
+          nodeId,
+          topologyFileId: 900 + nodeId,
+          topologyJson,
+          dirty: true,
+          message: 'Saved topology.json and marked node Dirty for SIGHUP.'
+        }
+      })
+      push({ type: 'nodes', data: state.nodes })
+      break
+    }
+
+    case '/jormanager/topology/apply': {
+      const requestId = String(payload.requestId ?? '')
+      const password = String(payload.spendingPassword ?? '')
+      if (password !== state.spendingPassword) {
+        push({
+          type: 'topology_applied',
+          exception: {
+            requestId,
+            code: 'INVALID_PASSWORD',
+            message: 'Invalid spending password'
+          }
+        })
+        break
+      }
+      const requestedIds = Array.isArray(payload.nodeIds)
+        ? payload.nodeIds.map((id) => Number(id))
+        : state.topologySnapshots.filter((s) => s.dirty).map((s) => s.nodeId)
+      const results = state.topologySnapshots
+        .filter((s) => requestedIds.includes(s.nodeId))
+        .map((s) => ({
+          nodeId: s.nodeId,
+          nodeName: s.nodeName,
+          reloaded: true,
+          pid: 42000 + s.nodeId,
+          error: null
+        }))
+      state.topologySnapshots = state.topologySnapshots.map((snap) =>
+        requestedIds.includes(snap.nodeId) ? { ...snap, dirty: false } : snap
+      )
+      state.nodes = state.nodes.map((n) =>
+        requestedIds.includes(n.id) ? { ...n, topologyPendingReload: false } : n
+      )
+      push({
+        type: 'topology_applied',
+        data: {
+          requestId,
+          results,
+          message: `Sent SIGHUP to ${results.length} node(s).`
+        }
+      })
+      push({ type: 'nodes', data: state.nodes })
       break
     }
 

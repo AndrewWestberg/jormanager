@@ -26,7 +26,11 @@ import type {
   LedgerReplayCoverage,
   TransactionResult,
   SelectionMode,
-  TxFeeData
+  TxFeeData,
+  NodeTopologySnapshot,
+  TopologySnapshotResponse,
+  TopologySaveResult,
+  TopologyApplyResult
 } from '@/types'
 
 const exactJson = JSONBIG({ storeAsString: true })
@@ -47,7 +51,8 @@ const READ_QUERY_ENDPOINTS = new Set([
   '/jormanager/chainstatus',
   '/jormanager/node/chainstatus',
   '/jormanager/leios/status',
-  '/jormanager/calculatefee'
+  '/jormanager/calculatefee',
+  '/jormanager/topology'
 ])
 
 interface RawSocketLike {
@@ -268,6 +273,7 @@ interface JorManagerState {
   hosts: Host[]
   lastHostKeyMismatch: HostKeyMismatchAlert | null
   nodes: Node[]
+  topologySnapshots: NodeTopologySnapshot[]
   blocks: Block[]
   files: FileOption[]
   walletItems: WalletItem[]
@@ -345,6 +351,7 @@ export const useJorManagerStore = defineStore('jormanager', {
     hosts: [],
     lastHostKeyMismatch: null,
     nodes: [],
+    topologySnapshots: [],
     blocks: [],
     files: [],
     walletItems: [],
@@ -727,6 +734,9 @@ export const useJorManagerStore = defineStore('jormanager', {
         case 'host_fingerprint_updated':
         case 'host_preflight':
         case 'host_deleted':
+        case 'topology_snapshot':
+        case 'topology_saved':
+        case 'topology_applied':
         case 'leios_key_prepared':
         case 'leios_key_imported':
         case 'leios_key_installation':
@@ -766,6 +776,64 @@ export const useJorManagerStore = defineStore('jormanager', {
               this.toastSuccess = { title: 'Host Deleted', message: result.message }
             } else if (message.exception) {
               this.toastError = { title: 'Delete Host Error', message: message.exception.message }
+            }
+          }
+          if (message.type === 'topology_snapshot') {
+            const result = message.data as TopologySnapshotResponse | undefined
+            if (result && Array.isArray(result.nodes)) {
+              if (result.nodes.length === 1 && this.topologySnapshots.length > 1) {
+                const updated = result.nodes[0]
+                const idx = this.topologySnapshots.findIndex((item) => item.nodeId === updated.nodeId)
+                if (idx >= 0) {
+                  const next = [...this.topologySnapshots]
+                  next[idx] = updated
+                  this.topologySnapshots = next
+                } else {
+                  this.topologySnapshots = [...this.topologySnapshots, updated]
+                }
+              } else {
+                this.topologySnapshots = result.nodes
+              }
+            }
+          }
+          if (message.type === 'topology_saved') {
+            const result = message.data as TopologySaveResult | undefined
+            if (result?.message) {
+              this.toastSuccess = { title: 'Topology Saved', message: result.message }
+              this.topologySnapshots = this.topologySnapshots.map((snap) =>
+                snap.nodeId === result.nodeId
+                  ? {
+                      ...snap,
+                      source: 'remote',
+                      error: null,
+                      remoteTopologyJson: result.topologyJson,
+                      dbTopologyJson: result.topologyJson,
+                      dbHashMismatch: false,
+                      dirty: result.dirty
+                    }
+                  : snap
+              )
+            } else if (message.exception) {
+              this.toastError = { title: 'Topology Save Error', message: message.exception.message }
+            }
+          }
+          if (message.type === 'topology_applied') {
+            const result = message.data as TopologyApplyResult | undefined
+            if (result?.message) {
+              const failedCount = result.results.filter((item) => !item.reloaded).length
+              if (failedCount > 0) {
+                this.toastWarn = { title: 'Topology Reload', message: result.message }
+              } else {
+                this.toastSuccess = { title: 'Topology Reloaded', message: result.message }
+              }
+              const reloadedIds = new Set(result.results.filter((item) => item.reloaded).map((item) => item.nodeId))
+              if (reloadedIds.size > 0) {
+                this.topologySnapshots = this.topologySnapshots.map((snap) =>
+                  reloadedIds.has(snap.nodeId) ? { ...snap, dirty: false } : snap
+                )
+              }
+            } else if (message.exception) {
+              this.toastError = { title: 'Topology Reload Error', message: message.exception.message }
             }
           }
           const data = message.data as { requestId: string; nodeId?: unknown; hostId?: unknown; action?: unknown; keyId?: unknown; networkKey?: string; target?: Record<string, unknown> } | undefined
@@ -1722,5 +1790,39 @@ export const useJorManagerStore = defineStore('jormanager', {
     updateNodeColor(updateColorForm: unknown) {
       this.sendMessage('/jormanager/updatenodecolor', updateColorForm)
     },
+
+    fetchTopology(requestId: string, nodeId?: number | null): Promise<TopologySnapshotResponse> {
+      const payload: Record<string, unknown> = { requestId }
+      if (nodeId != null) {
+        payload.nodeId = nodeId
+      }
+      return this.socketRequest<TopologySnapshotResponse>(
+        '/jormanager/topology',
+        'topology_snapshot',
+        payload
+      )
+    },
+
+    saveNodeTopology(
+      requestId: string,
+      payload: { nodeId: number; topologyJson: string; spendingPassword: string }
+    ): Promise<TopologySaveResult> {
+      return this.socketRequest<TopologySaveResult>(
+        '/jormanager/topology/save',
+        'topology_saved',
+        { requestId, ...payload }
+      )
+    },
+
+    applyTopologyChanges(
+      requestId: string,
+      payload: { nodeIds?: number[]; spendingPassword: string }
+    ): Promise<TopologyApplyResult> {
+      return this.socketRequest<TopologyApplyResult>(
+        '/jormanager/topology/apply',
+        'topology_applied',
+        { requestId, ...payload }
+      )
+    }
   }
 })

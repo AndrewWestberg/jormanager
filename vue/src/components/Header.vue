@@ -76,6 +76,13 @@
                 >
                   {{ mismatchedHosts.length }}
                 </span>
+                <span
+                  v-if="item.to === '/topology' && dirtyTopologyCount > 0"
+                  class="jm-nav-dirty-badge jm-mono"
+                  :aria-label="`${dirtyTopologyCount} nodes pending SIGHUP reload`"
+                >
+                  {{ dirtyTopologyCount }}
+                </span>
               </a>
             </RouterLink>
           </li>
@@ -114,7 +121,11 @@ import jormanagerLogo from '@/assets/jormanager-logo.png'
 
 const route = useRoute()
 const store = useJorManagerStore()
-const { appVersion, epoch, slot, epochLength, mismatchedHosts } = storeToRefs(store)
+const { appVersion, epoch, slot, epochLength, mismatchedHosts, nodes } = storeToRefs(store)
+
+const dirtyTopologyCount = computed(() =>
+  nodes.value.filter((node) => !node.isDeleted && Boolean(node.topologyPendingReload)).length
+)
 
 const showMiniEpoch = computed(() => epoch.value > 0 && route.path !== '/')
 
@@ -129,6 +140,7 @@ const navItems: Array<{ to: string; label: string; icon: [string, string] }> = [
   { to: '/', label: 'Dashboard', icon: ['fas', 'chart-line'] },
   { to: '/hosts', label: 'Hosts', icon: ['fas', 'server'] },
   { to: '/nodes', label: 'Nodes', icon: ['fas', 'dice-d20'] },
+  { to: '/topology', label: 'Topology', icon: ['fas', 'project-diagram'] },
   { to: '/blocks', label: 'Blocks', icon: ['fas', 'cubes'] },
   { to: '/wallet', label: 'Wallet', icon: ['fas', 'wallet'] }
 ]
@@ -262,6 +274,22 @@ onMounted(() => {
   border-radius: var(--jm-radius-pill);
   background: var(--jm-rose);
   color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.jm-nav-dirty-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding-inline: 0.32rem;
+  border-radius: var(--jm-radius-pill);
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
   font-size: 0.68rem;
   font-weight: 700;
   line-height: 1;
