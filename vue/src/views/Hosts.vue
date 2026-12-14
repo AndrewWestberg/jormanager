@@ -615,9 +615,9 @@
               <span class="jm-diag-section-label">Preflight Capabilities</span>
               <span
                 class="jm-mono small fw-semibold"
-                :class="passedCapabilityCount(selectedHost) === 6 ? 'jm-text-emerald' : 'text-secondary'"
+                :class="passedCapabilityCount(selectedHost) === 5 ? 'jm-text-emerald' : 'text-secondary'"
               >
-                {{ passedCapabilityCount(selectedHost) }} / 6 Passed
+                {{ passedCapabilityCount(selectedHost) }} / 5 Passed
               </span>
             </div>
 
@@ -658,35 +658,7 @@
                 </span>
               </div>
 
-              <!-- 3. Passwordless Sudo -->
-              <div class="jm-capability-row">
-                <div class="jm-capability-label">
-                  <font-awesome-icon
-                    :icon="selectedHost.passwordlessSudo === false ? ['fas', 'exclamation-triangle'] : capabilityIcon(selectedHost.passwordlessSudo, selectedHost.lastCheckedAt)"
-                    :class="selectedHost.passwordlessSudo === false ? 'jm-text-amber' : capabilityIconClass(selectedHost.passwordlessSudo, selectedHost.lastCheckedAt)"
-                    aria-hidden="true"
-                  />
-                  <span>Passwordless Sudo</span>
-                </div>
-                <span
-                  class="jm-mono jm-capability-val"
-                  :class="{
-                    'jm-text-emerald': selectedHost.passwordlessSudo === true,
-                    'jm-text-amber': selectedHost.passwordlessSudo === false
-                  }"
-                  data-testid="diagnostics-sudo-value"
-                >
-                  {{
-                    selectedHost.passwordlessSudo === true
-                      ? 'Ready (sudo -n)'
-                      : selectedHost.passwordlessSudo === false
-                        ? 'Password Required'
-                        : 'Unverified'
-                  }}
-                </span>
-              </div>
-
-              <!-- 4. cardano-node binary -->
+              <!-- 3. cardano-node binary -->
               <div class="jm-capability-row">
                 <div class="jm-capability-label">
                   <font-awesome-icon
@@ -706,7 +678,7 @@
                 </span>
               </div>
 
-              <!-- 5. cardano-cli binary -->
+              <!-- 4. cardano-cli binary -->
               <div class="jm-capability-row">
                 <div class="jm-capability-label">
                   <font-awesome-icon
@@ -726,7 +698,7 @@
                 </span>
               </div>
 
-              <!-- 6. Node Home Path -->
+              <!-- 5. Node Home Path -->
               <div class="jm-capability-row">
                 <div class="jm-capability-label">
                   <font-awesome-icon
@@ -757,6 +729,34 @@
                     }}
                   </div>
                 </div>
+              </div>
+
+              <!-- Optional: Passwordless Sudo (informational — interactive sudo passwords remain supported) -->
+              <div class="jm-capability-row">
+                <div class="jm-capability-label">
+                  <font-awesome-icon
+                    :icon="selectedHost.passwordlessSudo === true ? ['fas', 'check-circle'] : selectedHost.passwordlessSudo === false ? ['fas', 'info-circle'] : ['fas', 'clock']"
+                    :class="selectedHost.passwordlessSudo === true ? 'jm-text-emerald' : 'text-secondary'"
+                    aria-hidden="true"
+                  />
+                  <span>Passwordless Sudo <span class="text-secondary small">(optional)</span></span>
+                </div>
+                <span
+                  class="jm-mono jm-capability-val"
+                  :class="{
+                    'jm-text-emerald': selectedHost.passwordlessSudo === true,
+                    'text-secondary': selectedHost.passwordlessSudo !== true
+                  }"
+                  data-testid="diagnostics-sudo-value"
+                >
+                  {{
+                    selectedHost.passwordlessSudo === true
+                      ? 'Ready (sudo -n)'
+                      : selectedHost.passwordlessSudo === false
+                        ? 'Password Required'
+                        : 'Unverified'
+                  }}
+                </span>
               </div>
             </div>
           </div>
@@ -887,7 +887,6 @@ function classifyHostHealth(host: Host): HostHealthKind {
     const allPassed =
       Boolean(host.osRelease) &&
       host.systemdActive === true &&
-      host.passwordlessSudo === true &&
       Boolean(host.cardanoNodeVersion) &&
       Boolean(host.cardanoCliVersion) &&
       host.nodeHomeExists === true &&
@@ -970,7 +969,6 @@ function passedCapabilityCount(host: Host): number {
   let passed = 0
   if (host.osRelease) passed += 1
   if (host.systemdActive === true) passed += 1
-  if (host.passwordlessSudo === true) passed += 1
   if (host.cardanoNodeVersion) passed += 1
   if (host.cardanoCliVersion) passed += 1
   if (host.nodeHomeExists === true) passed += 1

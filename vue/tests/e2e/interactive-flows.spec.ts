@@ -8,12 +8,12 @@ test.describe('Interactive Mission Control modals, wizards, and spending-passwor
     await page.goto('/hosts')
     await expect(page.getByRole('heading', { name: 'Hosts', exact: true })).toBeVisible()
 
-    // Select healthy remote host row and verify 6/6 preflight capabilities in diagnostics panel
+    // Select healthy remote host row and verify 5/5 required preflight capabilities in diagnostics panel
     await page.getByTestId('host-row-2').click()
     const diagnostics = page.getByTestId('host-diagnostics-panel')
     await expect(diagnostics).toContainText('relay-eu-1.stakepool.io')
     await expect(diagnostics.getByTestId('diagnostics-capabilities-section')).toContainText(
-      '6 / 6 Passed'
+      '5 / 5 Passed'
     )
     await expect(diagnostics.getByTestId('diagnostics-sudo-value')).toHaveText('Ready (sudo -n)')
 

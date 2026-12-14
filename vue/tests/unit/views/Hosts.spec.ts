@@ -51,7 +51,7 @@ const mismatchedHost: Host = {
   sshMismatchFingerprint: 'SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s'
 }
 
-const degradedLocalHost: Host = {
+const localHostWithSudoPassword: Host = {
   id: 3,
   type: 'local',
   hostname: 'localhost',
@@ -72,6 +72,14 @@ const degradedLocalHost: Host = {
   sshLatencyMs: 2,
   lastCheckedAt: Date.now() - 8_000,
   preflightError: null
+}
+
+const degradedRemoteHost: Host = {
+  ...pinnedHost,
+  id: 4,
+  hostname: 'relay2.stakepool.io',
+  nodeHomeExists: false,
+  preflightError: "Node home directory '/opt/cardano' does not exist."
 }
 
 function mountHostsView(hosts: Host[], nodes: Node[] = []) {
@@ -175,13 +183,13 @@ describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
 
 describe('Hosts.vue master-detail diagnostics, preflight actions & guarded deletion', () => {
   it('renders master-detail diagnostics for selected row, filters by health tabs, and triggers on-demand preflights', async () => {
-    const { store, wrapper } = mountHostsView([pinnedHost, degradedLocalHost, mismatchedHost])
+    const { store, wrapper } = mountHostsView([pinnedHost, localHostWithSudoPassword, mismatchedHost, degradedRemoteHost])
     const preflightSpy = vi.spyOn(store, 'runHostPreflight').mockResolvedValue({
       requestId: '00000000-0000-4000-8000-000000000099',
       hostId: null,
-      checkedCount: 2,
+      checkedCount: 3,
       skippedCount: 1,
-      message: 'Completed preflight on 2 host(s).'
+      message: 'Completed preflight on 3 host(s).'
     })
 
     // Sorted ascending: bp1.stakepool.io (mismatched) is selected initially
@@ -198,7 +206,7 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
     expect(diag.text()).toContain('Ready (sudo -n)')
     expect(diag.text()).toContain('cardano-node 10.1.4')
     expect(diag.text()).toContain('cardano-cli 10.1.1.0')
-    expect(diag.text()).toContain('6 / 6 Passed')
+    expect(diag.text()).toContain('5 / 5 Passed')
 
     // Re-run single host preflight
     await wrapper.find('[data-testid="rerun-preflight-btn"]').trigger('click')
@@ -208,15 +216,21 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
     await wrapper.find('[data-testid="run-all-preflights-btn"]').trigger('click')
     expect(preflightSpy).toHaveBeenCalledWith(expect.any(String), null)
 
-    // Filter to Attention (degradedLocalHost + mismatchedHost)
+    // Filter to Healthy (pinnedHost + localHostWithSudoPassword) — requiring a sudo password does NOT degrade host health
+    await wrapper.find('[data-testid="filter-tab-healthy"]').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="host-row-3"]').text()).toContain('Healthy')
+    await wrapper.find('[data-testid="host-row-3"]').trigger('click')
+    expect(diag.text()).toContain('5 / 5 Passed')
+    expect(wrapper.find('[data-testid="diagnostics-sudo-value"]').text()).toBe('Password Required')
+
+    // Filter to Attention (mismatchedHost + degradedRemoteHost)
     await wrapper.find('[data-testid="filter-tab-attention"]').trigger('click')
     const attentionRows = wrapper.findAll('tbody tr')
     expect(attentionRows).toHaveLength(2)
     expect(wrapper.find('[data-testid="host-row-1"]').exists()).toBe(false)
-
-    // Select degraded local host and verify Password Required badge
-    await wrapper.find('[data-testid="host-row-3"]').trigger('click')
-    expect(wrapper.find('[data-testid="diagnostics-sudo-value"]').text()).toBe('Password Required')
+    expect(wrapper.find('[data-testid="host-row-3"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="host-row-4"]').text()).toContain('Degraded')
   })
 
   it('disables Delete Host when nodes reference the host and requires spending password when unused', async () => {
@@ -227,7 +241,7 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
       color: '#38bdf8',
       type: 'relay'
     }
-    const { store, wrapper } = mountHostsView([pinnedHost, degradedLocalHost], [activeNode])
+    const { store, wrapper } = mountHostsView([pinnedHost, localHostWithSudoPassword], [activeNode])
 
     // Select host 1 (has activeNode) -> Delete Host is disabled
     await wrapper.find('[data-testid="host-row-1"]').trigger('click')
@@ -454,7 +468,7 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
     store.connected = true
-    store.hosts = [pinnedHost, degradedLocalHost]
+    store.hosts = [pinnedHost, localHostWithSudoPassword]
     store.nodes = [
       { id: 11, name: 'core-remote', hostId: 1, color: '#38bdf8', type: 'core', poolId: 'pool1abc' },
       { id: 12, name: 'core-local', hostId: 3, color: '#10b981', type: 'core', poolId: 'pool1def' }
