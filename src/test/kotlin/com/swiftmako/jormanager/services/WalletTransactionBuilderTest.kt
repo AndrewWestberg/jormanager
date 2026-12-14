@@ -6,7 +6,6 @@ import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.NativeAsset
 import com.swiftmako.jormanager.model.Utxo
 import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures as F
-import com.swiftmako.jormanager.utils.CborSpans
 import io.mockk.every
 import io.mockk.mockk
 import java.math.BigInteger

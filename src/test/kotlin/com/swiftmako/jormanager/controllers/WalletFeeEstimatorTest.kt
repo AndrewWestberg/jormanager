@@ -11,6 +11,10 @@ import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures as
 import com.swiftmako.jormanager.repositories.*
 import com.swiftmako.jormanager.services.SubmittedTransactionDecoder
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import io.mockk.*
 import java.math.BigInteger
 import java.util.Optional
@@ -171,22 +175,22 @@ class WalletFeeEstimatorTest {
                 witnessCount = if (claim) 3 else 1,
                 bodyPath = "body"
             )
-            val body = com.swiftmako.jormanager.utils.CborSpans
-                .parse(
+            val body = JormanagerCbor
+                .decodeLedger(
                     json
                         .readTree(built.textEnvelope)
                         .path("cborHex")
                         .asString()
                         .hexToByteArray()
-                ).array()
+                ).requireUntaggedArray()
                 .first()
             assertEquals(
                 fee,
                 body
-                    .entries()
-                    .single { it.first.integer() == BigInteger.TWO }
+                    .requireUntaggedEntries()
+                    .single { it.first.requireUntaggedInteger() == BigInteger.TWO }
                     .second
-                    .integer()
+                    .requireUntaggedInteger()
             )
             assertEquals(estimatedOutputs, lastOutputs)
         } finally {

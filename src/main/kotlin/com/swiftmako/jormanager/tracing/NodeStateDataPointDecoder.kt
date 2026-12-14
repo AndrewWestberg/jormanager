@@ -1,15 +1,14 @@
 package com.swiftmako.jormanager.tracing
 
+import com.swiftmako.jormanager.model.NodeStats
+import java.math.BigDecimal
+import java.math.BigInteger
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborTextString
 import tools.jackson.core.JsonToken
 import tools.jackson.core.ObjectReadContext
 import tools.jackson.core.json.JsonFactory
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborTextString
-import com.swiftmako.jormanager.model.NodeStats
-import java.io.ByteArrayOutputStream
-import java.math.BigDecimal
-import java.math.BigInteger
 
 data class NodeStartupInfo(
     val era: String?,
@@ -116,14 +115,14 @@ private const val NODE_ADD_BLOCK_CONTENTS_SIZE = 3
 
 internal fun CborArray.toDataPointValueMap(): Map<String, ByteArray?>? {
     val decoded = linkedMapOf<String, ByteArray?>()
-    for (index in 0 until size()) {
-        val pair = elementAt(index) as? CborArray ?: return null
-        if (pair.size() != 2) {
+    for (index in 0 until size) {
+        val pair = this[index] as? CborArray ?: return null
+        if (pair.size != 2) {
             return null
         }
 
-        val name = (pair.elementAt(0) as? CborTextString)?.stringValue() ?: return null
-        val maybeValue = pair.elementAt(1) as? CborArray ?: return null
+        val name = (pair[0] as? CborTextString)?.value ?: return null
+        val maybeValue = pair[1] as? CborArray ?: return null
         if (decoded.put(name, maybeValue.readMaybeValue()) != null) {
             return null
         }
@@ -134,23 +133,11 @@ internal fun CborArray.toDataPointValueMap(): Map<String, ByteArray?>? {
 internal fun Map<String, ByteArray?>.parseNodeStartupInfo(): NodeStartupInfo? = findValue(NodeStateDataPointDecoder.KEY_NODE_STARTUP_INFO)?.let(::parseNodeStartupInfo)
 
 private fun CborArray.readMaybeValue(): ByteArray? =
-    when (size()) {
+    when (size) {
         0 -> null
-        1 -> (elementAt(0) as? CborByteString)?.joinedByteArrayValue()
+        1 -> (this[0] as? CborByteString)?.toByteArray()
         else -> null
     }
-
-private fun CborByteString.joinedByteArrayValue(): ByteArray {
-    val chunks = byteArrayValue()
-    if (chunks.size == 1) {
-        return chunks[0].copyOf()
-    }
-
-    return ByteArrayOutputStream().use { output ->
-        chunks.forEach(output::write)
-        output.toByteArray()
-    }
-}
 
 private fun Map<String, ByteArray?>.requireInt(vararg keys: String): Int? = findValue(*keys)?.parseIntegerValue()?.intValueExact()
 

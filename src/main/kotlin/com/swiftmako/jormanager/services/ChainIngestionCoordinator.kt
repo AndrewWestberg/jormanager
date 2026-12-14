@@ -12,6 +12,8 @@ import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LeiosContentReso
 import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.repositories.LedgerDao
 import com.swiftmako.jormanager.tables.*
+import com.swiftmako.jormanager.utils.hash256
+import com.swiftmako.jormanager.utils.rawBytes
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.jdbc.*
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
@@ -183,7 +185,7 @@ class ChainIngestionCoordinator(
             check(state[SyncStatesTable.generation] == generation) { "Discarded old-generation block fetch" }
             val existing = ChainInclusionsTable.selectAll().where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) }.singleOrNull()
             if (existing != null) {
-                check(existing[ChainInclusionsTable.header].contentEquals(decoded.header.bytes()) && existing[ChainInclusionsTable.body].contentEquals(bytes)) { "Conflicting bytes for existing block identity" }
+                check(existing[ChainInclusionsTable.header].contentEquals(decoded.header.rawBytes()) && existing[ChainInclusionsTable.body].contentEquals(bytes)) { "Conflicting bytes for existing block identity" }
                 if (existing[ChainInclusionsTable.adopted] && existing[ChainInclusionsTable.complete]) {
                     val currentStatus = state[SyncStatesTable.status]
                     val hasComplete = state[SyncStatesTable.completeInclusion]?.let(::inclusion)?.let {
@@ -213,7 +215,7 @@ class ChainIngestionCoordinator(
                     it[ChainInclusionsTable.height] = height.toBigDecimal()
                     it[previousHash] = previous
                     it[ChainInclusionsTable.era] = era
-                    it[ChainInclusionsTable.header] = decoded.header.bytes()
+                    it[ChainInclusionsTable.header] = decoded.header.rawBytes()
                     it[body] = bytes
                     it[adopted] = true
                     it[complete] = false
@@ -230,7 +232,7 @@ class ChainIngestionCoordinator(
                         it[LeiosAnnouncementsTable.inclusion] = id
                         it[LeiosAnnouncementsTable.hash] = announcement.hash
                         it[size] = announcement.size.toBigDecimal()
-                        it[raw] = header.body.bytes()
+                        it[raw] = header.body.rawBytes()
                     }
                 }
             }
@@ -248,7 +250,7 @@ class ChainIngestionCoordinator(
                         .insert {
                             it[LeiosCertificationsTable.inclusion] = id
                             it[announcementHash] = closure.ebHash
-                            it[raw] = requireNotNull(decoded.leiosCertificate).bytes()
+                            it[raw] = requireNotNull(decoded.leiosCertificate).rawBytes()
                             it[complete] = true
                         }[LeiosCertificationsTable.id]
                         .value

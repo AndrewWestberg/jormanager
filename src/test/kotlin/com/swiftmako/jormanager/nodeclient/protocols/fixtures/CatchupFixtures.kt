@@ -1,21 +1,23 @@
 package com.swiftmako.jormanager.nodeclient.protocols.fixtures
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborMap
-import com.google.iot.cbor.CborReader
-import com.google.iot.cbor.CborSimple
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborInteger
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DecodedGenesisOutput
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LedgerBlockDecoder
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LeiosContentResolver
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.hash256
+import com.swiftmako.jormanager.utils.rawBytes
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBoolean
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
 
 /** Synthetic indexer inputs, not cryptographically valid consensus blocks. */
 object CatchupFixtures {
@@ -35,29 +37,30 @@ object CatchupFixtures {
     fun array(vararg values: ByteArray): ByteArray = array(values.asList())
 
     fun array(values: List<ByteArray>): ByteArray =
-        CborArray
-            .create()
-            .apply {
-                values.forEach { add(CborReader.createFromByteArray(it).readDataItem()) }
-            }.toCborByteArray()
+        cborBytes {
+            array(values.size) {
+                values.forEach { item(JormanagerCbor.decodeLedger(it)) }
+            }
+        }
 
     fun map(entries: List<Pair<ByteArray, ByteArray>>): ByteArray =
-        CborMap
-            .create(
-                entries.associateTo(linkedMapOf()) { (key, value) ->
-                    CborReader.createFromByteArray(key).readDataItem() to CborReader.createFromByteArray(value).readDataItem()
+        cborBytes {
+            map(entries.size) {
+                entries.forEach { (key, value) ->
+                    entry(JormanagerCbor.decodeLedger(key), JormanagerCbor.decodeLedger(value))
                 }
-            ).toCborByteArray()
+            }
+        }
 
-    fun integer(value: Long): ByteArray = CborInteger.create(value).toCborByteArray()
+    fun integer(value: Long): ByteArray = cborBytes { int(value) }
 
-    fun bytes(value: ByteArray): ByteArray = CborByteString.create(value).toCborByteArray()
+    fun bytes(value: ByteArray): ByteArray = cborBytes { bytes(value) }
 
     fun tagged24(value: ByteArray): ByteArray = byteArrayOf(0xd8.toByte(), 24) + bytes(value)
 
-    private val nullValue = CborSimple.NULL.toCborByteArray()
+    private val nullValue = cborBytes { nullValue() }
 
-    private fun bool(value: Boolean) = (if (value) CborSimple.TRUE else CborSimple.FALSE).toCborByteArray()
+    private fun bool(value: Boolean) = cborBytes { bool(value) }
 
     private fun fixed(
         size: Int,
@@ -118,15 +121,15 @@ object CatchupFixtures {
         if (children.isNotEmpty()) {
             entries += 23 to array(
                 children.map { child ->
-                    val p = CborSpans.parse(child).array()
+                    val p = JormanagerCbor.decodeLedger(child).requireUntaggedArray()
                     require(p.size == 4)
                     val childBody = map(
                         p[0]
-                            .entries()
-                            .filter { (key, _) -> key.integer().toInt() !in setOf(2, 13, 16, 17, 23, 27) }
-                            .map { (key, value) -> key.bytes() to value.bytes() }
+                            .requireUntaggedEntries()
+                            .filter { (key, _) -> key.requireUntaggedInteger().toInt() !in setOf(2, 13, 16, 17, 23, 27) }
+                            .map { (key, value) -> key.rawBytes() to value.rawBytes() }
                     )
-                    array(childBody, p[1].bytes(), p[2].bytes())
+                    array(childBody, p[1].rawBytes(), p[2].rawBytes())
                 }
             )
         }
@@ -137,13 +140,13 @@ object CatchupFixtures {
 
     fun transactionId(transaction: ByteArray): ByteArray = DijkstraBlockDecoder.decodeIncludedTransaction(transaction).parent.bodyId
 
-    fun header(block: ByteArray): ByteArray = CborSpans.parse(block).array()[0].bytes()
+    fun header(block: ByteArray): ByteArray = JormanagerCbor.decodeLedger(block).requireUntaggedArray()[0].rawBytes()
 
     fun blockHash(block: ByteArray): ByteArray {
-        val hdr = CborSpans.parse(block).array()[0]
-        val outer = hdr.array()
-        return if (outer[0].array().size == 12) {
-            Blake2b.hash256(outer[0].bytes(), outer[1].payload())
+        val hdr = JormanagerCbor.decodeLedger(block).requireUntaggedArray()[0]
+        val outer = hdr.requireUntaggedArray()
+        return if (outer[0].requireUntaggedArray().size == 12) {
+            Blake2b.hash256(outer[0].rawBytes(), outer[1].requireUntaggedBytes())
         } else {
             hdr.hash256()
         }
@@ -160,14 +163,14 @@ object CatchupFixtures {
     ): ByteArray {
         require(era in 1..7 && height > 0)
         require(era == 7 || (announcement == null && !certificate))
-        val parsed = transactions.map { CborSpans.parse(it).array().also { p -> require(p.size == 4) } }
+        val parsed = transactions.map { JormanagerCbor.decodeLedger(it).requireUntaggedArray().also { p -> require(p.size == 4) } }
         val body = if (era == 7) {
             array(array(transactions), if (certificate) array(bytes(byteArrayOf()), fixed(48, 9)) else nullValue, nullValue)
         } else {
             array(
-                array(parsed.map { it[0].bytes() }),
-                array(parsed.map { it[1].bytes() }),
-                map(parsed.mapIndexed { index, tx -> integer(index.toLong()) to tx[2].bytes() })
+                array(parsed.map { it[0].rawBytes() }),
+                array(parsed.map { it[1].rawBytes() }),
+                map(parsed.mapIndexed { index, tx -> integer(index.toLong()) to tx[2].rawBytes() })
             )
         }
         val vrf = array(fixed(64, 3), fixed(80, 4))
@@ -195,8 +198,8 @@ object CatchupFixtures {
         val result = if (era == 7) {
             array(header, body)
         } else {
-            val parts = CborSpans.parse(body).array().map { it.bytes() }
-            array(listOf(header) + parts + if (era >= 4) listOf(array(parsed.indices.filter { !parsed[it][3].boolean() }.map { integer(it.toLong()) })) else emptyList())
+            val parts = JormanagerCbor.decodeLedger(body).requireUntaggedArray().map { it.rawBytes() }
+            array(listOf(header) + parts + if (era >= 4) listOf(array(parsed.indices.filter { !parsed[it][3].requireUntaggedBoolean() }.map { integer(it.toLong()) })) else emptyList())
         }
         LedgerBlockDecoder.decode(era, result)
         return result

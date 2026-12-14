@@ -18,7 +18,10 @@ import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -76,7 +79,7 @@ class LeiosKeyService(
     private fun bytesFromEnvelope(value: String): ByteArray {
         val hex = json.readTree(value).path("cborHex").asString()
         require(hex.isNotEmpty() && hex.length % 2 == 0 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
-        return CborSpans.parse(hex.hexToByteArray()).payload()
+        return JormanagerCbor.decodeLedger(hex.hexToByteArray()).requireUntaggedBytes()
     }
 
     fun prepare(
@@ -173,12 +176,12 @@ class LeiosKeyService(
             )
             val certHex = json.readTree(connection.command(listOf("cat", "$directory/pool.cert"))).path("cborHex").asString()
             require(certHex.isNotEmpty() && certHex.length % 2 == 0 && certHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
-            val certificate = CborSpans.parse(certHex.hexToByteArray()).array()
-            require(certificate.size == 11 && certificate[0].integer().toInt() == 3)
-            val bls = certificate[3].array()
+            val certificate = JormanagerCbor.decodeLedger(certHex.hexToByteArray()).requireUntaggedArray()
+            require(certificate.size == 11 && certificate[0].requireUntaggedInteger().toInt() == 3)
+            val bls = certificate[3].requireUntaggedArray()
             require(bls.size == 2)
-            val public = bls[0].payload()
-            val proof = bls[1].payload()
+            val public = bls[0].requireUntaggedBytes()
+            val proof = bls[1].requireUntaggedBytes()
             require(DijkstraBlockDecoder.isValidBlsKeyAndProof(public, proof) && public.contentEquals(derived))
             require(request.publicKeyHex == null || request.publicKeyHex.equals(public.toHexString(), true))
             require(request.proofOfPossessionHex == null || request.proofOfPossessionHex.equals(proof.toHexString(), true))

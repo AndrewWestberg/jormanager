@@ -1,22 +1,23 @@
 package com.swiftmako.jormanager.model
 
-import com.swiftmako.jormanager.utils.CborSpan
+import com.swiftmako.jormanager.utils.hash256
 import java.math.BigInteger
+import technology.westberg.kotlinx.cbor.model.CborDataItem
 
-/** Byte spans retain the source buffer; callers must not mutate the input bytes. */
+/** Decoded CBOR items retain their wire slices; callers must not mutate the input bytes. */
 data class DecodedLedgerBlock(
-    val header: CborSpan,
-    val body: CborSpan,
+    val header: CborDataItem,
+    val body: CborDataItem,
     val transactions: List<DecodedTransactionBatch>,
-    val leiosCertificate: CborSpan?,
-    val perasCertificate: CborSpan?,
+    val leiosCertificate: CborDataItem?,
+    val perasCertificate: CborDataItem?,
     val headerDetails: DecodedDijkstraHeader? = null,
     val byronHeader: DecodedByronHeader? = null,
     val encoded: ByteArray,
 )
 
 data class DecodedTransactionBatch(
-    val raw: CborSpan,
+    val raw: CborDataItem,
     val parent: DecodedTransactionMember,
     val children: List<DecodedTransactionMember>,
     /** Null denotes submission, not a producer-confirmed success. */
@@ -29,10 +30,10 @@ data class DecodedTransactionBatch(
 
 data class DecodedTransactionMember(
     val bodyId: ByteArray,
-    val body: CborSpan,
-    val witnesses: CborSpan,
-    /** Null means absent; a CBOR null span records an explicitly present null. */
-    val auxiliaryData: CborSpan?,
+    val body: CborDataItem,
+    val witnesses: CborDataItem,
+    /** Null means absent; a CBOR null item records an explicitly present null. */
+    val auxiliaryData: CborDataItem?,
     val inputs: List<DecodedInput>,
     val outputs: List<DecodedOutput>,
     val collateralInputs: List<DecodedInput>,
@@ -47,7 +48,7 @@ data class DecodedTransactionMember(
     val mint: List<DecodedAsset>,
     val witnessData: DecodedWitnessData,
     val auxiliary: DecodedAuxiliaryData?,
-    val fields: Map<Int, CborSpan>,
+    val fields: Map<Int, CborDataItem>,
     val certificates: List<DecodedCertificate> = emptyList(),
     val votes: List<DecodedVote> = emptyList(),
     val proposals: List<DecodedProposal> = emptyList(),
@@ -67,12 +68,12 @@ data class DecodedAsset(
 )
 
 data class DecodedOutput(
-    val raw: CborSpan,
+    val raw: CborDataItem,
     val address: ByteArray,
     val coin: BigInteger,
     val assets: List<DecodedAsset>,
-    val datum: CborSpan?,
-    val referenceScript: CborSpan?,
+    val datum: CborDataItem?,
+    val referenceScript: CborDataItem?,
     val datumKind: Int? = null,
     val referenceScriptDetails: DecodedScript? = null
 )
@@ -91,30 +92,30 @@ data class DecodedAccountInterval(
 
 data class DecodedScript(
     val language: Int,
-    val raw: CborSpan
+    val raw: CborDataItem
 )
 
 data class DecodedRedeemer(
     val purpose: Int,
     val index: BigInteger,
-    val data: CborSpan,
+    val data: CborDataItem,
     val memory: BigInteger,
     val steps: BigInteger
 )
 
 data class DecodedWitnessData(
     val scripts: List<DecodedScript>,
-    val datums: List<CborSpan>,
+    val datums: List<CborDataItem>,
     val redeemers: List<DecodedRedeemer>
 )
 
 data class DecodedAuxiliaryData(
-    val metadata: CborSpan?,
+    val metadata: CborDataItem?,
     val scripts: List<DecodedScript>
 )
 
 data class DecodedDijkstraHeader(
-    val body: CborSpan,
+    val body: CborDataItem,
     val blockNumber: BigInteger,
     val slot: BigInteger,
     val previousHash: ByteArray?,
@@ -152,21 +153,21 @@ data class DecodedPoolParameters(
     val marginDenominator: BigInteger,
     val rewardAccount: ByteArray,
     val owners: List<ByteArray>,
-    val relays: CborSpan,
-    val metadata: CborSpan?
+    val relays: CborDataItem,
+    val metadata: CborDataItem?
 )
 
 data class DecodedCertificate(
-    val raw: CborSpan,
+    val raw: CborDataItem,
     val kind: Int,
     val credential: DecodedCredential? = null,
     val pool: ByteArray? = null,
     val amount: BigInteger? = null,
     val epoch: BigInteger? = null,
     val poolParameters: DecodedPoolParameters? = null,
-    val delegateRepresentative: CborSpan? = null,
+    val delegateRepresentative: CborDataItem? = null,
     val otherCredential: DecodedCredential? = null,
-    val anchor: CborSpan? = null
+    val anchor: CborDataItem? = null
 )
 
 data class DecodedVote(
@@ -175,16 +176,16 @@ data class DecodedVote(
     val actionTransactionId: ByteArray,
     val actionIndex: Int,
     val vote: Int,
-    val anchor: CborSpan?
+    val anchor: CborDataItem?
 )
 
 data class DecodedProposal(
-    val raw: CborSpan,
+    val raw: CborDataItem,
     val deposit: BigInteger,
     val rewardAccount: ByteArray,
     val actionKind: Int,
-    val action: CborSpan,
-    val anchor: CborSpan,
+    val action: CborDataItem,
+    val anchor: CborDataItem,
     val previousAction: DecodedGovernanceActionId? = null,
     val treasuryWithdrawals: List<DecodedAccountAmount> = emptyList(),
     val guardrailHash: ByteArray? = null,
@@ -192,8 +193,8 @@ data class DecodedProposal(
     val committeeAdded: List<DecodedCommitteeMember> = emptyList(),
     val quorumNumerator: BigInteger? = null,
     val quorumDenominator: BigInteger? = null,
-    val parameters: CborSpan? = null,
-    val constitution: CborSpan? = null,
+    val parameters: CborDataItem? = null,
+    val constitution: CborDataItem? = null,
     val protocolMajor: BigInteger? = null,
     val protocolMinor: BigInteger? = null
 )
@@ -208,7 +209,7 @@ data class DecodedByronHeader(
 
 data class DecodedRequiredGuard(
     val credential: DecodedCredential,
-    val datum: CborSpan?
+    val datum: CborDataItem?
 )
 
 data class DecodedGovernanceActionId(

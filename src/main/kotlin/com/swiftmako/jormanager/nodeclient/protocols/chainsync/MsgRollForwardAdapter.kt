@@ -1,21 +1,19 @@
 package com.swiftmako.jormanager.nodeclient.protocols.chainsync
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborReader
-import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
-import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.ByronBlockDecoder
-import com.swiftmako.jormanager.utils.CborSpans
 import com.muquit.libsodiumjna.SodiumLibrary
-import com.swiftmako.jormanager.ktx.elementToBigInteger
 import com.swiftmako.jormanager.ktx.elementToByteArray
 import com.swiftmako.jormanager.ktx.elementToHexString
 import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.ByronBlockDecoder
+import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
 import com.swiftmako.jormanager.utils.Blake2b
-import org.slf4j.LoggerFactory
+import com.swiftmako.jormanager.utils.JormanagerCbor
 import java.util.*
+import org.slf4j.LoggerFactory
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
 
 object MsgRollForwardAdapter {
     private val log by lazy { LoggerFactory.getLogger("MsgRollForwardAdapter") }
@@ -40,17 +38,17 @@ object MsgRollForwardAdapter {
             assert(MsgRollForward.MESSAGE_ID == cborArray.elementToLong(0))
 
             // parse wrappedHeader
-            val headerCborArray = cborArray.elementAt(1) as CborArray
-            val blockEra = headerCborArray.elementToBigInteger(0).longValueExact()
+            val headerCborArray = cborArray[1] as CborArray
+            val blockEra = headerCborArray.elementToLong(0)
             require(blockEra in 0L..ERA_DIJKSTRA) { "Unsupported block era: $blockEra" }
             if (blockEra == 0L) {
-                val nested = headerCborArray.elementAt(1) as CborArray
-                val context = nested.elementAt(0) as CborArray
+                val nested = headerCborArray[1] as CborArray
+                val context = nested[0] as CborArray
                 val tag = context.elementToLong(0)
                 require(tag == 0L || tag == 1L)
                 val header = ByronBlockDecoder.decodeHeader(nested.elementToByteArray(1), tag == 0L, requireNotNull(byronEpochSlots))
-                val tip = cborArray.elementAt(2) as CborArray
-                val point = tip.elementAt(0) as CborArray
+                val tip = cborArray[2] as CborArray
+                val point = tip[0] as CborArray
                 return Optional.of(
                     MsgRollForward(
                         header.blockNumber.longValueExact(),
@@ -70,8 +68,8 @@ object MsgRollForwardAdapter {
             if (blockEra == ERA_DIJKSTRA) {
                 val header = DijkstraBlockDecoder.decodeHeader(wrappedBlockHeaderBytes)
                 val blockVrf = header.vrfResult.toHexString()
-                val tip = cborArray.elementAt(2) as CborArray
-                val point = tip.elementAt(0) as CborArray
+                val tip = cborArray[2] as CborArray
+                val point = tip[0] as CborArray
                 return Optional.of(
                     MsgRollForward(
                         header.blockNumber.longValueExact(),
@@ -93,53 +91,42 @@ object MsgRollForwardAdapter {
 
             // unwrap the inner block header
             val blockHeaderCborArray =
-                CborReader.createFromByteArray(wrappedBlockHeaderBytes).readDataItem() as CborArray
-            val blockHeaderCborArrayInner = blockHeaderCborArray.elementAt(0) as CborArray
+                JormanagerCbor.protocolCodec.decodeFull(wrappedBlockHeaderBytes) as CborArray
+            val blockHeaderCborArrayInner = blockHeaderCborArray[0] as CborArray
             val blockNumber = blockHeaderCborArrayInner.elementToLong(0)
             val slotNumber = blockHeaderCborArrayInner.elementToLong(1)
 
-//            log.error("block: $blockNumber, slot: $slotNumber, cbor: ${cborArray.toCborByteArray().toHexString()}")
-
             val prevHash =
-                when (val prevHashElement = blockHeaderCborArrayInner.elementAt(2)) {
-                    is CborByteString -> prevHashElement.byteArrayValue()[0].toHexString()
+                when (val prevHashElement = blockHeaderCborArrayInner[2]) {
+                    is CborByteString -> prevHashElement.toByteArray().toHexString()
                     // might be cbor null if we launched without the byron era
                     else -> ""
                 }
             val nodeVkey = blockHeaderCborArrayInner.elementToHexString(3) // issuer_vkey
-//        val nodeVrfVkey = blockHeaderCborArrayInner.elementToHexString(4)
             val blockVrf: String
             val blockVrfProof: String
             val etaVrf: String
             val leaderVrf: String
             if (blockEra >= ERA_BABBAGE) {
                 // in babbage era, we share the blockVrf with both and eta and leader
-                val blockVrfCborArray = blockHeaderCborArrayInner.elementAt(5) as CborArray
+                val blockVrfCborArray = blockHeaderCborArrayInner[5] as CborArray
                 blockVrf = blockVrfCborArray.elementToHexString(0)
                 blockVrfProof = blockVrfCborArray.elementToHexString(1)
                 etaVrf = Blake2b.hash256(NONCE_VRF_HEADER + blockVrf.hexToByteArray()).toHexString()
                 leaderVrf = Blake2b.hash256(LEADER_VRF_HEADER + blockVrf.hexToByteArray()).toHexString()
             } else {
                 // in alonzo and earlier, we just read the separate eta and leader vrf values from the block
-                val nonceCborArray = blockHeaderCborArrayInner.elementAt(5) as CborArray
+                val nonceCborArray = blockHeaderCborArrayInner[5] as CborArray
                 etaVrf = nonceCborArray.elementToHexString(0)
-                val leaderCborArray = blockHeaderCborArrayInner.elementAt(6) as CborArray
+                val leaderCborArray = blockHeaderCborArrayInner[6] as CborArray
                 leaderVrf = leaderCborArray.elementToHexString(0)
                 blockVrf = leaderVrf
                 blockVrfProof = leaderCborArray.elementToHexString(1)
             }
-//        val blockSize = blockHeaderCborArrayInner.elementToLong(7)
-//        val blockBodyHash = blockHeaderCborArrayInner.elementToHexString(8)
-//        val poolOpcert = blockHeaderCborArrayInner.elementToHexString(9)
-//        val unknown1 = blockHeaderCborArrayInner.elementToLong(10)
-//        val kesPeriod = blockHeaderCborArrayInner.elementToLong(11)
-//        val unknown2 = blockHeaderCborArrayInner.elementToHexString(12) // someHashMaybeKesRelated
-//        val protocolMajorVersion = blockHeaderCborArrayInner.elementToLong(13)
-//        val protocolMinorVersion = blockHeaderCborArrayInner.elementToLong(14)
 
             // parse tip
-            val tipCborArray = cborArray.elementAt(2) as CborArray
-            val tipInfoCborArray = tipCborArray.elementAt(0) as CborArray
+            val tipCborArray = cborArray[2] as CborArray
+            val tipInfoCborArray = tipCborArray[0] as CborArray
             val tipSlot = tipInfoCborArray.elementToLong(0)
             val tipHash = tipInfoCborArray.elementToHexString(1)
             val tipBlockHeight = tipCborArray.elementToLong(1)

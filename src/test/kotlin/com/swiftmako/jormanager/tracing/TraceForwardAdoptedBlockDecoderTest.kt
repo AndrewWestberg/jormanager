@@ -1,12 +1,8 @@
 package com.swiftmako.jormanager.tracing
 
 import com.google.common.truth.Truth.assertThat
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborReader
-import com.google.iot.cbor.CborObject
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.tracing.fixtures.TraceForwardFixtures
+import com.swiftmako.jormanager.utils.JormanagerCbor
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -16,6 +12,10 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborInteger
 
 class TraceForwardAdoptedBlockDecoderTest {
     private val decoder = TraceForwardAdoptedBlockDecoder()
@@ -203,21 +203,21 @@ class TraceForwardAdoptedBlockDecoderTest {
             assertThat(frames.map { it.protocolId }).containsExactly(0, 1, 2, 3).inOrder()
 
             val handshake = frames[0].payload as CborArray
-            assertThat(handshake.toJsonString()).isEqualTo(expectedHandshakeProposal().toJsonString())
+            assertThat(handshake).isEqualTo(expectedHandshakeProposal())
 
             val metricsRequest = frames[1].payload as CborArray
-            assertThat((metricsRequest.elementAt(0) as CborInteger).longValue()).isEqualTo(0L)
-            val metricsRequestBody = metricsRequest.elementAt(1) as CborArray
-            assertThat((metricsRequestBody.elementAt(0) as CborInteger).longValue()).isEqualTo(1L)
+            assertThat((metricsRequest[0] as CborInteger).longValueExact()).isEqualTo(0L)
+            val metricsRequestBody = metricsRequest[1] as CborArray
+            assertThat((metricsRequestBody[0] as CborInteger).longValueExact()).isEqualTo(1L)
 
             val traceRequest = frames[2].payload as CborArray
-            assertThat(traceRequest.toJsonString()).isEqualTo(
-                CborReader.createFromByteArray(TraceForwardFixtures.msgTraceObjectsRequest(blocking = true, count = 25)).readDataItem().toJsonString()
+            assertThat(traceRequest).isEqualTo(
+                JormanagerCbor.decodeProtocol(TraceForwardFixtures.msgTraceObjectsRequest(blocking = true, count = 25))
             )
 
             val dataPointsRequest = frames[3].payload as CborArray
-            assertThat(dataPointsRequest.toJsonString()).isEqualTo(
-                CborReader.createFromByteArray(TraceForwardFixtures.msgDataPointsRequest()).readDataItem().toJsonString()
+            assertThat(dataPointsRequest).isEqualTo(
+                JormanagerCbor.decodeProtocol(TraceForwardFixtures.msgDataPointsRequest())
             )
         }
 
@@ -314,11 +314,11 @@ class TraceForwardAdoptedBlockDecoderTest {
             val payloadLength = headerBuffer.short.toInt() and 0xffff
             val payload = input.readNBytes(payloadLength)
             check(payload.size == payloadLength) { "Expected payload bytes for protocol $protocolId" }
-            remainingFrames += ObservedMuxFrame(protocolId, CborReader.createFromByteArray(payload).readDataItem())
+            remainingFrames += ObservedMuxFrame(protocolId, JormanagerCbor.decodeProtocol(payload))
         }
 
         return listOf(
-            ObservedMuxFrame(0, CborReader.createFromByteArray(handshakePayload).readDataItem())
+            ObservedMuxFrame(0, JormanagerCbor.decodeProtocol(handshakePayload))
         ) + remainingFrames
     }
 
@@ -334,43 +334,31 @@ class TraceForwardAdoptedBlockDecoderTest {
         return frame.array()
     }
 
-    private fun forwardingAcceptPayload(): ByteArray {
-        val buffer = ByteBuffer.allocate(64)
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(
-            CborArray.create().apply {
-                add(CborInteger.create(1L))
-                add(CborInteger.create(1L))
-                add(CborInteger.create(NETWORK_MAGIC))
+    private fun forwardingAcceptPayload(): ByteArray =
+        cborBytes {
+            array(3) {
+                int(1L)
+                int(1L)
+                int(NETWORK_MAGIC)
+            }
+        }
+
+    private fun expectedHandshakeProposal(): CborDataItem =
+        JormanagerCbor.decodeProtocol(
+            cborBytes {
+                array(2) {
+                    int(0L)
+                    map(1) {
+                        entry(1L) {
+                            int(NETWORK_MAGIC)
+                        }
+                    }
+                }
             }
         )
-        buffer.flip()
-        return ByteArray(buffer.remaining()).also { buffer.get(it) }
-    }
-
-    private fun expectedHandshakeProposal(): CborObject =
-        CborReader
-            .createFromByteArray(
-                ByteBuffer
-                    .allocate(64)
-                    .apply {
-                        CborWriter.createFromByteBuffer(this).writeDataItem(
-                            CborArray.create().apply {
-                                add(CborInteger.create(0L))
-                                add(
-                                    com.google.iot.cbor.CborMap.create(
-                                        mutableMapOf<CborObject, CborObject>(
-                                            CborInteger.create(1L) to CborInteger.create(NETWORK_MAGIC)
-                                        )
-                                    )
-                                )
-                            }
-                        )
-                        flip()
-                    }.let { buffer -> ByteArray(buffer.remaining()).also { buffer.get(it) } }
-            ).readDataItem()
 
     private data class ObservedMuxFrame(
         val protocolId: Int,
-        val payload: CborObject,
+        val payload: CborDataItem,
     )
 }

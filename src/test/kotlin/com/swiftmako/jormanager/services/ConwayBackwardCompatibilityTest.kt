@@ -27,7 +27,8 @@ import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.swiftmako.jormanager.tables.ChainInclusionsTable
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import technology.westberg.kotlinx.cbor.model.CborArray
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.mockk.every
@@ -275,8 +276,8 @@ class ConwayBackwardCompatibilityTest {
         for (era in listOf(4, 5)) {
             val member =
                 DijkstraBlockDecoder.member(
-                    body = CborSpans.parse(bodyBytes),
-                    witnesses = CborSpans.parse(witnessBytes),
+                    body = JormanagerCbor.decodeLedger(bodyBytes),
+                    witnesses = JormanagerCbor.decodeLedger(witnessBytes),
                     aux = null,
                     top = true,
                     era = era,
@@ -291,8 +292,8 @@ class ConwayBackwardCompatibilityTest {
         for (era in listOf(7)) {
             assertThrows(IllegalArgumentException::class.java) {
                 DijkstraBlockDecoder.member(
-                    body = CborSpans.parse(bodyBytes),
-                    witnesses = CborSpans.parse(witnessBytes),
+                    body = JormanagerCbor.decodeLedger(bodyBytes),
+                    witnesses = JormanagerCbor.decodeLedger(witnessBytes),
                     aux = null,
                     top = true,
                     era = era,
@@ -310,8 +311,8 @@ class ConwayBackwardCompatibilityTest {
             )
         assertThrows(IllegalArgumentException::class.java) {
             DijkstraBlockDecoder.member(
-                body = CborSpans.parse(simpleBody),
-                witnesses = CborSpans.parse(invalidDatumWitness),
+                body = JormanagerCbor.decodeLedger(simpleBody),
+                witnesses = JormanagerCbor.decodeLedger(invalidDatumWitness),
                 aux = null,
                 top = true,
                 era = 5,
@@ -866,8 +867,8 @@ class ConwayBackwardCompatibilityTest {
                 19 to emptyMap,
                 20 to cborTag(258, emptyArray),
             )
-        val emptyWitnesses = CborSpans.parse(emptyMap)
-        val conwayDecoded = DijkstraBlockDecoder.member(CborSpans.parse(conwayBodyBytes), emptyWitnesses, null, era = 6, top = true)
+        val emptyWitnesses = JormanagerCbor.decodeLedger(emptyMap)
+        val conwayDecoded = DijkstraBlockDecoder.member(JormanagerCbor.decodeLedger(conwayBodyBytes), emptyWitnesses, null, era = 6, top = true)
         assertThat(conwayDecoded.collateralInputs).isEmpty()
         assertThat(conwayDecoded.referenceInputs).isEmpty()
         assertThat(conwayDecoded.certificates).isEmpty()
@@ -877,7 +878,7 @@ class ConwayBackwardCompatibilityTest {
 
         // Dijkstra (era = 7) still rejects empty optional collections
         assertThrows(IllegalArgumentException::class.java) {
-            DijkstraBlockDecoder.member(CborSpans.parse(conwayBodyBytes), emptyWitnesses, null, era = 7, top = true)
+            DijkstraBlockDecoder.member(JormanagerCbor.decodeLedger(conwayBodyBytes), emptyWitnesses, null, era = 7, top = true)
         }
 
         // Pre-Conway (era = 5) allows duplicate metadata labels and duplicate withdrawal keys (last-value-wins)
@@ -899,9 +900,9 @@ class ConwayBackwardCompatibilityTest {
                 cborUint(674) + cborUint(2)
         val babbageDecoded =
             DijkstraBlockDecoder.member(
-                CborSpans.parse(babbageBodyBytes),
+                JormanagerCbor.decodeLedger(babbageBodyBytes),
                 emptyWitnesses,
-                CborSpans.parse(dupMetaMap),
+                JormanagerCbor.decodeLedger(dupMetaMap),
                 era = 5,
                 top = true,
             )
@@ -1023,10 +1024,7 @@ class ConwayBackwardCompatibilityTest {
             hash: ByteArray,
         ): com.swiftmako.jormanager.nodeclient.protocols.chainsync.MsgRollForward {
             val frame = CatchupFixtures.rollForward(6, block, height, hash, height)
-            val arr =
-                com.google.iot.cbor.CborReader
-                    .createFromByteArray(frame)
-                    .readDataItem() as com.google.iot.cbor.CborArray
+            val arr = JormanagerCbor.decodeProtocol(frame) as CborArray
             return com.swiftmako.jormanager.nodeclient.protocols.chainsync.MsgRollForwardAdapter
                 .fromCborArray(arr, 21600L)
                 .orElseThrow()
@@ -1104,8 +1102,8 @@ class ConwayBackwardCompatibilityTest {
             )
         val conwayMember =
             DijkstraBlockDecoder.member(
-                body = CborSpans.parse(simpleBody),
-                witnesses = CborSpans.parse(conwayWitnesses),
+                body = JormanagerCbor.decodeLedger(simpleBody),
+                witnesses = JormanagerCbor.decodeLedger(conwayWitnesses),
                 aux = null,
                 top = true,
                 era = 6,
@@ -1126,8 +1124,8 @@ class ConwayBackwardCompatibilityTest {
         // Dijkstra (era = 7) still rejects #6.258-tagged duplicate witnesses and duplicate redeemer pointers
         assertThrows(IllegalArgumentException::class.java) {
             DijkstraBlockDecoder.member(
-                body = CborSpans.parse(simpleBody),
-                witnesses = CborSpans.parse(conwayWitnesses),
+                body = JormanagerCbor.decodeLedger(simpleBody),
+                witnesses = JormanagerCbor.decodeLedger(conwayWitnesses),
                 aux = null,
                 top = true,
                 era = 7,
@@ -1137,12 +1135,12 @@ class ConwayBackwardCompatibilityTest {
         // 2. Shelley (era = 1) allowed >64-byte metadata strings; Allegra..Dijkstra (era >= 2) enforce <= 64 bytes
         val longBytes = ByteArray(80) { 0x61 }
         val longMetaMap = cborHead(5, 1) + cborUint(1) + cborBytes(longBytes)
-        val emptyWitnesses = CborSpans.parse(cborHead(5, 0))
+        val emptyWitnesses = JormanagerCbor.decodeLedger(cborHead(5, 0))
         val shelleyMember =
             DijkstraBlockDecoder.member(
-                body = CborSpans.parse(simpleBody),
+                body = JormanagerCbor.decodeLedger(simpleBody),
                 witnesses = emptyWitnesses,
-                aux = CborSpans.parse(longMetaMap),
+                aux = JormanagerCbor.decodeLedger(longMetaMap),
                 top = true,
                 era = 1,
             )
@@ -1151,9 +1149,9 @@ class ConwayBackwardCompatibilityTest {
         for (era in 2..7) {
             assertThrows(IllegalArgumentException::class.java) {
                 DijkstraBlockDecoder.member(
-                    body = CborSpans.parse(simpleBody),
+                    body = JormanagerCbor.decodeLedger(simpleBody),
                     witnesses = emptyWitnesses,
-                    aux = CborSpans.parse(longMetaMap),
+                    aux = JormanagerCbor.decodeLedger(longMetaMap),
                     top = true,
                     era = era,
                 )
@@ -1211,8 +1209,8 @@ class ConwayBackwardCompatibilityTest {
             )
         val decoded =
             DijkstraBlockDecoder.member(
-                body = CborSpans.parse(bodyBytes),
-                witnesses = CborSpans.parse(cborHead(5, 0)),
+                body = JormanagerCbor.decodeLedger(bodyBytes),
+                witnesses = JormanagerCbor.decodeLedger(cborHead(5, 0)),
                 aux = null,
                 top = true,
                 era = 7,
@@ -1245,8 +1243,8 @@ class ConwayBackwardCompatibilityTest {
             )
         assertThrows(IllegalArgumentException::class.java) {
             DijkstraBlockDecoder.member(
-                body = CborSpans.parse(badBody),
-                witnesses = CborSpans.parse(cborHead(5, 0)),
+                body = JormanagerCbor.decodeLedger(badBody),
+                witnesses = JormanagerCbor.decodeLedger(cborHead(5, 0)),
                 aux = null,
                 top = true,
                 era = 7,

@@ -18,6 +18,8 @@ import com.swiftmako.jormanager.tracing.TracingRawMetricValue
 import com.swiftmako.jormanager.tracing.TracingMetricDecoder
 import com.swiftmako.jormanager.tracing.TracingRawCaptureService
 import com.swiftmako.jormanager.tracing.fixtures.TraceForwardFixtures
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import technology.westberg.kotlinx.cbor.model.CborArray
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -532,21 +534,15 @@ class NodeMonitorTest {
         )
     }
 
-    private fun ByteArray.toDataPointsReply(): TraceForwardMessage.DataPointsReply =
-        ByteArrayInputStream(this).use { input ->
-            val payload = com.google.iot.cbor.CborReader
-                .createFromInputStream(input)
-                .readDataItem() as com.google.iot.cbor.CborArray
-            TraceForwardMessage.DataPointsReply(payload.elementAt(1) as com.google.iot.cbor.CborArray)
-        }
+    private fun ByteArray.toDataPointsReply(): TraceForwardMessage.DataPointsReply {
+        val payload = JormanagerCbor.decodeProtocol(this) as CborArray
+        return TraceForwardMessage.DataPointsReply(payload[1] as CborArray)
+    }
 
-    private fun ByteArray.toTraceObjectsReply(): TraceForwardMessage.TraceObjectsReply =
-        ByteArrayInputStream(this).use { input ->
-            val payload = com.google.iot.cbor.CborReader
-                .createFromInputStream(input)
-                .readDataItem() as com.google.iot.cbor.CborArray
-            TraceForwardMessage.TraceObjectsReply(payload.elementAt(1) as com.google.iot.cbor.CborArray)
-        }
+    private fun ByteArray.toTraceObjectsReply(): TraceForwardMessage.TraceObjectsReply {
+        val payload = JormanagerCbor.decodeProtocol(this) as CborArray
+        return TraceForwardMessage.TraceObjectsReply(payload[1] as CborArray)
+    }
 
     private fun rawCaptureService(node: Node): TracingRawCaptureService =
         requireNotNull(node.id).let { nodeId ->

@@ -1,13 +1,12 @@
 package com.swiftmako.jormanager.tracing.fixtures
 
 import com.google.common.truth.Truth.assertThat
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborReader
 import com.swiftmako.jormanager.tracing.NodeStateDataPointDecoder
-import java.io.ByteArrayInputStream
+import com.swiftmako.jormanager.utils.JormanagerCbor
 import org.json.JSONObject
 import org.junit.jupiter.api.Test
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
 
 class TraceForwardFixturesTest {
     @Test
@@ -15,16 +14,16 @@ class TraceForwardFixturesTest {
         val payload = TraceForwardFixtures.msgDataPointsRequest()
         val pinnedPayload = TraceForwardFixtures.pinnedNodeStateRequest()
         val request = payload.readSingleCborArray()
-        val names = request.elementAt(1) as CborArray
+        val names = request[1] as CborArray
 
         assertThat(payload.toHex()).isEqualTo(pinnedPayload.toHex())
-        assertThat(request.size()).isEqualTo(2)
-        assertThat(request.elementAt(0).toJsonString()).isEqualTo("1")
-        assertThat(names.size()).isEqualTo(NodeStateDataPointDecoder.REQUESTED_NAMES.size)
-        assertThat(List(names.size()) { index -> names.elementAt(index).toJsonString().trim('"') })
+        assertThat(request.size).isEqualTo(2)
+        assertThat(request[0].toDiagnosticString()).isEqualTo("1")
+        assertThat(names.size).isEqualTo(NodeStateDataPointDecoder.REQUESTED_NAMES.size)
+        assertThat(List(names.size) { index -> names[index].toDiagnosticString().trim('"') })
             .containsExactlyElementsIn(NodeStateDataPointDecoder.REQUESTED_NAMES)
             .inOrder()
-        assertThat(List(names.size()) { index -> names.elementAt(index).toJsonString().trim('"') })
+        assertThat(List(names.size) { index -> names[index].toDiagnosticString().trim('"') })
             .contains(NodeStateDataPointDecoder.KEY_NODE_STARTUP_INFO)
     }
 
@@ -34,11 +33,11 @@ class TraceForwardFixturesTest {
         val request = payload.readSingleCborArray()
 
         assertThat(payload.toHex()).isEqualTo("8301f582001819")
-        assertThat(request.size()).isEqualTo(3)
-        assertThat(request.elementAt(0).toJsonString()).isEqualTo("1")
-        assertThat(request.elementAt(1).toJsonString()).isEqualTo("true")
-        assertThat((request.elementAt(2) as CborArray).elementAt(0).toJsonString()).isEqualTo("0")
-        assertThat((request.elementAt(2) as CborArray).elementAt(1).toJsonString()).isEqualTo("25")
+        assertThat(request.size).isEqualTo(3)
+        assertThat(request[0].toDiagnosticString()).isEqualTo("1")
+        assertThat(request[1].toDiagnosticString()).isEqualTo("true")
+        assertThat((request[2] as CborArray)[0].toDiagnosticString()).isEqualTo("0")
+        assertThat((request[2] as CborArray)[1].toDiagnosticString()).isEqualTo("25")
     }
 
     @Test
@@ -47,22 +46,22 @@ class TraceForwardFixturesTest {
         val reply = payload.readSingleCborArray()
 
         assertThat(payload.toHex()).isEqualTo("820380")
-        assertThat(reply.size()).isEqualTo(2)
-        assertThat(reply.elementAt(0).toJsonString()).isEqualTo("3")
-        assertThat((reply.elementAt(1) as CborArray).size()).isEqualTo(0)
+        assertThat(reply.size).isEqualTo(2)
+        assertThat(reply[0].toDiagnosticString()).isEqualTo("3")
+        assertThat((reply[1] as CborArray).size).isEqualTo(0)
     }
 
     @Test
     fun msgTraceObjectsReplyBuildsNonEmptyCborShape() {
         val payload = TraceForwardFixtures.msgTraceObjectsReply(TraceForwardFixtures.adoptedBlockTraceObject())
         val reply = payload.readSingleCborArray()
-        val traceObjects = reply.elementAt(1) as CborArray
+        val traceObjects = reply[1] as CborArray
 
-        assertThat(reply.size()).isEqualTo(2)
-        assertThat(reply.elementAt(0).toJsonString()).isEqualTo("3")
-        assertThat(traceObjects.size()).isEqualTo(1)
-        assertThat(traceObjects.elementAt(0).toJsonString()).contains("\\\"ns\\\"")
-        assertThat(traceObjects.elementAt(0).toJsonString()).contains("Forge.Loop.AdoptedBlock")
+        assertThat(reply.size).isEqualTo(2)
+        assertThat(reply[0].toDiagnosticString()).isEqualTo("3")
+        assertThat(traceObjects.size).isEqualTo(1)
+        assertThat(traceObjects[0].toDiagnosticString()).contains("\\\"ns\\\"")
+        assertThat(traceObjects[0].toDiagnosticString()).contains("Forge.Loop.AdoptedBlock")
     }
 
     @Test
@@ -70,17 +69,17 @@ class TraceForwardFixturesTest {
         val payload = TraceForwardFixtures.msgDataPointsReply(*TraceForwardFixtures.fullNodeStateDataPoints().toTypedArray())
         val pinnedPayload = TraceForwardFixtures.pinnedNodeStateReply()
         val reply = payload.readSingleCborArray()
-        val dataPoints = reply.elementAt(1) as CborArray
-        val first = dataPoints.elementAt(0) as CborArray
-        val maybeValue = first.elementAt(1) as CborArray
+        val dataPoints = reply[1] as CborArray
+        val first = dataPoints[0] as CborArray
+        val maybeValue = first[1] as CborArray
 
         assertThat(payload.toHex()).isEqualTo(pinnedPayload.toHex())
-        assertThat(reply.size()).isEqualTo(2)
-        assertThat(reply.elementAt(0).toJsonString()).isEqualTo("3")
-        assertThat(dataPoints.size()).isEqualTo(TraceForwardFixtures.fullNodeStateDataPoints().size)
-        assertThat(first.elementAt(0).toJsonString()).isEqualTo("\"connectionManager.outgoingConns\"")
-        assertThat(maybeValue.size()).isEqualTo(1)
-        assertThat((maybeValue.elementAt(0) as CborByteString).byteArrayValue()[0].decodeToString()).isEqualTo("12")
+        assertThat(reply.size).isEqualTo(2)
+        assertThat(reply[0].toDiagnosticString()).isEqualTo("3")
+        assertThat(dataPoints.size).isEqualTo(TraceForwardFixtures.fullNodeStateDataPoints().size)
+        assertThat(first[0].toDiagnosticString()).isEqualTo("\"connectionManager.outgoingConns\"")
+        assertThat(maybeValue.size).isEqualTo(1)
+        assertThat((maybeValue[0] as CborByteString).toByteArray().decodeToString()).isEqualTo("12")
     }
 
     @Test
@@ -89,8 +88,8 @@ class TraceForwardFixturesTest {
         val done = payload.readSingleCborArray()
 
         assertThat(payload.toHex()).isEqualTo("8102")
-        assertThat(done.size()).isEqualTo(1)
-        assertThat(done.elementAt(0).toJsonString()).isEqualTo("2")
+        assertThat(done.size).isEqualTo(1)
+        assertThat(done[0].toDiagnosticString()).isEqualTo("2")
     }
 
     @Test
@@ -132,19 +131,19 @@ class TraceForwardFixturesTest {
         val malformedReply = TraceForwardFixtures.malformedNodeStateScalarReply().readSingleCborArray()
         val overflowingReply = TraceForwardFixtures.overflowingNodeStateReply().readSingleCborArray()
 
-        assertThat((missingReply.elementAt(1) as CborArray).size()).isEqualTo(7)
-        assertThat((((nothingReply.elementAt(1) as CborArray).elementAt(5) as CborArray).elementAt(1) as CborArray).size()).isEqualTo(0)
+        assertThat((missingReply[1] as CborArray).size).isEqualTo(7)
+        assertThat((((nothingReply[1] as CborArray)[5] as CborArray)[1] as CborArray).size).isEqualTo(0)
         assertThat(
             (
-                ((((malformedReply.elementAt(1) as CborArray).elementAt(4) as CborArray).elementAt(1) as CborArray).elementAt(0) as CborByteString)
-                    .byteArrayValue()[0]
+                ((((malformedReply[1] as CborArray)[4] as CborArray)[1] as CborArray)[0] as CborByteString)
+                    .toByteArray()
                     .decodeToString()
             )
         ).isEqualTo("\"oops\"")
         assertThat(
             (
-                ((((overflowingReply.elementAt(1) as CborArray).elementAt(0) as CborArray).elementAt(1) as CborArray).elementAt(0) as CborByteString)
-                    .byteArrayValue()[0]
+                ((((overflowingReply[1] as CborArray)[0] as CborArray)[1] as CborArray)[0] as CborByteString)
+                    .toByteArray()
                     .decodeToString()
             )
         ).isEqualTo("2147483648")
@@ -160,10 +159,7 @@ class TraceForwardFixturesTest {
         )
     }
 
-    private fun ByteArray.readSingleCborArray(): CborArray =
-        ByteArrayInputStream(this).use { input ->
-            CborReader.createFromInputStream(input).readDataItem() as CborArray
-        }
+    private fun ByteArray.readSingleCborArray(): CborArray = JormanagerCbor.decodeProtocol(this) as CborArray
 
     private fun ByteArray.toHex(): String = joinToString(separator = "") { "%02x".format(it) }
 }

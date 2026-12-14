@@ -16,7 +16,10 @@ import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.swiftmako.jormanager.spring.config.JdkBackedRestClientBuilder
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.math.BigInteger
 import java.net.URI
 import java.time.Duration
@@ -336,10 +339,14 @@ class PoolRegistrationCertificateBuilder(
             if (era == "dijkstra") {
                 val certHex = json.readTree(connection.commandArgs(listOf("cat", cert))).path("cborHex").asString()
                 require(certHex.matches(Regex("[0-9a-fA-F]+")) && certHex.length % 2 == 0)
-                val parts = CborSpans.parse(certHex.hexToByteArray()).array()
-                require(parts.size == 11 && parts[0].integer() == BigInteger.valueOf(3))
-                val bls = parts[3].array()
-                require(bls.size == 2 && bls[0].payload().toHexString().equals(desiredPublic, true) && bls[1].payload().toHexString().equals(expectedProof, true)) { "Generated BLS proof does not match selected key" }
+                val parts = JormanagerCbor.decodeLedger(certHex.hexToByteArray()).requireUntaggedArray()
+                require(parts.size == 11 && parts[0].requireUntaggedInteger() == BigInteger.valueOf(3))
+                val bls = parts[3].requireUntaggedArray()
+                require(
+                    bls.size == 2 &&
+                        bls[0].requireUntaggedBytes().toHexString().equals(desiredPublic, true) &&
+                        bls[1].requireUntaggedBytes().toHexString().equals(expectedProof, true),
+                ) { "Generated BLS proof does not match selected key" }
             }
             val deposit = BigInteger.ZERO
             return Result(cert, listOf(pool.coreSKeyId) + ownerSigningIds, desiredPublic, deposit, cleanup, selectedOwnerIds, resolvedRewardId)

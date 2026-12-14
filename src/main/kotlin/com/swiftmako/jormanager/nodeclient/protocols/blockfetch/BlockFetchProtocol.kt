@@ -1,8 +1,6 @@
 package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborReader
 import com.swiftmako.jormanager.ktx.elementToByteArray
 import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.ktx.hexToByteArray
@@ -10,23 +8,26 @@ import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.NetworkChainSession
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
-import com.swiftmako.jormanager.utils.CborSpans
-import java.io.ByteArrayInputStream
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.rawBytes
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.nio.ByteBuffer
 import java.util.Locale
 import kotlin.math.floor
-import org.slf4j.LoggerFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import org.slf4j.LoggerFactory
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 /** Fetches exactly the headers delivered on this connection, never from a global tip. */
 class BlockFetchProtocol(
@@ -150,67 +151,64 @@ class BlockFetchProtocol(
     }
 
     override fun receiveData(payload: ByteBuffer) {
-        ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { stream ->
-            val reader = CborReader.createFromInputStream(stream)
-            while (stream.available() > 0) {
-                val message = reader.readDataItem() as CborArray
-                val id = message.elementToLong(0)
-                when (state) {
-                    State.Busy -> when (id) {
-                        MsgStartBatch.MESSAGE_ID -> synchronized(wireLock) {
-                            if (current != null) state = State.Streaming
-                        }
-                        MsgNoBlocks.MESSAGE_ID -> transfer { requests ->
-                            Result.failure(
-                                IllegalStateException(
-                                    "Requested block range unavailable at ${requests.first().point}..${requests.last().point}"
-                                )
+        while (payload.hasRemaining()) {
+            val message = JormanagerCbor.protocolCodec.decodeFirst(payload) as CborArray
+            val id = message.elementToLong(0)
+            when (state) {
+                State.Busy -> when (id) {
+                    MsgStartBatch.MESSAGE_ID -> synchronized(wireLock) {
+                        if (current != null) state = State.Streaming
+                    }
+                    MsgNoBlocks.MESSAGE_ID -> transfer { requests ->
+                        Result.failure(
+                            IllegalStateException(
+                                "Requested block range unavailable at ${requests.first().point}..${requests.last().point}"
                             )
-                        }
-                        else -> error("Unexpected block fetch message $id")
+                        )
                     }
-                    State.Streaming -> when (id) {
-                        MsgBlock.MESSAGE_ID -> {
-                            val activeBatch = synchronized(wireLock) {
-                                val requests = current ?: return@synchronized null
-                                check(receivedCount < requests.size) {
-                                    "More blocks returned than requested (${requests.size})"
-                                }
-                                receivedCount++
-                                requests
-                            } ?: continue
-                            if (activeBatch.first().generation == session.generation) {
-                                val encoded = message.elementToByteArray(1)
-                                val envelope = CborSpans.parse(encoded).array()
-                                require(envelope.size == 2) { "Invalid Cardano block envelope" }
-                                // Cardano's disk-compatible block tags reserve 0 and 1 for Byron blocks.
-                                val tag = envelope[0].integer().intValueExact()
-                                require(tag in 0..8) { "Unknown Cardano block tag $tag" }
-                                val era = if (tag < 2) 0 else tag - 1
-                                val block = if (era == 0) encoded else envelope[1].bytes()
-                                synchronized(wireLock) {
-                                    if (current === activeBatch) pending.add(era to block)
-                                }
-                            }
-                        }
-                        MsgBatchDone.MESSAGE_ID -> transfer { requests ->
-                            when {
-                                receivedCount != requests.size ->
-                                    Result.failure(
-                                        IllegalStateException(
-                                            "Truncated block batch at ${requests[receivedCount].point}: expected ${requests.size}, received $receivedCount"
-                                        )
-                                    )
-                                requests.first().generation != session.generation -> Result.success(emptyList())
-                                pending.size != requests.size -> Result.success(emptyList())
-                                else -> Result.success(pending.toList())
-                            }
-                        }
-                        else -> error("Unexpected streaming block fetch message $id")
-                    }
-                    State.Done -> return
-                    else -> error("Unexpected block fetch response in $state")
+                    else -> error("Unexpected block fetch message $id")
                 }
+                State.Streaming -> when (id) {
+                    MsgBlock.MESSAGE_ID -> {
+                        val activeBatch = synchronized(wireLock) {
+                            val requests = current ?: return@synchronized null
+                            check(receivedCount < requests.size) {
+                                "More blocks returned than requested (${requests.size})"
+                            }
+                            receivedCount++
+                            requests
+                        } ?: continue
+                        if (activeBatch.first().generation == session.generation) {
+                            val encoded = message.elementToByteArray(1)
+                            val envelope = JormanagerCbor.decodeLedger(encoded).requireUntaggedArray()
+                            require(envelope.size == 2) { "Invalid Cardano block envelope" }
+                            // Cardano's disk-compatible block tags reserve 0 and 1 for Byron blocks.
+                            val tag = envelope[0].requireUntaggedInteger().intValueExact()
+                            require(tag in 0..8) { "Unknown Cardano block tag $tag" }
+                            val era = if (tag < 2) 0 else tag - 1
+                            val block = if (era == 0) encoded else envelope[1].rawBytes()
+                            synchronized(wireLock) {
+                                if (current === activeBatch) pending.add(era to block)
+                            }
+                        }
+                    }
+                    MsgBatchDone.MESSAGE_ID -> transfer { requests ->
+                        when {
+                            receivedCount != requests.size ->
+                                Result.failure(
+                                    IllegalStateException(
+                                        "Truncated block batch at ${requests[receivedCount].point}: expected ${requests.size}, received $receivedCount"
+                                    )
+                                )
+                            requests.first().generation != session.generation -> Result.success(emptyList())
+                            pending.size != requests.size -> Result.success(emptyList())
+                            else -> Result.success(pending.toList())
+                        }
+                    }
+                    else -> error("Unexpected streaming block fetch message $id")
+                }
+                State.Done -> return
+                else -> error("Unexpected block fetch response in $state")
             }
         }
     }

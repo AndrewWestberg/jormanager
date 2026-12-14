@@ -1,18 +1,12 @@
 package com.swiftmako.jormanager.tracing.forwarding
 
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborObject
-import com.google.iot.cbor.CborReader
-import com.google.iot.cbor.CborTextString
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.tracing.TraceForwardMessage
 import com.swiftmako.jormanager.tracing.TracingRawMetricValue
-import java.io.ByteArrayInputStream
-import java.io.IOException
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.writeCbor
 import java.nio.ByteBuffer
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.ZERO
@@ -21,6 +15,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborInteger
+import technology.westberg.kotlinx.cbor.model.CborTextString
 
 sealed interface ForwardingMetricsRequest {
     data object GetAllMetrics : ForwardingMetricsRequest
@@ -97,54 +95,51 @@ class ForwardingMetricsProtocol(
         if (state == State.Done) return
         if (state != State.Reply) error("receiveData() invalid in state $state")
 
-        ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { byteStream ->
-            val cborArray = CborReader.createFromInputStream(byteStream).readDataItem() as? CborArray
-                ?: error("Expected metrics reply array")
-            when ((cborArray.elementAt(0) as? CborInteger)?.longValue()) {
-                MSG_METRICS_REPLY_ID -> {
-                    _messages.trySend(
-                        TraceForwardMessage.MetricsReply(
-                            metrics = decodeMetrics(cborArray.elementAt(1)),
-                            rawJson = cborArray.toJsonString(),
-                        )
+        val cborArray = JormanagerCbor.permissiveProtocolCodec.decodeFirst(payload) as? CborArray
+            ?: error("Expected metrics reply array")
+        when ((cborArray[0] as? CborInteger)?.longValueOrNull()) {
+            MSG_METRICS_REPLY_ID -> {
+                _messages.trySend(
+                    TraceForwardMessage.MetricsReply(
+                        metrics = decodeMetrics(cborArray[1]),
+                        rawJson = cborArray.toDiagnosticString(includeEncodingIndicators = false),
                     )
-                    scheduleNextRequest()
-                    state = if (singleReplyMode) State.DoneToSend else State.Request
-                }
-
-                else -> error("Unexpected metrics message id")
+                )
+                scheduleNextRequest()
+                state = if (singleReplyMode) State.DoneToSend else State.Request
             }
+
+            else -> error("Unexpected metrics message id")
         }
     }
 
     private fun buildRequest(buffer: ByteBuffer) {
-        val payload =
+        buffer.writeCbor {
             when (request) {
-                ForwardingMetricsRequest.GetAllMetrics -> CborArray.create().apply {
-                    add(CborInteger.create(MSG_REQUEST_ID))
-                    add(CborInteger.create(GET_ALL_METRICS_REQUEST_ID))
+                ForwardingMetricsRequest.GetAllMetrics -> array(2) {
+                    int(MSG_REQUEST_ID)
+                    int(GET_ALL_METRICS_REQUEST_ID)
                 }
 
-                is ForwardingMetricsRequest.GetMetrics -> CborArray.create().apply {
-                    add(CborInteger.create(MSG_REQUEST_ID))
-                    add(
-                        CborArray.create().apply {
-                            add(CborInteger.create(GET_METRICS_REQUEST_ID))
-                            add(
-                                CborArray.create().apply {
-                                    request.names.forEach { add(CborTextString.create(it)) }
-                                }
-                            )
+                is ForwardingMetricsRequest.GetMetrics -> array(2) {
+                    int(MSG_REQUEST_ID)
+                    array(2) {
+                        int(GET_METRICS_REQUEST_ID)
+                        array(request.names.size) {
+                            request.names.forEach { text(it) }
                         }
-                    )
+                    }
                 }
             }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        }
     }
 
     private fun buildDone(buffer: ByteBuffer) {
-        val payload = CborArray.create().apply { add(CborInteger.create(MSG_DONE_ID)) }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        buffer.writeCbor {
+            array(1) {
+                int(MSG_DONE_ID)
+            }
+        }
     }
 
     private suspend fun delayUntilNextRequest() {
@@ -159,40 +154,40 @@ class ForwardingMetricsProtocol(
         nextRequestAtNanos = if (pollInterval == ZERO) null else System.nanoTime() + pollInterval.inWholeNanoseconds
     }
 
-    private fun decodeMetrics(item: CborObject): Map<String, TracingRawMetricValue> {
+    private fun decodeMetrics(item: CborDataItem): Map<String, TracingRawMetricValue> {
         val array = item as? CborArray ?: return emptyMap()
         val metricsArray =
             when {
-                array.size() == 2 && (array.elementAt(0) as? CborInteger)?.longValue() == RESPONSE_METRICS_TAG -> {
-                    array.elementAt(1) as? CborArray ?: return emptyMap()
+                array.size == 2 && (array[0] as? CborInteger)?.longValueOrNull() == RESPONSE_METRICS_TAG -> {
+                    array[1] as? CborArray ?: return emptyMap()
                 }
 
                 else -> array
             }
 
         val metrics = linkedMapOf<String, TracingRawMetricValue>()
-        for (index in 0 until metricsArray.size()) {
-            val pair = metricsArray.elementAt(index) as? CborArray ?: continue
-            if (pair.size() < 2) {
+        for (index in 0 until metricsArray.size) {
+            val pair = metricsArray[index] as? CborArray ?: continue
+            if (pair.size < 2) {
                 continue
             }
-            val name = (pair.elementAt(0) as? CborTextString)?.stringValue() ?: continue
-            val value = decodeMetricValue(pair.elementAt(1)) ?: continue
+            val name = (pair[0] as? CborTextString)?.value ?: continue
+            val value = decodeMetricValue(pair[1]) ?: continue
             metrics[name] = value
         }
         return metrics
     }
 
-    private fun decodeMetricValue(item: CborObject): TracingRawMetricValue? {
+    private fun decodeMetricValue(item: CborDataItem): TracingRawMetricValue? {
         val valueArray = item as? CborArray ?: return null
-        if (valueArray.size() != 2) {
+        if (valueArray.size != 2) {
             return null
         }
 
-        return when ((valueArray.elementAt(0) as? CborInteger)?.longValue()) {
-            COUNTER_TAG -> TracingRawMetricValue.Counter((valueArray.elementAt(1) as? CborInteger)?.longValue() ?: return null)
-            INT_GAUGE_TAG -> TracingRawMetricValue.IntGauge((valueArray.elementAt(1) as? CborInteger)?.longValue() ?: return null)
-            LABEL_TAG -> TracingRawMetricValue.Label((valueArray.elementAt(1) as? CborTextString)?.stringValue() ?: return null)
+        return when ((valueArray[0] as? CborInteger)?.longValueOrNull()) {
+            COUNTER_TAG -> TracingRawMetricValue.Counter((valueArray[1] as? CborInteger)?.longValueOrNull() ?: return null)
+            INT_GAUGE_TAG -> TracingRawMetricValue.IntGauge((valueArray[1] as? CborInteger)?.longValueOrNull() ?: return null)
+            LABEL_TAG -> TracingRawMetricValue.Label((valueArray[1] as? CborTextString)?.value ?: return null)
             else -> null
         }
     }

@@ -2,9 +2,16 @@ package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 
 import com.swiftmako.jormanager.model.*
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpan
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.hash256
+import com.swiftmako.jormanager.utils.rawBytes
+import com.swiftmako.jormanager.utils.requireOutermostTag
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedUnsigned
 import java.math.BigInteger
+import technology.westberg.kotlinx.cbor.model.CborDataItem
 
 /** Byron's epoch-relative slots require the selected network's genesis epochSlots. */
 object ByronBlockDecoder {
@@ -13,44 +20,44 @@ object ByronBlockDecoder {
         epochSlots: Long
     ): DecodedLedgerBlock {
         require(epochSlots > 0)
-        val root = CborSpans.parse(bytes).array()
+        val root = JormanagerCbor.decodeLedger(bytes).requireUntaggedArray()
         require(root.size == 2)
         val tag = uint(root[0]).toInt()
         require(tag == 0 || tag == 1)
         val boundary = tag == 0
-        val block = root[1].array()
+        val block = root[1].requireUntaggedArray()
         require(block.size == 3)
         val detail = header(block[0], boundary, epochSlots)
-        if (boundary) block[1].array()
+        if (boundary) block[1].requireUntaggedArray()
         val transactions = if (boundary) {
             emptyList()
         } else {
-            val body = block[1].array()
+            val body = block[1].requireUntaggedArray()
             require(body.size == 4)
-            body[0].array().map { item ->
-                val txaux = item.array()
+            body[0].requireUntaggedArray().map { item ->
+                val txaux = item.requireUntaggedArray()
                 require(txaux.size == 2)
-                val tx = txaux[0].array()
+                val tx = txaux[0].requireUntaggedArray()
                 require(tx.size == 3)
-                val inputs = tx[0].array().map { input ->
-                    val p = input.array()
+                val inputs = tx[0].requireUntaggedArray().map { input ->
+                    val p = input.requireUntaggedArray()
                     require(p.size == 2 && uint(p[0]) == BigInteger.ZERO) { "Unsupported Byron input variant" }
-                    val embedded = CborSpans.parse(bytes(p[1].tagged(24), null)).array()
+                    val embedded = JormanagerCbor.decodeLedger(bytes(p[1].requireOutermostTag(24), null)).requireUntaggedArray()
                     require(embedded.size == 2)
                     val ix = uint(embedded[1])
                     require(ix <= BigInteger.valueOf(65535))
                     DecodedInput(bytes(embedded[0], 32), ix.toInt())
                 }
-                val outputs = tx[1].array().map { output ->
-                    val p = output.array()
+                val outputs = tx[1].requireUntaggedArray().map { output ->
+                    val p = output.requireUntaggedArray()
                     require(p.size == 2)
-                    val address = p[0].bytes()
+                    val address = p[0].rawBytes()
                     GenesisLedgerDecoder.validateByronAddress(address)
                     DecodedOutput(output, address, uint(p[1]), emptyList(), null, null)
                 }
                 require(inputs.isNotEmpty() && outputs.isNotEmpty())
-                tx[2].entries()
-                txaux[1].array()
+                tx[2].requireUntaggedEntries()
+                txaux[1].requireUntaggedArray()
                 val member = DecodedTransactionMember(
                     txaux[0].hash256(),
                     txaux[0],
@@ -83,18 +90,18 @@ object ByronBlockDecoder {
         bytes: ByteArray,
         boundary: Boolean,
         epochSlots: Long
-    ): DecodedByronHeader = header(CborSpans.parse(bytes), boundary, epochSlots)
+    ): DecodedByronHeader = header(JormanagerCbor.decodeLedger(bytes), boundary, epochSlots)
 
     private fun header(
-        raw: CborSpan,
+        raw: CborDataItem,
         boundary: Boolean,
         epochSlots: Long
     ): DecodedByronHeader {
         require(epochSlots > 0)
-        val h = raw.array()
+        val h = raw.requireUntaggedArray()
         require(h.size == 5)
         val previous = bytes(h[1], 32)
-        val consensus = h[3].array()
+        val consensus = h[3].requireUntaggedArray()
         val epoch: BigInteger
         val relative: BigInteger
         val difficulty: BigInteger
@@ -102,32 +109,26 @@ object ByronBlockDecoder {
             require(consensus.size == 2)
             epoch = uint(consensus[0])
             relative = BigInteger.ZERO
-            difficulty = uint(consensus[1].array().single())
+            difficulty = uint(consensus[1].requireUntaggedArray().single())
         } else {
             require(consensus.size == 4)
-            val slot = consensus[0].array()
+            val slot = consensus[0].requireUntaggedArray()
             require(slot.size == 2)
             epoch = uint(slot[0])
             relative = uint(slot[1])
             require(relative < BigInteger.valueOf(epochSlots))
-            difficulty = uint(consensus[2].array().single())
+            difficulty = uint(consensus[2].requireUntaggedArray().single())
         }
         val absoluteSlot = epoch.multiply(BigInteger.valueOf(epochSlots)).add(relative)
         val tag = if (boundary) 0 else 1
-        val headerHash = Blake2b.hash256(byteArrayOf(0x82.toByte(), tag.toByte()), raw.bytes())
+        val headerHash = Blake2b.hash256(byteArrayOf(0x82.toByte(), tag.toByte()), raw.rawBytes())
         return DecodedByronHeader(boundary, headerHash, previous, difficulty, absoluteSlot)
     }
 
-    private fun uint(span: CborSpan): BigInteger {
-        require(span.major == 0)
-        return span.integer()
-    }
+    private fun uint(item: CborDataItem): BigInteger = item.requireUntaggedUnsigned()
 
     private fun bytes(
-        span: CborSpan,
+        item: CborDataItem,
         size: Int?
-    ): ByteArray {
-        require(span.major == 2)
-        return span.payload().also { require(size == null || it.size == size) }
-    }
+    ): ByteArray = item.requireUntaggedBytes().also { require(size == null || it.size == size) }
 }

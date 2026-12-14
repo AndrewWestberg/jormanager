@@ -52,7 +52,7 @@ class TracingBlockMessageSink(
         }
         tracingRuntimeProfiler.recordBlockBatchProcessing(
             nodeId = nodeId,
-            traceObjectCount = batch.traceObjects.size(),
+            traceObjectCount = batch.traceObjects.size,
             blockEventCount = decodedEvents.size,
             decodeNanos = decodeNanos,
             persistNanos = System.nanoTime() - persistStartedAt,

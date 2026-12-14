@@ -1,12 +1,13 @@
 package com.swiftmako.jormanager.tracing
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborTextString
+import com.swiftmako.jormanager.utils.rawByteLength
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import org.springframework.stereotype.Component
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborTextString
 
 sealed interface TracingRawMetricValue {
     data class Counter(
@@ -111,13 +112,13 @@ class TracingRawCaptureService(
                     )
                 tracingRuntimeProfiler.recordTraceObjectBatch(
                     nodeId = nodeId,
-                    batchCount = message.traceObjects.size(),
+                    batchCount = message.traceObjects.size,
                     approxBytes = batch.approximatePayloadBytes(),
                 )
                 traceObjectBatchBuffer.compute(nodeId) { _, existing -> ((existing ?: emptyList()) + batch).takeLast(MAX_TRACE_BATCHES_PER_NODE) }
                 if (isTracingDebugEnabled()) {
                     log.info {
-                        "Tracing debug: trace object batch node=$nodeId count=${message.traceObjects.size()} bufferSize=${traceObjectBatchBuffer[nodeId]?.size ?: 0}"
+                        "Tracing debug: trace object batch node=$nodeId count=${message.traceObjects.size} bufferSize=${traceObjectBatchBuffer[nodeId]?.size ?: 0}"
                     }
                 }
                 tracingBlockMessageSink.onTraceObjectBatch(nodeId, batch)
@@ -201,20 +202,20 @@ class TracingRawCaptureService(
 
 internal fun TracingRawDataPointSnapshot.dataPointNames(): List<String> =
     buildList {
-        for (index in 0 until dataPoints.size()) {
-            val pair = dataPoints.elementAt(index) as? CborArray ?: continue
-            val name = (pair.elementAt(0) as? CborTextString)?.stringValue() ?: continue
+        for (index in 0 until dataPoints.size) {
+            val pair = dataPoints[index] as? CborArray ?: continue
+            val name = (pair[0] as? CborTextString)?.value ?: continue
             add(name)
         }
     }
 
 internal fun TracingRawDataPointSnapshot.nonEmptyDataPointNames(): List<String> =
     buildList {
-        for (index in 0 until dataPoints.size()) {
-            val pair = dataPoints.elementAt(index) as? CborArray ?: continue
-            val name = (pair.elementAt(0) as? CborTextString)?.stringValue() ?: continue
-            val maybeValue = pair.elementAt(1) as? CborArray ?: continue
-            if (maybeValue.size() > 0) {
+        for (index in 0 until dataPoints.size) {
+            val pair = dataPoints[index] as? CborArray ?: continue
+            val name = (pair[0] as? CborTextString)?.value ?: continue
+            val maybeValue = pair[1] as? CborArray ?: continue
+            if (maybeValue.size > 0) {
                 add(name)
             }
         }
@@ -222,12 +223,11 @@ internal fun TracingRawDataPointSnapshot.nonEmptyDataPointNames(): List<String> 
 
 internal fun TracingRawDataPointSnapshot.approximatePayloadBytes(): Int {
     var total = 0
-    for (index in 0 until dataPoints.size()) {
-        val pair = dataPoints.elementAt(index) as? CborArray ?: continue
-        val maybeValue = pair.elementAt(1) as? CborArray ?: continue
-        for (valueIndex in 0 until maybeValue.size()) {
-            val value = maybeValue.elementAt(valueIndex)
-            total += value.toString().toByteArray().size
+    for (index in 0 until dataPoints.size) {
+        val pair = dataPoints[index] as? CborArray ?: continue
+        val maybeValue = pair[1] as? CborArray ?: continue
+        for (valueIndex in 0 until maybeValue.size) {
+            total += maybeValue[valueIndex].rawByteLength()
         }
     }
     return total
@@ -235,12 +235,8 @@ internal fun TracingRawDataPointSnapshot.approximatePayloadBytes(): Int {
 
 internal fun TracingRawTraceObjectBatch.approximatePayloadBytes(): Int {
     var total = 0
-    for (index in 0 until traceObjects.size()) {
-        total += traceObjects
-            .elementAt(index)
-            .toString()
-            .toByteArray()
-            .size
+    for (index in 0 until traceObjects.size) {
+        total += traceObjects[index].rawByteLength()
     }
     return total
 }

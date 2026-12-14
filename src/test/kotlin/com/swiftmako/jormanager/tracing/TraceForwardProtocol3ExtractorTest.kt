@@ -1,12 +1,11 @@
 package com.swiftmako.jormanager.tracing
 
 import com.google.common.truth.Truth.assertThat
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborReader
 import com.swiftmako.jormanager.tracing.fixtures.TraceForwardFixtures
-import java.io.ByteArrayInputStream
+import com.swiftmako.jormanager.utils.JormanagerCbor
 import java.time.Instant
 import org.junit.jupiter.api.Test
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class TraceForwardProtocol3ExtractorTest {
     private val extractor = TraceForwardProtocol3Extractor()
@@ -85,9 +84,8 @@ class TraceForwardProtocol3ExtractorTest {
         )
     }
 
-    private fun ByteArray.toDataPointsReply(): TraceForwardMessage.DataPointsReply =
-        ByteArrayInputStream(this).use { input ->
-            val payload = CborReader.createFromInputStream(input).readDataItem() as CborArray
-            TraceForwardMessage.DataPointsReply(payload.elementAt(1) as CborArray)
-        }
+    private fun ByteArray.toDataPointsReply(): TraceForwardMessage.DataPointsReply {
+        val payload = JormanagerCbor.decodeProtocol(this) as CborArray
+        return TraceForwardMessage.DataPointsReply(payload[1] as CborArray)
+    }
 }

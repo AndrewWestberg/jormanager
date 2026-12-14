@@ -1,6 +1,6 @@
 package com.swiftmako.jormanager.tracing
 
-import com.google.iot.cbor.CborArray
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 sealed interface TraceForwardMessage {
     data class MetricsReply(

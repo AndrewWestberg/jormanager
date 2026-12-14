@@ -2,8 +2,9 @@ package com.swiftmako.jormanager.tracing
 
 import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.tracing.fixtures.TraceForwardFixtures
-import java.io.ByteArrayInputStream
+import com.swiftmako.jormanager.utils.JormanagerCbor
 import org.junit.jupiter.api.Test
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class TraceForwardNodeStateDecoderTest {
     private val decoder = TraceForwardNodeStateDecoder()
@@ -103,11 +104,8 @@ class TraceForwardNodeStateDecoderTest {
         assertThat(decoded?.peers).isEqualTo(1)
     }
 
-    private fun ByteArray.toTraceObjectsReply(): TraceForwardMessage.TraceObjectsReply =
-        ByteArrayInputStream(this).use { input ->
-            val payload = com.google.iot.cbor.CborReader
-                .createFromInputStream(input)
-                .readDataItem() as com.google.iot.cbor.CborArray
-            TraceForwardMessage.TraceObjectsReply(payload.elementAt(1) as com.google.iot.cbor.CborArray)
-        }
+    private fun ByteArray.toTraceObjectsReply(): TraceForwardMessage.TraceObjectsReply {
+        val payload = JormanagerCbor.decodeProtocol(this) as CborArray
+        return TraceForwardMessage.TraceObjectsReply(payload[1] as CborArray)
+    }
 }

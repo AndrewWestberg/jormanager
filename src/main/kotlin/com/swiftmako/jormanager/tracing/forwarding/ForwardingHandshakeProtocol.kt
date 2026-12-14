@@ -1,15 +1,14 @@
 package com.swiftmako.jormanager.tracing.forwarding
 
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborReader
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
-import java.io.ByteArrayInputStream
+import com.swiftmako.jormanager.utils.JormanagerCbor
 import java.io.IOException
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class ForwardingHandshakeProtocol(
     private val networkMagic: Long,
@@ -55,13 +54,11 @@ class ForwardingHandshakeProtocol(
         when (state) {
             State.Confirm -> {
                 state = State.Done
-                ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { byteStream ->
-                    val cborArray = CborReader.createFromInputStream(byteStream).readDataItem() as? CborArray
-                        ?: throw IOException("Expected forwarding handshake CBOR array")
-                    acceptVersion = ForwardingHandshakeDecoder.decode(cborArray)
-                    if (acceptVersion.networkMagic != networkMagic) {
-                        throw IOException("Forwarding handshake succeeded, but networkMagic did not match")
-                    }
+                val cborArray = JormanagerCbor.protocolCodec.decodeFirst(payload) as? CborArray
+                    ?: throw IOException("Expected forwarding handshake CBOR array")
+                acceptVersion = ForwardingHandshakeDecoder.decode(cborArray)
+                if (acceptVersion.networkMagic != networkMagic) {
+                    throw IOException("Forwarding handshake succeeded, but networkMagic did not match")
                 }
             }
 

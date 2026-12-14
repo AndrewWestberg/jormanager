@@ -28,7 +28,10 @@ import com.swiftmako.jormanager.services.NodeConfigurationFiles
 import com.swiftmako.jormanager.services.PoolDeploymentService
 import com.swiftmako.jormanager.services.PoolStateParser
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.net.URI
@@ -726,7 +729,7 @@ class PoolCreationService(
                 require(hex.isNotEmpty() && hex.length % 2 == 0 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
                     "Invalid key envelope cborHex"
                 }
-                return CborSpans.parse(hex.hexToByteArray()).payload()
+                return JormanagerCbor.decodeLedger(hex.hexToByteArray()).requireUntaggedBytes()
             }
 
             fun keyPair(
@@ -790,11 +793,11 @@ class PoolCreationService(
             require(counterHex.isNotEmpty() && counterHex.length % 2 == 0 && counterHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
                 "Invalid cold counter cborHex"
             }
-            val counterItems = CborSpans.parse(counterHex.hexToByteArray()).array()
+            val counterItems = JormanagerCbor.decodeLedger(counterHex.hexToByteArray()).requireUntaggedArray()
             require(
                 counterItems.size == 2 &&
-                    counterItems[0].integer().signum() >= 0 &&
-                    counterItems[1].payload().contentEquals(keyBytes(cold.second)),
+                    counterItems[0].requireUntaggedInteger().signum() >= 0 &&
+                    counterItems[1].requireUntaggedBytes().contentEquals(keyBytes(cold.second)),
             ) { "Cold counter does not match cold verification key" }
 
             if (targetSpec.parent != null) {
@@ -874,12 +877,12 @@ class PoolCreationService(
                     require(certHex.isNotEmpty() && certHex.length % 2 == 0 && certHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
                         "Invalid BLS test certificate cborHex"
                     }
-                    val certArray = CborSpans.parse(certHex.hexToByteArray()).array()
-                    require(certArray.size == 11 && certArray[0].integer().toInt() == 3) { "Unexpected Dijkstra pool certificate structure" }
-                    val blsParts = certArray[3].array()
+                    val certArray = JormanagerCbor.decodeLedger(certHex.hexToByteArray()).requireUntaggedArray()
+                    require(certArray.size == 11 && certArray[0].requireUntaggedInteger().toInt() == 3) { "Unexpected Dijkstra pool certificate structure" }
+                    val blsParts = certArray[3].requireUntaggedArray()
                     require(blsParts.size == 2) { "Missing BLS certificate fields" }
-                    val certPublic = blsParts[0].payload()
-                    val certProof = blsParts[1].payload()
+                    val certPublic = blsParts[0].requireUntaggedBytes()
+                    val certProof = blsParts[1].requireUntaggedBytes()
                     require(DijkstraBlockDecoder.isValidBlsKeyAndProof(certPublic, certProof) && certPublic.contentEquals(derivedPublic)) {
                         "BLS proof verification failed"
                     }
@@ -1102,13 +1105,13 @@ class PoolCreationService(
                     val bls = requireNotNull(preparedKeys.bls)
                     val certHex = json.readTree(observerConnection.commandArgs(listOf("cat", poolCertPath))).path("cborHex").asString()
                     require(certHex.matches(Regex("[0-9a-fA-F]+")) && certHex.length % 2 == 0) { "Invalid pool certificate cborHex" }
-                    val parts = CborSpans.parse(certHex.hexToByteArray()).array()
-                    require(parts.size == 11 && parts[0].integer() == BigInteger.valueOf(3)) { "Invalid Dijkstra pool certificate" }
-                    val blsNode = parts[3].array()
+                    val parts = JormanagerCbor.decodeLedger(certHex.hexToByteArray()).requireUntaggedArray()
+                    require(parts.size == 11 && parts[0].requireUntaggedInteger() == BigInteger.valueOf(3)) { "Invalid Dijkstra pool certificate" }
+                    val blsNode = parts[3].requireUntaggedArray()
                     require(
                         blsNode.size == 2 &&
-                            blsNode[0].payload().contentEquals(bls.publicKey) &&
-                            blsNode[1].payload().contentEquals(bls.proof),
+                            blsNode[0].requireUntaggedBytes().contentEquals(bls.publicKey) &&
+                            blsNode[1].requireUntaggedBytes().contentEquals(bls.proof),
                     ) { "Generated BLS proof does not match prepared key" }
                 }
 

@@ -1,18 +1,17 @@
 package com.swiftmako.jormanager.nodeclient.protocols.keepalive
 
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborReader
 import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import java.nio.ByteBuffer
+import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.slf4j.LoggerFactory
-import java.io.ByteArrayInputStream
-import java.nio.ByteBuffer
-import java.time.Instant
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class KeepAliveProtocol(
     delaySeconds: Long = 10L
@@ -69,22 +68,18 @@ class KeepAliveProtocol(
     override fun receiveData(payload: ByteBuffer) {
         when (state) {
             State.Server -> {
-                ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { byteStream ->
-                    CborReader.createFromInputStream(byteStream).apply {
-                        while (byteStream.available() > 0) {
-                            val cborArray = readDataItem() as CborArray
-                            when (val messageId: Long = cborArray.elementToLong(0)) {
-                                MsgKeepAliveResponse.MESSAGE_ID -> {
-                                    val msgKeepAliveResponse = MsgKeepAliveResponse(cborArray)
-                                    log.debug("Received cookie: {}", msgKeepAliveResponse.cookie)
-                                    if (msgKeepAliveResponse.cookie != cookie) {
-                                        throw IllegalStateException("Cookie mismatch! -> ${msgKeepAliveResponse.cookie} != $cookie}")
-                                    }
-                                }
-
-                                else -> throw IllegalStateException("Unknown message ID: $messageId")
+                while (payload.hasRemaining()) {
+                    val cborArray = JormanagerCbor.protocolCodec.decodeFirst(payload) as CborArray
+                    when (val messageId: Long = cborArray.elementToLong(0)) {
+                        MsgKeepAliveResponse.MESSAGE_ID -> {
+                            val msgKeepAliveResponse = MsgKeepAliveResponse(cborArray)
+                            log.debug("Received cookie: {}", msgKeepAliveResponse.cookie)
+                            if (msgKeepAliveResponse.cookie != cookie) {
+                                throw IllegalStateException("Cookie mismatch! -> ${msgKeepAliveResponse.cookie} != $cookie}")
                             }
                         }
+
+                        else -> throw IllegalStateException("Unknown message ID: $messageId")
                     }
                 }
                 state = State.Client

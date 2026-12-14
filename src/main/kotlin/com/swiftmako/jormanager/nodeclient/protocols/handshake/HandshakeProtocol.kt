@@ -1,20 +1,17 @@
 package com.swiftmako.jormanager.nodeclient.protocols.handshake
 
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborReader
-import com.google.iot.cbor.CborInteger
-import com.swiftmako.jormanager.ktx.elementToBigInteger
+import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
-import io.ktor.utils.io.core.*
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import java.io.IOException
+import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.slf4j.LoggerFactory
-import java.io.ByteArrayInputStream
-import java.io.IOException
-import java.nio.ByteBuffer
-import kotlin.io.use
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborInteger
 
 class HandshakeRefusedException(
     val refuse: MsgRefuse,
@@ -68,24 +65,21 @@ class HandshakeProtocol(
         when (state) {
             State.Confirm -> {
                 try {
-                    ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { byteStream ->
-                        val cborArray = CborReader.createFromInputStream(byteStream).readDataItem() as? CborArray
-                            ?: throw IOException("Invalid handshake message")
-                        if (byteStream.available() != 0) throw IOException("Trailing handshake data")
-                        require(cborArray.elementAt(0) is CborInteger) { "Invalid handshake message ID" }
-                        when (cborArray.elementToBigInteger(0).longValueExact()) {
-                            MsgAcceptVersion.MESSAGE_ID -> {
-                                val accepted = MsgAcceptVersion(cborArray, supportedVersions)
-                                if (accepted.networkMagic != networkMagic) {
-                                    throw IOException("Handshake succeeded, but networkMagic did not match!")
-                                }
-                                msgAcceptVersion = accepted
-                                state = State.Done
-                                log.info("Handshake Successful: $msgAcceptVersion")
+                    val cborArray = JormanagerCbor.protocolCodec.decodeFull(payload) as? CborArray
+                        ?: throw IOException("Invalid handshake message")
+                    require(cborArray.size > 0 && cborArray[0] is CborInteger) { "Invalid handshake message ID" }
+                    when (cborArray.elementToLong(0)) {
+                        MsgAcceptVersion.MESSAGE_ID -> {
+                            val accepted = MsgAcceptVersion(cborArray, supportedVersions)
+                            if (accepted.networkMagic != networkMagic) {
+                                throw IOException("Handshake succeeded, but networkMagic did not match!")
                             }
-                            MsgRefuse.MESSAGE_ID -> throw HandshakeRefusedException(MsgRefuse(cborArray))
-                            else -> throw IOException("Unexpected Message: ${cborArray.toJsonString()}")
+                            msgAcceptVersion = accepted
+                            state = State.Done
+                            log.info("Handshake Successful: $msgAcceptVersion")
                         }
+                        MsgRefuse.MESSAGE_ID -> throw HandshakeRefusedException(MsgRefuse(cborArray))
+                        else -> throw IOException("Unexpected Message: ${cborArray.toDiagnosticString()}")
                     }
                 } catch (e: RuntimeException) {
                     throw IOException("Invalid handshake response", e)

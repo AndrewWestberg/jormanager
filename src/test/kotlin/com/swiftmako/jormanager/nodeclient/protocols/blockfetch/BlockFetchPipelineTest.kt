@@ -11,7 +11,10 @@ import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures as
 import com.swiftmako.jormanager.nodeclient.protocols.mux.Mux
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.rawBytes
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import io.ktor.network.selector.ActorSelectorManager
 import io.ktor.network.sockets.InetSocketAddress
 import io.ktor.network.sockets.aSocket
@@ -141,10 +144,10 @@ class BlockFetchPipelineTest {
         firstHash: ByteArray = F.blockHash(blocks[first.slot.toInt() - 1]),
         lastHash: ByteArray = F.blockHash(blocks[last.slot.toInt() - 1]),
     ) {
-        val request = CborSpans.parse(bytes).array()
-        assertThat(request[0].integer().toInt()).isEqualTo(0)
-        assertThat(request[1].bytes()).isEqualTo(F.point(first.slot.toLong(), firstHash))
-        assertThat(request[2].bytes()).isEqualTo(F.point(last.slot.toLong(), lastHash))
+        val request = JormanagerCbor.decodeLedger(bytes).requireUntaggedArray()
+        assertThat(request[0].requireUntaggedInteger().toInt()).isEqualTo(0)
+        assertThat(request[1].rawBytes()).isEqualTo(F.point(first.slot.toLong(), firstHash))
+        assertThat(request[2].rawBytes()).isEqualTo(F.point(last.slot.toLong(), lastHash))
     }
 
     @Test

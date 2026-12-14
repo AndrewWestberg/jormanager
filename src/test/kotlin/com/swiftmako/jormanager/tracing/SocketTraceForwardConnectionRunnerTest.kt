@@ -1,14 +1,11 @@
 package com.swiftmako.jormanager.tracing
 
 import com.google.common.truth.Truth.assertThat
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborTextString
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.tracing.fixtures.TraceForwardFixtures
 import com.swiftmako.jormanager.tracing.forwarding.ForwardingDataPointsProtocol
 import com.swiftmako.jormanager.tracing.forwarding.ForwardingMetricsProtocol
 import com.swiftmako.jormanager.tracing.forwarding.ForwardingTraceObjectsProtocol
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
 import io.ktor.network.selector.ActorSelectorManager
 import io.ktor.network.selector.SelectorManager
 import java.io.IOException
@@ -253,11 +250,11 @@ class SocketTraceForwardConnectionRunnerTest {
                             acceptHandshake(socket)
                             readStartupProtocolIds(socket, count = 3)
                             val invalidDataPointMessage =
-                                cborBytes(
-                                    CborArray.create().apply {
-                                        add(CborInteger.create(99L))
-                                    },
-                                )
+                                cborBytes {
+                                    array(1) {
+                                        int(99L)
+                                    }
+                                }
                             socket.getOutputStream().write(muxFrame(0x0003, invalidDataPointMessage))
                             socket.getOutputStream().flush()
                         }
@@ -442,13 +439,13 @@ class SocketTraceForwardConnectionRunnerTest {
         check(payload.size == payloadLength) { "Expected handshake payload" }
 
         val acceptPayload =
-            cborBytes(
-                CborArray.create().apply {
-                    add(CborInteger.create(1L))
-                    add(CborInteger.create(1L))
-                    add(CborInteger.create(magic))
-                },
-            )
+            cborBytes {
+                array(3) {
+                    int(1L)
+                    int(1L)
+                    int(magic)
+                }
+            }
         output.write(muxFrame(0x0000, acceptPayload))
         output.flush()
     }
@@ -474,40 +471,25 @@ class SocketTraceForwardConnectionRunnerTest {
     }
 
     private fun metricsReplyPayload(vararg gauges: Pair<String, Long>): ByteArray =
-        cborBytes(
-            CborArray.create().apply {
-                add(CborInteger.create(1L))
-                add(
-                    CborArray.create().apply {
-                        add(CborInteger.create(0L))
-                        add(
-                            CborArray.create().apply {
-                                gauges.forEach { (name, value) ->
-                                    add(
-                                        CborArray.create().apply {
-                                            add(CborTextString.create(name))
-                                            add(
-                                                CborArray.create().apply {
-                                                    add(CborInteger.create(1L))
-                                                    add(CborInteger.create(value))
-                                                },
-                                            )
-                                        },
-                                    )
+        cborBytes {
+            array(2) {
+                int(1L)
+                array(2) {
+                    int(0L)
+                    array(gauges.size) {
+                        gauges.forEach { (name, value) ->
+                            array(2) {
+                                text(name)
+                                array(2) {
+                                    int(1L)
+                                    int(value)
                                 }
-                            },
-                        )
-                    },
-                )
-            },
-        )
-
-    private fun cborBytes(item: com.google.iot.cbor.CborObject): ByteArray {
-        val buffer = ByteBuffer.allocate(4096)
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(item)
-        buffer.flip()
-        return ByteArray(buffer.remaining()).also { buffer.get(it) }
-    }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
     private fun muxFrame(
         protocolId: Int,
