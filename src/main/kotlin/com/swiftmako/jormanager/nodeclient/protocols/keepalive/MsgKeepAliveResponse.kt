@@ -1,7 +1,7 @@
 package com.swiftmako.jormanager.nodeclient.protocols.keepalive
 
-import com.google.iot.cbor.CborArray
 import com.swiftmako.jormanager.ktx.elementToLong
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class MsgKeepAliveResponse(
     cborArray: CborArray

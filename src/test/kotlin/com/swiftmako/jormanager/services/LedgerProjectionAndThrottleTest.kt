@@ -13,6 +13,7 @@ import com.swiftmako.jormanager.repositories.LedgerDao
 import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.repositories.TransactionMemberRepository
 import com.swiftmako.jormanager.spring.config.Configuration
+import com.swiftmako.jormanager.utils.rawBytes
 import io.mockk.mockk
 import java.lang.reflect.Proxy
 import java.math.BigDecimal
@@ -853,7 +854,7 @@ class LedgerProjectionAndThrottleTest {
                 height = requireNotNull(decoded.headerDetails).blockNumber.toBigDecimal(),
                 previousHash = null,
                 era = 7,
-                header = decoded.header.bytes(),
+                header = decoded.header.rawBytes(),
                 body = decoded.encoded.copyOf().also { it[0] = (it[0].toInt() xor 0xff).toByte() },
                 adopted = false,
                 complete = false,

@@ -13,7 +13,11 @@ import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import com.swiftmako.jormanager.services.PooltoolService
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
+import technology.westberg.kotlinx.cbor.model.CborArray
 import io.ktor.network.sockets.InetSocketAddress
 import io.ktor.network.selector.ActorSelectorManager
 import io.ktor.network.sockets.aSocket
@@ -83,10 +87,10 @@ class ChainSyncResponsivenessTest {
     }
 
     private fun messageId(bytes: ByteArray) =
-        CborSpans
-            .parse(bytes)
-            .array()[0]
-            .integer()
+        JormanagerCbor
+            .decodeLedger(bytes)
+            .requireUntaggedArray()[0]
+            .requireUntaggedInteger()
             .toInt()
 
     private fun blockTip(
@@ -549,9 +553,9 @@ class ChainSyncResponsivenessTest {
                                         }
                                     }
                                     3 -> {
-                                        val req = CborSpans.parse(frame.payload).array()
-                                        val startHash = req[1].array()[1].payload().toHexString()
-                                        val endHash = req[2].array()[1].payload().toHexString()
+                                        val req = JormanagerCbor.decodeLedger(frame.payload).requireUntaggedArray()
+                                        val startHash = req[1].requireUntaggedArray()[1].requireUntaggedBytes().toHexString()
+                                        val endHash = req[2].requireUntaggedArray()[1].requireUntaggedBytes().toHexString()
                                         val blocksByHash = listOf(forkA[0], forkA[1], forkA[2], forkB3, forkB4)
                                             .associateBy { F.blockHash(it).toHexString() }
                                         val sequence = when {
@@ -713,10 +717,7 @@ class ChainSyncResponsivenessTest {
         var prev = genesisHash
         return blocks.map { block ->
             val forwardBytes = F.rollForward(era, block, 1, F.blockHash(block), 1)
-            val cbor =
-                com.google.iot.cbor.CborReader
-                    .createFromByteArray(forwardBytes)
-                    .readDataItem() as com.google.iot.cbor.CborArray
+            val cbor = JormanagerCbor.decodeProtocol(forwardBytes) as CborArray
             val msg =
                 com.swiftmako.jormanager.nodeclient.protocols.chainsync.MsgRollForwardAdapter
                     .fromCborArray(cbor)
@@ -1263,9 +1264,9 @@ class ChainSyncResponsivenessTest {
                                         }
                                     }
                                     3 -> {
-                                        val req = CborSpans.parse(frame.payload).array()
-                                        val startHash = req[1].array()[1].payload().toHexString()
-                                        val endHash = req[2].array()[1].payload().toHexString()
+                                        val req = JormanagerCbor.decodeLedger(frame.payload).requireUntaggedArray()
+                                        val startHash = req[1].requireUntaggedArray()[1].requireUntaggedBytes().toHexString()
+                                        val endHash = req[2].requireUntaggedArray()[1].requireUntaggedBytes().toHexString()
                                         val startIdx = requireNotNull(blockIndexByHash[startHash])
                                         val endIdx = requireNotNull(blockIndexByHash[endHash])
                                         val slice = blocks.subList(startIdx, endIdx + 1)

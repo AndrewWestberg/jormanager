@@ -1,15 +1,11 @@
 package com.swiftmako.jormanager.tracing.fixtures
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborSimple
-import com.google.iot.cbor.CborTextString
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.tracing.NodeStateDataPointDecoder
-import java.nio.ByteBuffer
 import org.json.JSONArray
 import org.json.JSONObject
+import technology.westberg.kotlinx.cbor.dsl.cborArray
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 object TraceForwardFixtures {
     fun pinnedNodeStateRequest(): ByteArray = msgDataPointsRequest()
@@ -21,81 +17,73 @@ object TraceForwardFixtures {
     fun chunkedNodeStateReply(): ByteArray = CHUNKED_NODE_STATE_REPLY_HEX.hexToByteArray()
 
     fun msgDataPointsRequest(names: List<String> = NodeStateDataPointDecoder.REQUESTED_NAMES): ByteArray =
-        cborBytes(
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_DATA_POINTS_REQUEST_ID))
-                add(
-                    CborArray.create().apply {
-                        names.forEach { add(CborTextString.create(it)) }
-                    }
-                )
+        cborBytes {
+            array {
+                int(MSG_DATA_POINTS_REQUEST_ID)
+                array {
+                    names.forEach { text(it) }
+                }
             }
-        )
+        }
 
     fun msgTraceObjectsRequest(
         blocking: Boolean,
         count: Int,
     ): ByteArray =
-        cborBytes(
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_TRACE_OBJECTS_REQUEST_ID))
-                add(if (blocking) CborSimple.TRUE else CborSimple.FALSE)
-                add(
-                    CborArray.create().apply {
-                        add(CborInteger.create(BLOCKING_REQUEST_ID))
-                        add(CborInteger.create(count.toLong()))
-                    }
-                )
+        cborBytes {
+            array {
+                int(MSG_TRACE_OBJECTS_REQUEST_ID)
+                bool(blocking)
+                array {
+                    int(BLOCKING_REQUEST_ID)
+                    int(count.toLong())
+                }
             }
-        )
+        }
 
     fun msgTraceObjectsReplyEmpty(): ByteArray =
-        cborBytes(
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_TRACE_OBJECTS_REPLY_ID))
-                add(CborArray.create())
+        cborBytes {
+            array {
+                int(MSG_TRACE_OBJECTS_REPLY_ID)
+                array {}
             }
-        )
+        }
 
     fun msgTraceObjectsReply(vararg traceObjects: ForwardedTraceObjectFixture): ByteArray =
-        cborBytes(
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_TRACE_OBJECTS_REPLY_ID))
-                add(
-                    CborArray.create().apply {
-                        traceObjects.forEach { traceObject ->
-                            add(CborTextString.create(traceObject.traceObjectJson))
-                        }
+        cborBytes {
+            array {
+                int(MSG_TRACE_OBJECTS_REPLY_ID)
+                array {
+                    traceObjects.forEach { traceObject ->
+                        text(traceObject.traceObjectJson)
                     }
-                )
+                }
             }
-        )
+        }
 
     fun msgDataPointsReply(vararg dataPoints: DataPointFixture): ByteArray =
-        cborBytes(
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_DATA_POINTS_REPLY_ID))
-                add(
-                    CborArray.create().apply {
-                        dataPoints.forEach { dataPoint ->
-                            add(
-                                CborArray.create().apply {
-                                    add(CborTextString.create(dataPoint.name))
-                                    add(dataPoint.maybeValue())
-                                }
-                            )
+        cborBytes {
+            array {
+                int(MSG_DATA_POINTS_REPLY_ID)
+                array {
+                    dataPoints.forEach { dataPoint ->
+                        array {
+                            text(dataPoint.name)
+                            array {
+                                dataPoint.rawJsonValue?.let { bytes(it.encodeToByteArray()) }
+                            }
                         }
                     }
-                )
+                }
             }
-        )
+        }
 
     fun msgDone(): ByteArray =
-        cborBytes(
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_DONE_ID))
+        cborBytes {
+            array {
+                int(MSG_DONE_ID)
             }
-        )
+        }
 
     fun adoptedBlockTraceObject(
         slot: Long = 7_403_221L,
@@ -244,9 +232,9 @@ object TraceForwardFixtures {
             )
 
     fun traceObjectsArray(vararg traceObjects: ForwardedTraceObjectFixture): CborArray =
-        CborArray.create().apply {
+        cborArray {
             traceObjects.forEach { traceObject ->
-                add(CborTextString.create(traceObject.traceObjectJson))
+                text(traceObject.traceObjectJson)
             }
         }
 
@@ -324,13 +312,6 @@ object TraceForwardFixtures {
         rawJsonValue: String?,
     ): DataPointFixture = DataPointFixture(name = name, rawJsonValue = rawJsonValue)
 
-    private fun cborBytes(item: com.google.iot.cbor.CborObject): ByteArray {
-        val buffer = ByteBuffer.allocate(8192)
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(item)
-        buffer.flip()
-        return ByteArray(buffer.remaining()).also { buffer.get(it) }
-    }
-
     const val MSG_TRACE_OBJECTS_REQUEST_ID = 1L
     const val MSG_DATA_POINTS_REQUEST_ID = 1L
     const val MSG_DONE_ID = 2L
@@ -350,8 +331,8 @@ data class DataPointFixture(
     val rawJsonValue: String? = null,
 ) {
     fun maybeValue(): CborArray =
-        CborArray.create().apply {
-            rawJsonValue?.let { add(CborByteString.create(rawJsonValue.encodeToByteArray())) }
+        cborArray {
+            rawJsonValue?.let { bytes(it.encodeToByteArray()) }
         }
 }
 

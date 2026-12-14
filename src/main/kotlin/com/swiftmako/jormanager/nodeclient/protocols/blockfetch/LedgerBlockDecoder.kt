@@ -3,9 +3,16 @@ package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 import com.swiftmako.jormanager.model.DecodedDijkstraHeader
 import com.swiftmako.jormanager.model.DecodedLedgerBlock
 import com.swiftmako.jormanager.model.DecodedTransactionBatch
-import com.swiftmako.jormanager.utils.CborSpan
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.hash256
+import com.swiftmako.jormanager.utils.isUntaggedNull
+import com.swiftmako.jormanager.utils.requireOutermostTag
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedUnsigned
 import java.math.BigInteger
+import technology.westberg.kotlinx.cbor.model.CborDataItem
 
 /** The era is the normalized hard-fork era index, not a node version. */
 object LedgerBlockDecoder {
@@ -25,21 +32,21 @@ object LedgerBlockDecoder {
         era: Int,
         bytes: ByteArray
     ): DecodedLedgerBlock {
-        val root = CborSpans.parse(bytes)
-        val p = root.array()
+        val root = JormanagerCbor.decodeLedger(bytes)
+        val p = root.requireUntaggedArray()
         require(p.size == if (era >= 4) 5 else 4) { "Invalid historical block envelope" }
-        val bodies = p[1].array()
-        val witnesses = p[2].array()
+        val bodies = p[1].requireUntaggedArray()
+        val witnesses = p[2].requireUntaggedArray()
         require(bodies.size == witnesses.size) { "Transaction/witness count mismatch" }
-        val auxiliary = HashMap<Int, CborSpan>()
-        for ((key, value) in p[3].entries()) {
+        val auxiliary = HashMap<Int, CborDataItem>()
+        for ((key, value) in p[3].requireUntaggedEntries()) {
             val index = index(key, bodies.size)
             require(auxiliary.put(index, value) == null) { "Duplicate auxiliary transaction index" }
         }
         val invalid = HashSet<Int>()
         if (era >= 4) {
-            val set = if (p[4].major == 6) p[4].tagged(258) else p[4]
-            for (value in set.array()) require(invalid.add(index(value, bodies.size))) { "Duplicate invalid transaction index" }
+            val set = if (p[4].tag != null) p[4].requireOutermostTag(258) else p[4]
+            for (value in set.requireUntaggedArray()) require(invalid.add(index(value, bodies.size))) { "Duplicate invalid transaction index" }
         }
         val transactions = bodies.indices.map { i ->
             val member = DijkstraBlockDecoder.member(bodies[i], witnesses[i], auxiliary[i], true, era = era)
@@ -49,43 +56,39 @@ object LedgerBlockDecoder {
     }
 
     private fun index(
-        span: CborSpan,
+        item: CborDataItem,
         count: Int
     ): Int {
-        require(span.major == 0 && span.integer() < BigInteger.valueOf(count.toLong())) { "Transaction index out of range" }
-        return span.integer().toInt()
+        val value = item.requireUntaggedUnsigned { "Transaction index out of range" }
+        require(value < BigInteger.valueOf(count.toLong())) { "Transaction index out of range" }
+        return value.toInt()
     }
 
     private fun historicalHeader(
         era: Int,
-        raw: CborSpan
+        raw: CborDataItem
     ): DecodedDijkstraHeader {
-        val outer = raw.array()
+        val outer = raw.requireUntaggedArray()
         require(outer.size == 2)
-        val h = outer[0].array()
+        val h = outer[0].requireUntaggedArray()
         val offset = if (era >= 5) 0 else 1
         require(h.size == if (offset == 0) 10 else 15)
 
-        fun number(s: CborSpan): BigInteger {
-            require(s.major == 0)
-            return s.integer()
-        }
+        fun number(item: CborDataItem): BigInteger = item.requireUntaggedUnsigned()
 
         fun bytes(
-            s: CborSpan,
+            item: CborDataItem,
             length: Int
-        ): ByteArray {
-            require(s.major == 2)
-            return s.payload().also { require(it.size == length) }
-        }
-        val vrf = h[if (offset == 0) 5 else 6].array()
+        ): ByteArray = item.requireUntaggedBytes().also { require(it.size == length) }
+
+        val vrf = h[if (offset == 0) 5 else 6].requireUntaggedArray()
         require(vrf.size == 2)
-        val version = if (offset == 0) h[9].array().also { require(it.size == 2) } else listOf(h[13], h[14])
+        val version = if (offset == 0) h[9].requireUntaggedArray().also { require(it.size == 2) } else listOf(h[13], h[14])
         return DecodedDijkstraHeader(
             outer[0],
             number(h[0]),
             number(h[1]),
-            if (h[2].isNull()) null else bytes(h[2], 32),
+            if (h[2].isUntaggedNull()) null else bytes(h[2], 32),
             number(h[6 + offset]),
             bytes(h[7 + offset], 32),
             number(version[0]),

@@ -11,7 +11,8 @@ import com.swiftmako.jormanager.entities.KeyInstallation
 import com.swiftmako.jormanager.entities.LeiosVotingKey
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.ktx.hexToByteArray
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.LeiosInstallRequest
 import com.swiftmako.jormanager.repositories.CardanoRepository
@@ -272,7 +273,7 @@ class LeiosInstallationService(
                 c.connection.command(listOf(c.host.cardanoCliPath, "dijkstra", "key", "verification-key", "--signing-key-file", verifyKey, "--verification-key-file", verifyPublic))
                 val hex = json.readTree(c.connection.command(listOf("cat", verifyPublic))).path("cborHex").asString()
                 require(hex.matches(Regex("[0-9a-fA-F]+")) && hex.length % 2 == 0)
-                require(CborSpans.parse(hex.hexToByteArray()).payload().contentEquals(c.key.publicKey)) { "Signing key does not match the selected public key" }
+                require(JormanagerCbor.decodeLedger(hex.hexToByteArray()).requireUntaggedBytes().contentEquals(c.key.publicKey)) { "Signing key does not match the selected public key" }
             } finally {
                 c.connection.command(listOf("rm", "-f", verifyKey, verifyPublic))
             }

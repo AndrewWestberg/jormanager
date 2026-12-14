@@ -1,8 +1,6 @@
 package com.swiftmako.jormanager.tracing
 
 import com.google.common.truth.Truth.assertThat
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborTextString
 import com.swiftmako.jormanager.controllers.utils.BlockUtils
 import com.swiftmako.jormanager.entities.Block
 import com.swiftmako.jormanager.entities.File
@@ -29,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.messaging.simp.SimpMessagingTemplate
+import technology.westberg.kotlinx.cbor.dsl.cborArray
 
 class TracingBlockMessageSinkTest {
     private val jsonMapper = Configuration().getJsonMapper()
@@ -385,8 +384,8 @@ class TracingBlockMessageSinkTest {
 
     private fun adoptedBlockReply(): TraceForwardMessage.TraceObjectsReply =
         TraceForwardMessage.TraceObjectsReply(
-            CborArray.create().apply {
-                add(CborTextString.create(TraceForwardFixtures.adoptedBlockTraceObject().traceObjectJson))
+            cborArray {
+                text(TraceForwardFixtures.adoptedBlockTraceObject().traceObjectJson)
             }
         )
 
@@ -401,8 +400,8 @@ class TracingBlockMessageSinkTest {
 
     private fun forgedBlockReply(): TraceForwardMessage.TraceObjectsReply =
         TraceForwardMessage.TraceObjectsReply(
-            CborArray.create().apply {
-                add(CborTextString.create(TraceForwardFixtures.forgedBlockTraceObject().traceObjectJson))
+            cborArray {
+                text(TraceForwardFixtures.forgedBlockTraceObject().traceObjectJson)
             }
         )
 

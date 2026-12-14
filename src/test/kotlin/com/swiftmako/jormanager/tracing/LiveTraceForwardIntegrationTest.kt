@@ -2,23 +2,18 @@ package com.swiftmako.jormanager.tracing
 
 import com.google.common.truth.Truth.assertThat
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborReader
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborTextString
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.nodeclient.protocols.mux.Mux
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.tracing.forwarding.ForwardingDataPointsProtocol
 import com.swiftmako.jormanager.tracing.forwarding.ForwardingHandshakeProtocol
 import com.swiftmako.jormanager.tracing.forwarding.ForwardingTraceObjectsProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.writeCbor
 import io.ktor.network.selector.ActorSelectorManager
 import io.ktor.network.sockets.InetSocketAddress
 import io.ktor.network.sockets.aSocket
 import io.ktor.network.sockets.connection
-import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.nio.ByteBuffer
 import java.time.Duration
@@ -40,6 +35,12 @@ import org.json.JSONObject
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import technology.westberg.kotlinx.cbor.dsl.cborArray
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborInteger
+import technology.westberg.kotlinx.cbor.model.CborTextString
 
 class LiveTraceForwardIntegrationTest {
     @Test
@@ -328,7 +329,7 @@ class LiveTraceForwardIntegrationTest {
             val startupInfo = capture.dataPointReplies.extractLatestJsonDataPoint("NodeStartupInfo")
             val traceKinds =
                 capture.traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { it.traceObjectMachineJsonOrNull() }
                     .mapNotNull(::traceKindOrNull)
                     .distinct()
@@ -403,7 +404,7 @@ class LiveTraceForwardIntegrationTest {
             val productionDataReplies = collectDataPointReplies(NodeStateDataPointDecoder.REQUESTED_NAMES, host = CLOCKWORK_HOST, port = CLOCKWORK_PORT)
             val traceKinds =
                 capture.traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { it.traceObjectMachineJsonOrNull() }
                     .mapNotNull(::traceKindOrNull)
                     .distinct()
@@ -443,7 +444,7 @@ class LiveTraceForwardIntegrationTest {
             val traceReplies = collectTraceObjectReplies(host = CLOCKWORK_HOST, port = CLOCKWORK_PORT, collectionWindowMillis = 8_000L)
             val matching =
                 traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { it.traceObjectMachineJsonOrNull() }
                     .filter { json -> MEMPOOL_TRACE_OBJECT_HINTS.any(json::contains) }
 
@@ -460,7 +461,7 @@ class LiveTraceForwardIntegrationTest {
             val traceReplies = collectTraceObjectReplies(host = CLOCKWORK_HOST, port = CLOCKWORK_PORT, collectionWindowMillis = 8_000L)
             val machineJson =
                 traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { it.traceObjectMachineJsonOrNull() }
 
             val traceKinds = machineJson.mapNotNull(::traceKindOrNull).distinct().sorted()
@@ -479,8 +480,8 @@ class LiveTraceForwardIntegrationTest {
             val traceReplies = collectTraceObjectReplies(host = CLOCKWORK_HOST, port = CLOCKWORK_PORT, collectionWindowMillis = 8_000L)
             val matching =
                 traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
-                    .mapNotNull { traceObject -> traceObject.traceObjectMachineJsonOrNull()?.let { machineJson -> traceObject.toJsonString() to machineJson } }
+                    .flatMap { reply -> reply.traceObjects }
+                    .mapNotNull { traceObject -> traceObject.traceObjectMachineJsonOrNull()?.let { machineJson -> traceObject.toDiagnosticString() to machineJson } }
                     .filter { (rawTraceObject, machineJson) ->
                         PEER_TRACE_OBJECT_HINTS.any(rawTraceObject::contains) || PEER_TRACE_OBJECT_HINTS.any(machineJson::contains)
                     }
@@ -500,15 +501,15 @@ class LiveTraceForwardIntegrationTest {
 
             val traceReplies = collectTraceObjectReplies(host = CLOCKWORK_HOST, port = CLOCKWORK_PORT, collectionWindowMillis = 8_000L, singleReplyMode = false)
             traceReplies.forEachIndexed { replyIndex, reply ->
-                println("clockwork short block discovery reply[$replyIndex] traceObjects=${reply.traceObjects.size()}")
-                for (objectIndex in 0 until reply.traceObjects.size()) {
-                    val rawTraceObject = reply.traceObjects.elementAt(objectIndex).traceObjectJsonOrNull()
+                println("clockwork short block discovery reply[$replyIndex] traceObjects=${reply.traceObjects.size}")
+                for (objectIndex in 0 until reply.traceObjects.size) {
+                    val rawTraceObject = reply.traceObjects[objectIndex].traceObjectJsonOrNull()
                     println("clockwork short block discovery reply[$replyIndex][$objectIndex] raw=$rawTraceObject")
                 }
             }
             val matching =
                 traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { traceObject -> traceObject.traceObjectJsonOrNull()?.let { rawTraceObject -> rawTraceObject to traceKindOrNull(rawTraceObject) } }
                     .filter { (rawTraceObject, _) -> BLOCK_TRACE_OBJECT_HINTS.any(rawTraceObject::contains) }
 
@@ -542,7 +543,7 @@ class LiveTraceForwardIntegrationTest {
             val typedSnapshots = capture.ekgReplies.map { it.metrics.toMempoolMetrics() }
             val matchingTrace =
                 capture.traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { it.traceObjectMachineJsonOrNull() }
                     .filter { json -> MEMPOOL_TRACE_OBJECT_HINTS.any(json::contains) }
 
@@ -601,7 +602,7 @@ class LiveTraceForwardIntegrationTest {
 
             val traceMachineJson =
                 capture.traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { it.traceObjectMachineJsonOrNull() }
 
             val interestingTrace =
@@ -649,7 +650,7 @@ class LiveTraceForwardIntegrationTest {
             val adopted = blockEvents.filter { it.status == "completed" }
             val traceObjectJson =
                 replies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { traceObject -> traceObject.traceObjectJsonOrNull() }
             val traceKinds = traceObjectJson.mapNotNull(::traceKindOrNull).distinct().sorted()
             val traceNamespaces = traceObjectJson.mapNotNull(::traceNamespaceOrNull).distinct().sorted()
@@ -659,9 +660,9 @@ class LiveTraceForwardIntegrationTest {
             println("clockwork forge observer trace kinds (${traceKinds.size})=$traceKinds")
             println("clockwork forge observer trace namespaces (${traceNamespaces.size})=$traceNamespaces")
             replies.forEachIndexed { replyIndex, reply ->
-                println("clockwork forge observer reply[$replyIndex] traceObjects=${reply.traceObjects.size()}")
-                for (objectIndex in 0 until reply.traceObjects.size()) {
-                    val rawTraceObject = reply.traceObjects.elementAt(objectIndex).traceObjectJsonOrNull()
+                println("clockwork forge observer reply[$replyIndex] traceObjects=${reply.traceObjects.size}")
+                for (objectIndex in 0 until reply.traceObjects.size) {
+                    val rawTraceObject = reply.traceObjects[objectIndex].traceObjectJsonOrNull()
                     println("clockwork forge observer reply[$replyIndex][$objectIndex] raw=$rawTraceObject")
                 }
             }
@@ -718,9 +719,9 @@ class LiveTraceForwardIntegrationTest {
             println("live trace objects messages: ${traceReplies.map { it::class.simpleName }}")
             println("live data point messages (same mux connection): ${dataReplies.map { it::class.simpleName }}")
             traceReplies.filterIsInstance<TraceForwardMessage.TraceObjectsReply>().forEachIndexed { index, reply ->
-                println("trace objects reply[$index] size=${reply.traceObjects.size()}")
-                for (i in 0 until reply.traceObjects.size()) {
-                    println("trace objects reply[$index][$i]=${reply.traceObjects.elementAt(i).toJsonString()}")
+                println("trace objects reply[$index] size=${reply.traceObjects.size}")
+                for (i in 0 until reply.traceObjects.size) {
+                    println("trace objects reply[$index][$i]=${reply.traceObjects[i].toDiagnosticString()}")
                 }
             }
 
@@ -764,9 +765,9 @@ class LiveTraceForwardIntegrationTest {
 
             println("live data point messages: ${replies.map { it::class.simpleName }}")
             replies.filterIsInstance<TraceForwardMessage.DataPointsReply>().forEachIndexed { index, reply ->
-                println("data point reply[$index] size=${reply.dataPoints.size()}")
-                for (i in 0 until reply.dataPoints.size()) {
-                    println("data point reply[$index][$i]=${reply.dataPoints.elementAt(i).toJsonString()}")
+                println("data point reply[$index] size=${reply.dataPoints.size}")
+                for (i in 0 until reply.dataPoints.size) {
+                    println("data point reply[$index][$i]=${reply.dataPoints[i].toDiagnosticString()}")
                 }
             }
 
@@ -797,8 +798,8 @@ class LiveTraceForwardIntegrationTest {
             val barePoints = bareReplies.singleOrNull()?.dataPoints
             val prefixedPoints = prefixedReplies.singleOrNull()?.dataPoints
 
-            println("bare datapoints: ${barePoints?.toJsonString()}")
-            println("prefixed datapoints: ${prefixedPoints?.toJsonString()}")
+            println("bare datapoints: ${barePoints?.toDiagnosticString()}")
+            println("prefixed datapoints: ${prefixedPoints?.toDiagnosticString()}")
 
             assertThat(barePoints).isNotNull()
             assertThat(prefixedPoints).isNotNull()
@@ -863,7 +864,7 @@ class LiveTraceForwardIntegrationTest {
 
             val traceJson =
                 traceReplies
-                    .flatMap { reply -> (0 until reply.traceObjects.size()).map(reply.traceObjects::elementAt) }
+                    .flatMap { reply -> reply.traceObjects }
                     .mapNotNull { it.traceObjectMachineJsonOrNull() }
                     .filter { json -> KES_TRACE_OBJECT_HINTS.any(json::contains) }
 
@@ -1495,56 +1496,53 @@ private class EkgMetricsProtocol(
         if (state == State.Done) return
         if (state != State.Reply) error("receiveData() invalid in state $state")
 
-        ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { byteStream ->
-            val cborArray = CborReader.createFromInputStream(byteStream).readDataItem() as? CborArray
-                ?: error("Expected EKG reply array")
-            val messageId = (cborArray.elementAt(0) as CborInteger).longValue()
-            when (messageId) {
-                1L -> {
-                    println("ekg raw reply=${cborArray.toJsonString()}")
-                    val metrics = decodeMetrics(cborArray.elementAt(1))
-                    _messages.tryEmit(EkgReply(metrics = metrics, rawJson = cborArray.toJsonString()))
-                    state = State.DoneToSend
-                }
-
-                else -> error("Unexpected EKG message id: $messageId")
+        val cborArray = JormanagerCbor.decodeProtocol(payload) as? CborArray
+            ?: error("Expected EKG reply array")
+        val messageId = (cborArray[0] as CborInteger).longValueExact()
+        when (messageId) {
+            1L -> {
+                println("ekg raw reply=${cborArray.toDiagnosticString()}")
+                val metrics = decodeMetrics(cborArray[1])
+                _messages.tryEmit(EkgReply(metrics = metrics, rawJson = cborArray.toDiagnosticString()))
+                state = State.DoneToSend
             }
+
+            else -> error("Unexpected EKG message id: $messageId")
         }
     }
 
     private fun buildRequest(buffer: ByteBuffer) {
-        val payload =
+        buffer.writeCbor {
             when (request) {
-                EkgRequest.GetAllMetrics -> CborArray.create().apply {
-                    add(CborInteger.create(0))
-                    add(CborInteger.create(0))
+                EkgRequest.GetAllMetrics -> array {
+                    int(0)
+                    int(0)
                 }
 
-                EkgRequest.GetUpdatedMetrics -> CborArray.create().apply {
-                    add(CborInteger.create(0))
-                    add(CborInteger.create(2))
+                EkgRequest.GetUpdatedMetrics -> array {
+                    int(0)
+                    int(2)
                 }
 
-                is EkgRequest.GetMetrics -> CborArray.create().apply {
-                    add(CborInteger.create(0))
-                    add(
-                        CborArray.create().apply {
-                            add(CborInteger.create(1))
-                            add(
-                                CborArray.create().apply {
-                                    request.names.forEach { add(CborTextString.create(it)) }
-                                }
-                            )
+                is EkgRequest.GetMetrics -> array {
+                    int(0)
+                    array {
+                        int(1)
+                        array {
+                            request.names.forEach { text(it) }
                         }
-                    )
+                    }
                 }
             }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        }
     }
 
     private fun buildDone(buffer: ByteBuffer) {
-        val payload = CborArray.create().apply { add(CborInteger.create(1)) }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        buffer.writeCbor {
+            array {
+                int(1)
+            }
+        }
     }
 
     private enum class State {
@@ -1555,24 +1553,24 @@ private class EkgMetricsProtocol(
     }
 }
 
-private fun decodeMetrics(item: com.google.iot.cbor.CborObject): Map<String, String> {
+private fun decodeMetrics(item: CborDataItem): Map<String, String> {
     val array = item as? CborArray ?: return emptyMap()
     val metricsArray =
         when {
-            array.size() == 2 && (array.elementAt(0) as? CborInteger)?.longValue() == 0L -> {
-                array.elementAt(1) as? CborArray ?: return emptyMap()
+            array.size == 2 && (array[0] as? CborInteger)?.longValueExact() == 0L -> {
+                array[1] as? CborArray ?: return emptyMap()
             }
             else -> array
         }
     val metrics = linkedMapOf<String, String>()
-    for (index in 0 until metricsArray.size()) {
-        val pair = metricsArray.elementAt(index) as? CborArray ?: continue
-        if (pair.size() < 2) {
-            println("ekg unexpected metric entry=${pair.toJsonString()}")
+    for (index in 0 until metricsArray.size) {
+        val pair = metricsArray[index] as? CborArray ?: continue
+        if (pair.size < 2) {
+            println("ekg unexpected metric entry=${pair.toDiagnosticString()}")
             continue
         }
-        val name = (pair.elementAt(0) as? CborTextString)?.stringValue() ?: continue
-        metrics[name] = pair.elementAt(1).toJsonString()
+        val name = (pair[0] as? CborTextString)?.value ?: continue
+        metrics[name] = pair[1].toDiagnosticString()
     }
     return metrics
 }
@@ -1675,30 +1673,25 @@ private fun List<TraceForwardMessage.DataPointsReply>.extractLatestJsonDataPoint
     }
 
 private fun List<TraceForwardMessage.DataPointsReply>.mergeDataPointReplies(): TraceForwardMessage.DataPointsReply {
-    val mergedByName = linkedMapOf<String, com.google.iot.cbor.CborObject>()
+    val mergedByName = linkedMapOf<String, CborDataItem>()
     forEach { reply ->
-        for (index in 0 until reply.dataPoints.size()) {
-            val pair = reply.dataPoints.elementAt(index) as? com.google.iot.cbor.CborArray ?: continue
-            if (pair.size() != 2) {
+        for (index in 0 until reply.dataPoints.size) {
+            val pair = reply.dataPoints[index] as? CborArray ?: continue
+            if (pair.size != 2) {
                 continue
             }
-            val name = (pair.elementAt(0) as? com.google.iot.cbor.CborTextString)?.stringValue() ?: continue
-            mergedByName[name] = pair.elementAt(1)
+            val name = (pair[0] as? CborTextString)?.value ?: continue
+            mergedByName[name] = pair[1]
         }
     }
 
     return TraceForwardMessage.DataPointsReply(
-        com.google.iot.cbor.CborArray.create().apply {
+        cborArray {
             mergedByName.forEach { (name, value) ->
-                add(
-                    com.google.iot.cbor.CborArray.create().apply {
-                        add(
-                            com.google.iot.cbor.CborTextString
-                                .create(name)
-                        )
-                        add(value)
-                    }
-                )
+                array {
+                    text(name)
+                    add(value)
+                }
             }
         }
     )
@@ -1745,43 +1738,36 @@ private fun Flow<TraceForwardMessage>.collectDataPointRepliesInBackground(
         }
     }
 
-private fun com.google.iot.cbor.CborArray.toDataPointMap(): Map<String, ByteArray?> {
+private fun CborArray.toDataPointMap(): Map<String, ByteArray?> {
     val decoded = linkedMapOf<String, ByteArray?>()
-    for (index in 0 until size()) {
-        val pair = elementAt(index) as com.google.iot.cbor.CborArray
-        val name = (pair.elementAt(0) as com.google.iot.cbor.CborTextString).stringValue()
-        val maybeValue = pair.elementAt(1) as com.google.iot.cbor.CborArray
+    for (index in 0 until size) {
+        val pair = this[index] as CborArray
+        val name = (pair[0] as CborTextString).value
+        val maybeValue = pair[1] as CborArray
         decoded[name] =
-            when (maybeValue.size()) {
+            when (maybeValue.size) {
                 0 -> null
-                1 -> (maybeValue.elementAt(0) as com.google.iot.cbor.CborByteString).byteArrayValue()[0]
+                1 -> (maybeValue[0] as CborByteString).toByteArray()
                 else -> error("Unexpected data point maybe-value shape")
             }
     }
     return decoded
 }
 
-private fun com.google.iot.cbor.CborObject.traceObjectMachineJsonOrNull(): String? =
+private fun CborDataItem.traceObjectMachineJsonOrNull(): String? =
     when (this) {
-        is CborArray -> elementAtOrNull(2)?.traceObjectMachineJsonOrNull()
-        is CborTextString -> stringValue()
-        is CborByteString -> byteArrayValue()[0].decodeToString()
+        is CborArray -> getOrNull(2)?.traceObjectMachineJsonOrNull()
+        is CborTextString -> value
+        is CborByteString -> toByteArray().decodeToString()
         else -> null
     }
 
-private fun com.google.iot.cbor.CborObject.traceObjectJsonOrNull(): String? =
+private fun CborDataItem.traceObjectJsonOrNull(): String? =
     when (this) {
-        is CborArray -> elementAtOrNull(2)?.traceObjectJsonOrNull()
-        is CborTextString -> stringValue()
-        is CborByteString -> byteArrayValue()[0].decodeToString()
+        is CborArray -> getOrNull(2)?.traceObjectJsonOrNull()
+        is CborTextString -> value
+        is CborByteString -> toByteArray().decodeToString()
         else -> null
-    }
-
-private fun CborArray.elementAtOrNull(index: Int): com.google.iot.cbor.CborObject? =
-    if (index in 0 until size()) {
-        elementAt(index)
-    } else {
-        null
     }
 
 private fun Flow<TraceForwardMessage>.collectInBackground(

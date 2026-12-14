@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import technology.westberg.kotlinx.cbor.dsl.cborArray
 
 class TracingConnectionManagerTest {
     private val jsonMapper = Configuration().getJsonMapper()
@@ -279,7 +280,7 @@ class TracingConnectionManagerTest {
             manager.start()
             waitUntil {
                 captureService.latestMetricSnapshot(nodeId)?.metrics?.size == 3 &&
-                    captureService.latestDataPointSnapshot(nodeId)?.dataPoints?.size() == 1 &&
+                    captureService.latestDataPointSnapshot(nodeId)?.dataPoints?.size == 1 &&
                     captureService.recentTraceObjectBatches(nodeId).isNotEmpty()
             }
 
@@ -292,7 +293,7 @@ class TracingConnectionManagerTest {
                     .latestDataPointSnapshot(nodeId)
                     ?.toMessage()
                     ?.dataPoints
-                    ?.size()
+                    ?.size
             ).isEqualTo(1)
             assertThat(captureService.recentTraceObjectBatches(nodeId)).hasSize(1)
 
@@ -621,29 +622,18 @@ class TracingConnectionManagerTest {
 
     private fun dataPointsReply() =
         TraceForwardMessage.DataPointsReply(
-            com.google.iot.cbor.CborArray.create().apply {
-                add(
-                    com.google.iot.cbor.CborArray.create().apply {
-                        add(
-                            com.google.iot.cbor.CborTextString
-                                .create("NodeInfo")
-                        )
-                        add(
-                            com.google.iot.cbor.CborArray
-                                .create()
-                        )
-                    }
-                )
+            cborArray {
+                array {
+                    text("NodeInfo")
+                    array {}
+                }
             }
         )
 
     private fun traceObjectsReply() =
         TraceForwardMessage.TraceObjectsReply(
-            com.google.iot.cbor.CborArray.create().apply {
-                add(
-                    com.google.iot.cbor.CborTextString
-                        .create("{\"at\":\"2026-05-19T00:54:58.004191817Z\",\"ns\":\"Forge.Loop.AdoptedBlock\",\"data\":{\"kind\":\"TraceAdoptedBlock\",\"slot\":1,\"blockHash\":\"abc\"},\"host\":\"host\"}")
-                )
+            cborArray {
+                text("{\"at\":\"2026-05-19T00:54:58.004191817Z\",\"ns\":\"Forge.Loop.AdoptedBlock\",\"data\":{\"kind\":\"TraceAdoptedBlock\",\"slot\":1,\"blockHash\":\"abc\"},\"host\":\"host\"}")
             }
         )
 

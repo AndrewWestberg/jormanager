@@ -1,13 +1,13 @@
 package com.swiftmako.jormanager.tracing
 
+import org.springframework.stereotype.Component
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborTextString
 import tools.jackson.core.JsonToken
 import tools.jackson.core.ObjectReadContext
 import tools.jackson.core.json.JsonFactory
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborObject
-import com.google.iot.cbor.CborTextString
-import org.springframework.stereotype.Component
 
 @Component
 class TraceForwardProtocol2Extractor {
@@ -24,9 +24,9 @@ class TraceForwardProtocol2Extractor {
     fun decodeBlockEvent(traceObjectJson: String): ForwardedBlockEvent? = parseTraceObject(traceObjectJson)?.toBlockEvent()
 
     private fun TraceForwardMessage.TraceObjectsReply.traceObjectsJson(): List<String> =
-        buildList(traceObjects.size()) {
-            for (index in 0 until traceObjects.size()) {
-                traceObjects.elementAt(index).toTraceObjectJsonOrNull()?.let(::add)
+        buildList(traceObjects.size) {
+            for (index in 0 until traceObjects.size) {
+                traceObjects[index].toTraceObjectJsonOrNull()?.let(::add)
             }
         }
 
@@ -51,15 +51,15 @@ class TraceForwardProtocol2Extractor {
         }
     }
 
-    private fun CborObject.toTraceObjectJsonOrNull(): String? =
+    private fun CborDataItem.toTraceObjectJsonOrNull(): String? =
         when (this) {
             is CborArray -> elementAtOrNull(MACHINE_JSON_INDEX)?.toTraceObjectJsonOrNull()
-            is CborTextString -> stringValue()
-            is CborByteString -> byteArrayValue()[0].decodeToString()
-            else -> toJsonString()
+            is CborTextString -> value
+            is CborByteString -> toByteArray().decodeToString()
+            else -> toDiagnosticString(includeEncodingIndicators = false)
         }
 
-    private fun CborArray.elementAtOrNull(index: Int): CborObject? = if (index in 0 until size()) elementAt(index) else null
+    private fun CborArray.elementAtOrNull(index: Int): CborDataItem? = if (index in 0 until size) this[index] else null
 
     private fun parseTraceObject(traceObjectJson: String): ParsedTraceObject? =
         runCatching {

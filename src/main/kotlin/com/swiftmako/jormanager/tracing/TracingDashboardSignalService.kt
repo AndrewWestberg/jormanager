@@ -3,6 +3,9 @@ package com.swiftmako.jormanager.tracing
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.Duration
 import org.springframework.stereotype.Component
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborTextString
 
 data class TracingDashboardSignals(
     val nodeStateMetrics: NodeStateMetrics?,
@@ -107,19 +110,19 @@ private fun List<TracingRawDataPointSnapshot>.mergeDataPointsSnapshot(nodeId: Lo
         return null
     }
 
-    val mergedByName = linkedMapOf<String, com.google.iot.cbor.CborObject>()
+    val mergedByName = linkedMapOf<String, CborDataItem>()
     var newestCapturedAt = first().capturedAt
     for (snapshot in this) {
         if (snapshot.capturedAt.isAfter(newestCapturedAt)) {
             newestCapturedAt = snapshot.capturedAt
         }
-        for (index in 0 until snapshot.dataPoints.size()) {
-            val pair = snapshot.dataPoints.elementAt(index) as? com.google.iot.cbor.CborArray ?: continue
-            if (pair.size() != 2) {
+        for (index in 0 until snapshot.dataPoints.size) {
+            val pair = snapshot.dataPoints[index] as? CborArray ?: continue
+            if (pair.size != 2) {
                 continue
             }
-            val name = (pair.elementAt(0) as? com.google.iot.cbor.CborTextString)?.stringValue() ?: continue
-            mergedByName[name] = pair.elementAt(1)
+            val name = (pair[0] as? CborTextString)?.value ?: continue
+            mergedByName[name] = pair[1]
         }
     }
 
@@ -128,14 +131,11 @@ private fun List<TracingRawDataPointSnapshot>.mergeDataPointsSnapshot(nodeId: Lo
     }
 
     val mergedDataPoints =
-        com.google.iot.cbor.CborArray.create().apply {
+        CborArray().apply {
             mergedByName.forEach { (name, value) ->
                 add(
-                    com.google.iot.cbor.CborArray.create().apply {
-                        add(
-                            com.google.iot.cbor.CborTextString
-                                .create(name)
-                        )
+                    CborArray().apply {
+                        add(CborTextString(name))
                         add(value)
                     }
                 )

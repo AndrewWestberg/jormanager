@@ -7,11 +7,22 @@ import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.repositories.LedgerRepository.ProjectionContext.PendingInput
 import com.swiftmako.jormanager.repositories.LedgerRepository.ProjectionContext.PendingData
 import com.swiftmako.jormanager.tables.*
-import com.swiftmako.jormanager.utils.CborSpan
+import com.swiftmako.jormanager.utils.hash256
+import com.swiftmako.jormanager.utils.isUntaggedNull
+import com.swiftmako.jormanager.utils.rawBytes
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.jdbc.*
 import org.springframework.stereotype.Component
 import java.math.BigInteger
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborInteger
+import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborSimpleValue
+import technology.westberg.kotlinx.cbor.model.CborTag
+import technology.westberg.kotlinx.cbor.model.CborTextString
 
 /** Applies node-adopted outcomes, not a second consensus or script validator. All calls share the chain transaction. */
 @Component
@@ -50,7 +61,7 @@ class BatchEffectProjector(
                 it[TransactionBatchesTable.position] = position
                 it[TransactionBatchesTable.applicationOrdinal] = applicationOrdinal
                 it[TransactionBatchesTable.valid] = valid
-                it[raw] = batch.raw.bytes()
+                it[raw] = batch.raw.rawBytes()
                 it[TransactionBatchesTable.fullHash] = fullHash
             }.single()[TransactionBatchesTable.id]
             .value
@@ -122,7 +133,7 @@ class BatchEffectProjector(
                 if (valid) checkpoints.deposit(it.address, it.amount)
                 effect("DIRECT_DEPOSIT", it.address, it.amount)
             }
-            tx.fields[22]?.let { effect("DONATION", byteArrayOf(), it.integer()) }
+            tx.fields[22]?.let { effect("DONATION", byteArrayOf(), it.requireUntaggedInteger()) }
             tx.votes.forEachIndexed { index, vote ->
                 val key = byteArrayOf(vote.voterKind.toByte()) + vote.voterHash + vote.actionTransactionId + byteArrayOf((vote.actionIndex ushr 8).toByte(), vote.actionIndex.toByte())
                 val typed = mapOf("voterKind" to vote.voterKind, "voterHash" to vote.voterHash.toHexString(), "actionTxId" to vote.actionTransactionId.toHexString(), "actionIndex" to vote.actionIndex, "vote" to vote.vote, "anchor" to vote.anchor?.let(::cborValue))
@@ -166,12 +177,12 @@ class BatchEffectProjector(
                 it[TransactionMembersTable.parent] = parent
                 it[TransactionMembersTable.childPosition] = childPosition
                 it[processingOrdinal] = ordinal
-                it[rawBody] = tx.body.bytes()
-                it[rawWitnesses] = tx.witnesses.bytes()
-                it[rawAuxiliary] = tx.auxiliaryData?.bytes()
+                it[rawBody] = tx.body.rawBytes()
+                it[rawWitnesses] = tx.witnesses.rawBytes()
+                it[rawAuxiliary] = tx.auxiliaryData?.rawBytes()
                 it[auxiliaryPresence] = if (tx.auxiliaryData == null) {
                     "absent"
-                } else if (tx.auxiliaryData.isNull()) {
+                } else if (tx.auxiliaryData.isUntaggedNull()) {
                     "null"
                 } else {
                     "present"
@@ -232,7 +243,7 @@ class BatchEffectProjector(
         data class Pending(
             val family: String,
             val position: Int,
-            val raw: CborSpan,
+            val raw: CborDataItem,
             val typed: Any?
         )
         val rows = mutableListOf<Pending>()
@@ -240,7 +251,7 @@ class BatchEffectProjector(
         fun save(
             family: String,
             index: Int,
-            raw: CborSpan,
+            raw: CborDataItem,
             typed: Any?
         ) {
             rows.add(Pending(family, index, raw, typed))
@@ -299,7 +310,7 @@ class BatchEffectProjector(
             this[MemberDataTable.member] = row.member
             this[MemberDataTable.family] = row.family
             this[MemberDataTable.position] = row.position
-            this[MemberDataTable.raw] = row.raw.bytes()
+            this[MemberDataTable.raw] = row.raw.rawBytes()
             this[MemberDataTable.typed] = row.typed
             this[MemberDataTable.effective] = row.effective
         }
@@ -340,7 +351,7 @@ class BatchEffectProjector(
         kind: String,
         target: ByteArray?,
         amount: BigInteger?,
-        raw: CborSpan,
+        raw: CborDataItem,
         typed: Any,
         effective: Boolean
     ) {
@@ -351,7 +362,7 @@ class BatchEffectProjector(
                 it[CertificateGovernanceEffectsTable.kind] = kind
                 it[CertificateGovernanceEffectsTable.target] = target
                 it[CertificateGovernanceEffectsTable.amount] = amount?.toBigDecimal()
-                it[CertificateGovernanceEffectsTable.raw] = raw.bytes()
+                it[CertificateGovernanceEffectsTable.raw] = raw.rawBytes()
                 it[CertificateGovernanceEffectsTable.typed] = json.writeValueAsString(typed)
                 it[CertificateGovernanceEffectsTable.effective] = effective
             }
@@ -407,36 +418,50 @@ class BatchEffectProjector(
     }
 
     /** Flat typed nodes preserve structured keys without imposing a JSON/stack nesting limit on ledger data. */
-    fun cborValue(span: CborSpan): Any {
-        val pending = ArrayList<CborSpan>()
+    fun cborValue(root: CborDataItem): Any {
+        val pending = ArrayList<CborDataItem>()
         val nodes = ArrayList<Map<String, Any?>>()
-        pending.add(span)
+        pending.add(root)
         var index = 0
         while (index < pending.size) {
             val item = pending[index++]
 
-            fun childIndices(): List<Int> {
+            fun enqueue(children: List<CborDataItem>): List<Int> {
                 val start = pending.size
-                pending.addAll(item.children)
-                return List(item.children.size) { start + it }
+                pending.addAll(children)
+                return List(children.size) { start + it }
             }
-            nodes.add(
-                when (item.major) {
-                    0, 1 -> mapOf("type" to "integer", "value" to item.integer().toString())
-                    2 -> mapOf("type" to "bytes", "hex" to item.payload().toHexString())
-                    3 -> mapOf("type" to "text", "value" to item.payload().toString(Charsets.UTF_8))
-                    4 -> mapOf("type" to "array", "items" to childIndices())
-                    5 -> mapOf("type" to "map", "entries" to childIndices().chunked(2))
-                    6 -> mapOf("type" to "tag", "tag" to item.argument.toString(), "value" to childIndices().single())
-                    else -> if (item.isNull()) {
-                        mapOf("type" to "null")
-                    } else if (item.argument == BigInteger.valueOf(20) || item.argument == BigInteger.valueOf(21)) {
-                        mapOf("type" to "boolean", "value" to item.boolean())
-                    } else {
-                        mapOf("type" to "simple", "rawHex" to item.bytes().toHexString())
+
+            if (item.tag != null) {
+                val tag = requireNotNull(CborTag.outermostTag(item)).toULong().toString()
+                val childIndex = pending.size
+                pending.add(CborTag.untag(item))
+                nodes.add(mapOf("type" to "tag", "tag" to tag, "value" to childIndex))
+            } else {
+                nodes.add(
+                    when (item) {
+                        is CborInteger -> mapOf("type" to "integer", "value" to item.value.toString())
+                        is CborByteString -> mapOf("type" to "bytes", "hex" to item.toByteArray().toHexString())
+                        is CborTextString -> mapOf("type" to "text", "value" to item.value)
+                        is CborArray -> mapOf("type" to "array", "items" to enqueue(item))
+                        is CborMap -> {
+                            val flatChildren = ArrayList<CborDataItem>(item.entryPairs.size * 2)
+                            for ((k, v) in item.entryPairs) {
+                                flatChildren.add(k)
+                                flatChildren.add(v)
+                            }
+                            mapOf("type" to "map", "entries" to enqueue(flatChildren).chunked(2))
+                        }
+                        is CborSimpleValue ->
+                            when {
+                                item == CborSimpleValue.NULL -> mapOf("type" to "null")
+                                item.booleanValueOrNull != null -> mapOf("type" to "boolean", "value" to item.booleanValue)
+                                else -> mapOf("type" to "simple", "rawHex" to item.rawBytes().toHexString())
+                            }
+                        else -> mapOf("type" to "simple", "rawHex" to item.rawBytes().toHexString())
                     }
-                }
-            )
+                )
+            }
         }
         return mapOf("root" to 0, "nodes" to nodes)
     }

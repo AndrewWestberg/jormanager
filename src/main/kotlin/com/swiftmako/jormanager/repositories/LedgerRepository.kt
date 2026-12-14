@@ -8,7 +8,7 @@ import com.swiftmako.jormanager.model.Utxo
 import com.swiftmako.jormanager.services.PruneCancellation
 import com.swiftmako.jormanager.tables.*
 import com.swiftmako.jormanager.utils.Bech32
-import com.swiftmako.jormanager.utils.CborSpan
+import com.swiftmako.jormanager.utils.rawBytes
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.jdbc.*
@@ -17,6 +17,7 @@ import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.sql.Connection
+import technology.westberg.kotlinx.cbor.model.CborDataItem
 
 /** Maintained projections only. The coordinator owns every adoption/rollback transaction. */
 object LedgerRepository {
@@ -57,7 +58,7 @@ object LedgerRepository {
             val member: Long,
             val family: String,
             val position: Int,
-            val raw: CborSpan,
+            val raw: CborDataItem,
             val typed: String,
             val effective: Boolean
         )
@@ -177,11 +178,11 @@ object LedgerRepository {
             .insertReturning(returning = listOf(OutputOccurrencesTable.id)) {
                 it[OutputOccurrencesTable.member] = member
                 it[OutputOccurrencesTable.index] = index
-                it[raw] = output.raw.bytes()
+                it[raw] = output.raw.rawBytes()
                 it[address] = output.address
                 it[coin] = output.coin.toBigDecimal()
-                it[datum] = output.datum?.bytes()
-                it[referenceScript] = output.referenceScript?.bytes()
+                it[datum] = output.datum?.rawBytes()
+                it[referenceScript] = output.referenceScript?.rawBytes()
                 it[collateralReturn] = collateral
                 it[OutputOccurrencesTable.effective] = effective
             }.single()[OutputOccurrencesTable.id]

@@ -1,7 +1,5 @@
 package com.swiftmako.jormanager.controllers
 
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborReader
 import com.muquit.libsodiumjna.SodiumLibrary
 import com.swiftmako.jormanager.controllers.utils.BlockUtils
 import com.swiftmako.jormanager.controllers.utils.HostConnection
@@ -22,6 +20,8 @@ import com.swiftmako.jormanager.model.QueryTip.Companion.ERA_CONWAY
 import com.swiftmako.jormanager.model.StakeSnapshot
 import com.swiftmako.jormanager.model.StakeFraction
 import com.swiftmako.jormanager.utils.CardanoLeaderElection
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
 import com.swiftmako.jormanager.model.key.Key
 import com.swiftmako.jormanager.repositories.BlockRepository
 import com.swiftmako.jormanager.repositories.CardanoRepository
@@ -381,9 +381,9 @@ class BlockController
                                                 runCatching { jsonMapper.readValue(vrfJsonString, Key::class.java) }
                                                     .getOrNull()
                                                     ?: throw IOException("Unable to parse VRF Skey!")
-                                            val reader =
-                                                CborReader.createFromByteArray(vrfSkey.cborHex.hexToByteArray())
-                                            (reader.readDataItem() as CborByteString).byteArrayValue()[0]
+                                            JormanagerCbor.protocolCodec
+                                                .decodeFull(vrfSkey.cborHex.hexToByteArray())
+                                                .requireUntaggedBytes()
                                         }
                                         LeaderLogCalculator.PoolInput(poolThresholds.getValue(poolId), poolVrfSkey)
                                     }

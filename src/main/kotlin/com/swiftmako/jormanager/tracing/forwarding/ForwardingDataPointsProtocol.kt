@@ -1,16 +1,12 @@
 package com.swiftmako.jormanager.tracing.forwarding
 
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborReader
-import com.google.iot.cbor.CborTextString
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.tracing.TraceForwardMessage
-import java.io.ByteArrayInputStream
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.writeCbor
 import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.time.Duration
@@ -20,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class ForwardingDataPointsProtocol(
     private val requestedNames: List<String>,
@@ -90,45 +87,48 @@ class ForwardingDataPointsProtocol(
             throw IllegalStateException("receiveData() invalid in state $state")
         }
 
-        ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { byteStream ->
-            val cborArray = CborReader.createFromInputStream(byteStream).readDataItem() as? CborArray
-                ?: throw IOException("Expected data points reply array")
-            val message =
-                when (val messageId = cborArray.elementToLong(0)) {
-                    MSG_DATA_POINTS_REPLY_ID -> {
-                        val dataPoints = cborArray.elementAt(1) as? CborArray
-                            ?: throw IOException("Expected data points array payload")
-                        TraceForwardMessage.DataPointsReply(dataPoints)
-                    }
+        val cborArray = JormanagerCbor.permissiveProtocolCodec.decodeFirst(payload) as? CborArray
+            ?: throw IOException("Expected data points reply array")
+        val message =
+            when (val messageId = cborArray.elementToLong(0)) {
+                MSG_DATA_POINTS_REPLY_ID -> {
+                    val dataPoints = cborArray[1] as? CborArray
+                        ?: throw IOException("Expected data points array payload")
+                    TraceForwardMessage.DataPointsReply(dataPoints)
+                }
 
-                    MSG_DONE_ID -> TraceForwardMessage.Done
-                    else -> throw IOException("Unexpected data-point message id: $messageId")
-                }
-            _messages.trySend(message)
-            if (message != TraceForwardMessage.Done) {
-                scheduleNextRequest()
+                MSG_DONE_ID -> TraceForwardMessage.Done
+                else -> throw IOException("Unexpected data-point message id: $messageId")
             }
-            state =
-                when {
-                    message == TraceForwardMessage.Done -> State.Done
-                    singleReplyMode -> State.DoneToSend
-                    else -> State.Request
-                }
+        _messages.trySend(message)
+        if (message != TraceForwardMessage.Done) {
+            scheduleNextRequest()
         }
+        state =
+            when {
+                message == TraceForwardMessage.Done -> State.Done
+                singleReplyMode -> State.DoneToSend
+                else -> State.Request
+            }
     }
 
     private fun buildRequest(buffer: ByteBuffer) {
-        val payload =
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_DATA_POINTS_REQUEST_ID))
-                add(CborArray.create().apply { requestedNames.forEach { add(CborTextString.create(it)) } })
+        buffer.writeCbor {
+            array(2) {
+                int(MSG_DATA_POINTS_REQUEST_ID)
+                array(requestedNames.size) {
+                    requestedNames.forEach { text(it) }
+                }
             }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        }
     }
 
     private fun buildDone(buffer: ByteBuffer) {
-        val payload = CborArray.create().apply { add(CborInteger.create(MSG_DONE_ID)) }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        buffer.writeCbor {
+            array(1) {
+                int(MSG_DONE_ID)
+            }
+        }
     }
 
     private suspend fun delayUntilNextRequest() {

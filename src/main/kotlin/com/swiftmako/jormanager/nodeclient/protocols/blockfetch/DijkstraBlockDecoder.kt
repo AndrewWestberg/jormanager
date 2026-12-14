@@ -3,9 +3,27 @@ package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.*
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpan
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.hash256
+import com.swiftmako.jormanager.utils.isUntaggedNull
+import com.swiftmako.jormanager.utils.rawBytes
+import com.swiftmako.jormanager.utils.requireOutermostTag
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBoolean
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
+import com.swiftmako.jormanager.utils.requireUntaggedTextBytes
+import com.swiftmako.jormanager.utils.requireUntaggedUnsigned
 import java.math.BigInteger
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborInteger
+import technology.westberg.kotlinx.cbor.model.CborMajorType
+import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborTag
+import technology.westberg.kotlinx.cbor.model.CborTextString
 
 /** Dijkstra only. Dispatch older eras to their own decoder. */
 object DijkstraBlockDecoder {
@@ -24,29 +42,31 @@ object DijkstraBlockDecoder {
     ): Boolean = (publicKey.size == 192 && proof.size == 96) || (publicKey.size == 96 && proof.size == 48)
 
     fun decodeBlock(bytes: ByteArray): DecodedLedgerBlock {
-        val root = CborSpans.parse(bytes).array().also { require(it.size == 2) { "Dijkstra block must have two elements" } }
+        val root = JormanagerCbor.decodeLedger(bytes).requireUntaggedArray().also {
+            require(it.size == 2) { "Dijkstra block must have two elements" }
+        }
         val header = root[0]
         val details = header(header)
-        val body = root[1].array().also { require(it.size == 3) { "Invalid Dijkstra block body" } }
+        val body = root[1].requireUntaggedArray().also { require(it.size == 3) { "Invalid Dijkstra block body" } }
         val leios = nullable(body[1])
         leios?.let {
-            val cert = it.array()
+            val cert = it.requireUntaggedArray()
             require(cert.size == 2 && byteString(cert[0]).size <= 8192 && byteString(cert[1]).size == 48) { "Invalid Leios certificate" }
         }
         val peras = nullable(body[2])
         peras?.let(::byteString)
         require(details.containsLeiosCertificate == (leios != null)) { "Header certificate flag does not match body" }
-        return DecodedLedgerBlock(header, root[1], body[0].array().map { batch(it, true) }, leios, peras, details, encoded = bytes)
+        return DecodedLedgerBlock(header, root[1], body[0].requireUntaggedArray().map { batch(it, true) }, leios, peras, details, encoded = bytes)
     }
 
-    private fun header(span: CborSpan): DecodedDijkstraHeader {
-        val outer = span.array()
+    private fun header(item: CborDataItem): DecodedDijkstraHeader {
+        val outer = item.requireUntaggedArray()
         require(outer.size == 2) { "Invalid Dijkstra header" }
-        val h = outer[0].array()
+        val h = outer[0].requireUntaggedArray()
         require(h.size == 12) { "Invalid Dijkstra header body" }
 
         fun fixed(
-            s: CborSpan,
+            s: CborDataItem,
             size: Int
         ): ByteArray = byteString(s).also { require(it.size == size) { "Invalid header field length" } }
         val block = coin(h[0])
@@ -54,34 +74,34 @@ object DijkstraBlockDecoder {
         val previous = nullable(h[2])?.let { fixed(it, 32) }
         val issuer = fixed(h[3], 32)
         val vrfKey = fixed(h[4], 32)
-        val vrf = h[5].array()
+        val vrf = h[5].requireUntaggedArray()
         require(vrf.size == 2)
         val vrfResult = fixed(vrf[0], 64)
         val vrfProof = fixed(vrf[1], 80)
         val size = unsigned(h[6])
         require(size.bitLength() <= 32)
         val bodyHash = fixed(h[7], 32)
-        val ocert = h[8].array()
+        val ocert = h[8].requireUntaggedArray()
         require(ocert.size == 4)
         fixed(ocert[0], 32)
         coin(ocert[1])
         coin(ocert[2])
         fixed(ocert[3], 64)
-        val version = h[9].array()
+        val version = h[9].requireUntaggedArray()
         require(version.size == 2)
         val major = unsigned(version[0])
         val software = unsigned(version[1])
         require(major.bitLength() <= 32 && software.bitLength() <= 32)
-        val contains = h[10].boolean()
+        val contains = h[10].requireUntaggedBoolean()
         val announcement = nullable(h[11])?.let {
-            val a = it.array()
+            val a = it.requireUntaggedArray()
             require(a.size == 2)
             val n = unsigned(a[1])
             require(n.bitLength() <= 32)
             DecodedEbAnnouncement(fixed(a[0], 32), n)
         }
         val signature = fixed(outer[1], 448)
-        val headerHash = Blake2b.hash256(outer[0].bytes(), signature)
+        val headerHash = Blake2b.hash256(outer[0].rawBytes(), signature)
         return DecodedDijkstraHeader(
             outer[0],
             block,
@@ -101,39 +121,39 @@ object DijkstraBlockDecoder {
         )
     }
 
-    fun decodeHeader(bytes: ByteArray): DecodedDijkstraHeader = header(CborSpans.parse(bytes))
+    fun decodeHeader(bytes: ByteArray): DecodedDijkstraHeader = header(JormanagerCbor.decodeLedger(bytes))
 
-    fun decodeSubmittedTransaction(bytes: ByteArray): DecodedTransactionBatch = batch(CborSpans.parse(bytes), false)
+    fun decodeSubmittedTransaction(bytes: ByteArray): DecodedTransactionBatch = batch(JormanagerCbor.decodeLedger(bytes), false)
 
-    fun decodeIncludedTransaction(bytes: ByteArray): DecodedTransactionBatch = batch(CborSpans.parse(bytes), true)
+    fun decodeIncludedTransaction(bytes: ByteArray): DecodedTransactionBatch = batch(JormanagerCbor.decodeLedger(bytes), true)
 
     fun decodeChildTransaction(bytes: ByteArray): DecodedTransactionMember {
-        val parts = CborSpans.parse(bytes).array()
+        val parts = JormanagerCbor.decodeLedger(bytes).requireUntaggedArray()
         require(parts.size == 3) { "Child transaction must have three elements" }
         return member(parts[0], parts[1], parts[2], false)
     }
 
     private fun batch(
-        raw: CborSpan,
+        raw: CborDataItem,
         included: Boolean
     ): DecodedTransactionBatch {
-        val parts = raw.array()
+        val parts = raw.requireUntaggedArray()
         val valid: Boolean?
-        val auxiliary: CborSpan
+        val auxiliary: CborDataItem
         if (included) {
             require(parts.size == 4) { "Block transaction must have four elements" }
             auxiliary = parts[2]
-            valid = parts[3].boolean()
+            valid = parts[3].requireUntaggedBoolean()
         } else {
             require(parts.size == 3 || parts.size == 4) { "Submitted transaction must have three or four elements" }
-            if (parts.size == 4) require(parts[2].boolean()) { "Submitted legacy validity flag must be true" }
+            if (parts.size == 4) require(parts[2].requireUntaggedBoolean()) { "Submitted legacy validity flag must be true" }
             auxiliary = parts.last()
             valid = null
         }
         val parent = member(parts[0], parts[1], auxiliary, true)
         val children = parent.fields[23]?.let {
             setItems(it, true).map { child ->
-                val c = child.array()
+                val c = child.requireUntaggedArray()
                 require(c.size == 3) { "Child transaction must have three elements" }
                 member(c[0], c[1], c[2], false)
             }
@@ -144,9 +164,9 @@ object DijkstraBlockDecoder {
     }
 
     internal fun member(
-        body: CborSpan,
-        witnesses: CborSpan,
-        aux: CborSpan?,
+        body: CborDataItem,
+        witnesses: CborDataItem,
+        aux: CborDataItem?,
         top: Boolean,
         era: Int = 7
     ): DecodedTransactionMember {
@@ -165,16 +185,16 @@ object DijkstraBlockDecoder {
         require(fields.keys.containsAll(if (top) setOf(0, 1, 2) else setOf(0, 1))) { "Missing required transaction body field" }
         val witnessData = witnessSet(witnesses, era)
         val strictNonEmpty = era >= QueryTip.ERA_DIJKSTRA
-        val inputs = inputs(fields.getValue(0), false, allowDuplicates = historical && fields.getValue(0).major != 6)
-        val outputs = fields.getValue(1).array().map { output(it, era) }
-        val collateral = fields[13]?.let { inputs(it, strictNonEmpty, allowDuplicates = historical && it.major != 6) } ?: emptyList()
-        val references = fields[18]?.let { inputs(it, strictNonEmpty, allowDuplicates = historical && it.major != 6) } ?: emptyList()
+        val inputs = inputs(fields.getValue(0), false, allowDuplicates = historical && fields.getValue(0).tag == null)
+        val outputs = fields.getValue(1).requireUntaggedArray().map { output(it, era) }
+        val collateral = fields[13]?.let { inputs(it, strictNonEmpty, allowDuplicates = historical && it.tag == null) } ?: emptyList()
+        val references = fields[18]?.let { inputs(it, strictNonEmpty, allowDuplicates = historical && it.tag == null) } ?: emptyList()
         for (key in listOf(3, 8, 21)) fields[key]?.let(::coin)
         fields[22]?.let { require(coin(it).signum() > 0) { "Donation must be positive" } }
         fields[15]?.let { require(unsigned(it) <= BigInteger.ONE) { "Invalid network id" } }
         for (key in listOf(7, 11)) fields[key]?.let { require(byteString(it).size == 32) { "Invalid hash length at field $key" } }
         val certificates = fields[4]?.let {
-            val entries = if (era < 6) it.array() else setItems(it, strictNonEmpty)
+            val entries = if (era < 6) it.requireUntaggedArray() else setItems(it, strictNonEmpty)
             entries.map { cert -> certificate(cert, historical) }
         } ?: emptyList()
         val proposals = fields[20]?.let { setItems(it, strictNonEmpty).map(::proposal) } ?: emptyList()
@@ -210,24 +230,24 @@ object DijkstraBlockDecoder {
     }
 
     private fun fixedBytes(
-        span: CborSpan,
+        item: CborDataItem,
         size: Int
-    ): ByteArray = byteString(span).also { require(it.size == size) { "Invalid byte-string length at ${span.start}" } }
+    ): ByteArray = byteString(item).also { require(it.size == size) { "Invalid byte-string length" } }
 
-    private fun decodedCredential(span: CborSpan): DecodedCredential {
-        credential(span)
-        val p = span.array()
+    private fun decodedCredential(item: CborDataItem): DecodedCredential {
+        credential(item)
+        val p = item.requireUntaggedArray()
         return DecodedCredential(unsigned(p[0]).toInt(), byteString(p[1]))
     }
 
-    private fun anchor(span: CborSpan) {
-        val a = span.array()
-        require(a.size == 2 && a[0].major == 3 && a[0].payload().size <= 128)
+    private fun anchor(item: CborDataItem) {
+        val a = item.requireUntaggedArray()
+        require(a.size == 2 && a[0].requireUntaggedTextBytes().size <= 128)
         fixedBytes(a[1], 32)
     }
 
-    private fun drep(span: CborSpan) {
-        val p = span.array()
+    private fun drep(item: CborDataItem) {
+        val p = item.requireUntaggedArray()
         require(p.isNotEmpty())
         val kind = unsigned(p[0]).toInt()
         require(kind in 0..3 && p.size == if (kind < 2) 2 else 1)
@@ -235,10 +255,10 @@ object DijkstraBlockDecoder {
     }
 
     private fun certificate(
-        raw: CborSpan,
+        raw: CborDataItem,
         historical: Boolean
     ): DecodedCertificate {
-        val p = raw.array()
+        val p = raw.requireUntaggedArray()
         require(p.isNotEmpty())
         val tag = unsigned(p[0]).toInt()
         require(historical || tag !in setOf(0, 1, 5, 6)) { "Forbidden Dijkstra certificate $tag" }
@@ -251,7 +271,7 @@ object DijkstraBlockDecoder {
 
         fun pool(i: Int) = fixedBytes(p[i], 28)
 
-        fun optionalAnchor(i: Int): CborSpan? = nullable(p[i])?.also(::anchor)
+        fun optionalAnchor(i: Int): CborDataItem? = nullable(p[i])?.also(::anchor)
         return when (tag) {
             0, 1 -> {
                 arity(2)
@@ -266,7 +286,7 @@ object DijkstraBlockDecoder {
             }
             6 -> {
                 arity(2)
-                p[1].array()
+                p[1].requireUntaggedArray()
                 DecodedCertificate(raw, tag)
             }
             2 -> {
@@ -277,30 +297,30 @@ object DijkstraBlockDecoder {
                 require(p.size == 10 || p.size == 11) { "Invalid pool registration" }
                 val hasBls = p.size == 11
                 val bls = if (hasBls) nullable(p[3]) else null
-                val key = bls?.array()?.also { require(it.size == 2) }
+                val key = bls?.requireUntaggedArray()?.also { require(it.size == 2) }
                 val base = if (hasBls) 4 else 3
-                val margin = p[base + 2].tagged(30).array()
+                val margin = p[base + 2].requireOutermostTag(30).requireUntaggedArray()
                 require(margin.size == 2)
                 val numerator = coin(margin[0])
                 val denominator = coin(margin[1])
                 require(denominator.signum() > 0 && numerator <= denominator)
-                val ownersSpan = p[base + 4]
-                val allowDuplicateOwners = historical && ownersSpan.major != 6
-                val owners = setItems(ownersSpan, false, allowDuplicates = allowDuplicateOwners).map { fixedBytes(it, 28) }
+                val ownersItem = p[base + 4]
+                val allowDuplicateOwners = historical && ownersItem.tag == null
+                val owners = setItems(ownersItem, false, allowDuplicates = allowDuplicateOwners).map { fixedBytes(it, 28) }
                 if (!allowDuplicateOwners) {
                     require(owners.map { it.toHexString() }.toSet().size == owners.size)
                 }
-                p[base + 5].array().forEach(::relay)
+                p[base + 5].requireUntaggedArray().forEach(::relay)
                 val metadata = nullable(p[base + 6])?.also {
-                    val m = it.array()
-                    require(m.size == 2 && m[0].major == 3 && m[0].payload().size <= 128)
+                    val m = it.requireUntaggedArray()
+                    require(m.size == 2 && m[0].requireUntaggedTextBytes().size <= 128)
                     byteString(m[1])
                 }
                 val blsPublicKey = key?.let { byteString(it[0]) }
                 val blsProof = key?.let { byteString(it[1]) }
                 if (blsPublicKey != null && blsProof != null) {
                     require(isValidBlsKeyAndProof(blsPublicKey, blsProof)) {
-                        "Invalid BLS key/proof length (${blsPublicKey.size}/${blsProof.size}) at ${bls.start}"
+                        "Invalid BLS key/proof length (${blsPublicKey.size}/${blsProof.size})"
                     }
                 }
                 val params = DecodedPoolParameters(
@@ -367,16 +387,16 @@ object DijkstraBlockDecoder {
         }
     }
 
-    private fun relay(span: CborSpan) {
-        val p = span.array()
+    private fun relay(item: CborDataItem) {
+        val p = item.requireUntaggedArray()
         require(p.isNotEmpty())
 
-        fun port(s: CborSpan) {
+        fun port(s: CborDataItem) {
             nullable(s)?.let { require(unsigned(it) <= BigInteger.valueOf(65535)) }
         }
 
-        fun dns(s: CborSpan) {
-            require(s.major == 3 && s.payload().size <= 128)
+        fun dns(s: CborDataItem) {
+            require(s.requireUntaggedTextBytes().size <= 128)
         }
         when (unsigned(p[0]).toInt()) {
             0 -> {
@@ -399,31 +419,31 @@ object DijkstraBlockDecoder {
     }
 
     private fun votes(
-        span: CborSpan,
+        item: CborDataItem,
         nonempty: Boolean = true,
     ): List<DecodedVote> {
         val result = mutableListOf<DecodedVote>()
         val voters = HashSet<String>()
-        val entries = span.entries()
+        val entries = item.requireUntaggedEntries()
         require(!nonempty || entries.isNotEmpty())
         for ((voter, actions) in entries) {
-            val v = voter.array()
+            val v = voter.requireUntaggedArray()
             require(v.size == 2)
             val kind = unsigned(v[0])
             require(kind <= BigInteger.valueOf(4))
             val hash = fixedBytes(v[1], 28)
             require(voters.add("$kind:${hash.toHexString()}")) { "Duplicate voter" }
             val seen = HashSet<String>()
-            val actionEntries = actions.entries()
+            val actionEntries = actions.requireUntaggedEntries()
             require(!nonempty || actionEntries.isNotEmpty())
             for ((action, procedure) in actionEntries) {
-                val id = action.array()
+                val id = action.requireUntaggedArray()
                 require(id.size == 2)
                 val tx = fixedBytes(id[0], 32)
                 val index = unsigned(id[1])
                 require(index <= BigInteger.valueOf(65535))
                 require(seen.add("${tx.toHexString()}:$index")) { "Duplicate governance action" }
-                val vote = procedure.array()
+                val vote = procedure.requireUntaggedArray()
                 require(vote.size == 2)
                 val choice = unsigned(vote[0])
                 require(choice <= BigInteger.TWO)
@@ -434,26 +454,26 @@ object DijkstraBlockDecoder {
         return result
     }
 
-    private fun proposal(raw: CborSpan): DecodedProposal {
-        val p = raw.array()
+    private fun proposal(raw: CborDataItem): DecodedProposal {
+        val p = raw.requireUntaggedArray()
         require(p.size == 4)
-        val action = p[2].array()
+        val action = p[2].requireUntaggedArray()
         require(action.isNotEmpty())
         val kind = unsigned(action[0])
         require(kind <= BigInteger.valueOf(6))
         require(action.size == listOf(4, 3, 3, 2, 5, 3, 1)[kind.toInt()]) { "Invalid governance action" }
         anchor(p[3])
 
-        fun actionId(s: CborSpan): DecodedGovernanceActionId? =
+        fun actionId(s: CborDataItem): DecodedGovernanceActionId? =
             nullable(s)?.let {
-                val id = it.array()
+                val id = it.requireUntaggedArray()
                 require(id.size == 2)
                 val ix = unsigned(id[1])
                 require(ix <= BigInteger.valueOf(65535))
                 DecodedGovernanceActionId(fixedBytes(id[0], 32), ix.toInt())
             }
 
-        fun hash(s: CborSpan): ByteArray? = nullable(s)?.let { fixedBytes(it, 28) }
+        fun hash(s: CborDataItem): ByteArray? = nullable(s)?.let { fixedBytes(it, 28) }
         val previous = if (kind.toInt() in listOf(0, 1, 3, 4, 5)) actionId(action[1]) else null
         var withdrawals = emptyList<DecodedAccountAmount>()
         var guardrail: ByteArray? = null
@@ -461,8 +481,8 @@ object DijkstraBlockDecoder {
         var added = emptyList<DecodedCommitteeMember>()
         var numerator: BigInteger? = null
         var denominator: BigInteger? = null
-        var parameters: CborSpan? = null
-        var constitution: CborSpan? = null
+        var parameters: CborDataItem? = null
+        var constitution: CborDataItem? = null
         var major: BigInteger? = null
         var minor: BigInteger? = null
         when (kind.toInt()) {
@@ -472,7 +492,7 @@ object DijkstraBlockDecoder {
                 guardrail = hash(action[3])
             }
             1 -> {
-                val version = action[2].array()
+                val version = action[2].requireUntaggedArray()
                 require(version.size == 2)
                 major = unsigned(version[0])
                 minor = unsigned(version[1])
@@ -485,19 +505,19 @@ object DijkstraBlockDecoder {
             4 -> {
                 removed = setItems(action[2], false).map(::decodedCredential)
                 val seen = HashSet<String>()
-                added = action[3].entries().map { (credential, epoch) ->
+                added = action[3].requireUntaggedEntries().map { (credential, epoch) ->
                     val c = decodedCredential(credential)
                     require(seen.add("${c.kind}:${c.hash.toHexString()}"))
                     DecodedCommitteeMember(c, coin(epoch))
                 }
-                val ratio = action[4].tagged(30).array()
+                val ratio = action[4].requireOutermostTag(30).requireUntaggedArray()
                 require(ratio.size == 2)
                 numerator = coin(ratio[0])
                 denominator = coin(ratio[1])
                 require(denominator.signum() > 0 && numerator <= denominator)
             }
             5 -> {
-                val c = action[2].array()
+                val c = action[2].requireUntaggedArray()
                 require(c.size == 2)
                 anchor(c[0])
                 hash(c[1])
@@ -525,12 +545,12 @@ object DijkstraBlockDecoder {
         )
     }
 
-    private fun protocolUpdate(span: CborSpan) {
+    private fun protocolUpdate(item: CborDataItem) {
         val allowed = (0..11).toSet() + (16..56).toSet()
-        val fields = sparse(span, allowed)
+        val fields = sparse(item, allowed)
 
         fun uint(
-            s: CborSpan,
+            s: CborDataItem,
             bits: Int,
             positive: Boolean = false
         ) {
@@ -539,19 +559,19 @@ object DijkstraBlockDecoder {
         }
 
         fun ratio(
-            s: CborSpan,
+            s: CborDataItem,
             unit: Boolean = false,
             positive: Boolean = false
         ) {
-            val r = s.tagged(30).array()
+            val r = s.requireOutermostTag(30).requireUntaggedArray()
             require(r.size == 2)
             val a = coin(r[0])
             val b = coin(r[1])
             require(b.signum() > 0 && (!positive || a.signum() > 0) && (!unit || a <= b))
         }
 
-        fun units(s: CborSpan) {
-            val u = s.array()
+        fun units(s: CborDataItem) {
+            val u = s.requireUntaggedArray()
             require(u.size == 2 && u.all { unsigned(it) <= maxInt64 })
         }
         for ((key, value) in fields) {
@@ -568,17 +588,17 @@ object DijkstraBlockDecoder {
                 18 -> {
                     val models = sparse(value, (0..255).toSet())
                     models.values.forEach { model ->
-                        model.array().forEach { n -> require(n.integer() in minInt64..maxInt64) }
+                        model.requireUntaggedArray().forEach { n -> require(n.requireUntaggedInteger() in minInt64..maxInt64) }
                     }
                 }
                 19 -> {
-                    val p = value.array()
+                    val p = value.requireUntaggedArray()
                     require(p.size == 2)
                     p.forEach { ratio(it) }
                 }
                 20, 21, 47 -> units(value)
                 25, 26 -> {
-                    val thresholds = value.array()
+                    val thresholds = value.requireUntaggedArray()
                     require(thresholds.size == if (key == 25) 5 else 10)
                     thresholds.forEach { ratio(it, unit = true) }
                 }
@@ -588,43 +608,43 @@ object DijkstraBlockDecoder {
     }
 
     private fun sparse(
-        span: CborSpan,
+        item: CborDataItem,
         allowed: Set<Int>
-    ): Map<Int, CborSpan> {
-        val result = LinkedHashMap<Int, CborSpan>()
-        for ((k, v) in span.entries()) {
+    ): Map<Int, CborDataItem> {
+        val result = LinkedHashMap<Int, CborDataItem>()
+        for ((k, v) in item.requireUntaggedEntries()) {
             val n = unsigned(k)
             require(n.bitLength() <= 31) { "Invalid sparse field key" }
             val key = n.toInt()
-            require(key in allowed) { "Unknown or forbidden field $key at offset ${k.start}" }
-            require(result.put(key, v) == null) { "Duplicate field $key at offset ${k.start}" }
+            require(key in allowed) { "Unknown or forbidden field $key" }
+            require(result.put(key, v) == null) { "Duplicate field $key" }
         }
         return result
     }
 
     private fun setItems(
-        span: CborSpan,
+        item: CborDataItem,
         nonempty: Boolean,
         allowDuplicates: Boolean = false,
-    ): List<CborSpan> {
-        val items = (if (span.major == 6) span.tagged(258) else span).array()
-        require(!nonempty || items.isNotEmpty()) { "Empty set at offset ${span.start}" }
+    ): List<CborDataItem> {
+        val items = (if (item.tag != null) item.requireOutermostTag(258) else item).requireUntaggedArray()
+        require(!nonempty || items.isNotEmpty()) { "Empty set" }
         val seen = HashSet<String>()
         if (allowDuplicates) {
             return items.filter { seen.add(it.hash256().toHexString()) }
         }
-        for (item in items) require(seen.add(item.hash256().toHexString())) { "Duplicate set item at ${item.start}" }
+        for (entry in items) require(seen.add(entry.hash256().toHexString())) { "Duplicate set item" }
         return items
     }
 
     private fun inputs(
-        span: CborSpan,
+        item: CborDataItem,
         nonempty: Boolean,
         allowDuplicates: Boolean = false,
     ): List<DecodedInput> {
         val seen = HashSet<String>()
-        return setItems(span, nonempty, allowDuplicates).mapNotNull {
-            val pair = it.array()
+        return setItems(item, nonempty, allowDuplicates).mapNotNull {
+            val pair = it.requireUntaggedArray()
             require(pair.size == 2) { "Invalid input" }
             val hash = byteString(pair[0])
             require(hash.size == 32) { "Invalid input transaction id" }
@@ -639,17 +659,17 @@ object DijkstraBlockDecoder {
     }
 
     private fun output(
-        span: CborSpan,
+        item: CborDataItem,
         era: Int
     ): DecodedOutput {
-        val address: CborSpan
-        val value: CborSpan
-        val datum: CborSpan?
-        val script: CborSpan?
+        val address: CborDataItem
+        val value: CborDataItem
+        val datum: CborDataItem?
+        val script: CborDataItem?
         var datumKind: Int? = null
         var scriptDetails: DecodedScript? = null
-        if (span.major == 4) {
-            val p = span.array()
+        if (item.tag == null && item is CborArray) {
+            val p = item
             require(p.size in 2..3) { "Invalid legacy output" }
             address = p[0]
             value = p[1]
@@ -660,26 +680,26 @@ object DijkstraBlockDecoder {
                 datumKind = 0
             }
         } else {
-            val p = sparse(span, setOf(0, 1, 2, 3))
+            val p = sparse(item, setOf(0, 1, 2, 3))
             address = requireNotNull(p[0]) { "Missing output address" }
             value = requireNotNull(p[1]) { "Missing output value" }
             datum = p[2]
             script = p[3]
             datum?.let {
-                val d = it.array()
+                val d = it.requireUntaggedArray()
                 require(d.size == 2) { "Invalid datum option" }
                 val kind = unsigned(d[0])
                 require(kind <= BigInteger.ONE) { "Unknown datum option" }
                 datumKind = kind.toInt()
                 when (kind.toInt()) {
                     0 -> require(byteString(d[1]).size == 32) { "Invalid datum hash" }
-                    1 -> plutusData(CborSpans.parse(byteString(d[1].tagged(24))))
+                    1 -> plutusData(JormanagerCbor.decodeLedger(byteString(d[1].requireOutermostTag(24))))
                     else -> throw IllegalArgumentException("Unknown datum option")
                 }
             }
             script?.let {
-                val encoded = CborSpans.parse(byteString(it.tagged(24)))
-                val parts = encoded.array()
+                val encoded = JormanagerCbor.decodeLedger(byteString(it.requireOutermostTag(24)))
+                val parts = encoded.requireUntaggedArray()
                 require(parts.size == 2)
                 val language = unsigned(parts[0])
                 require(language <= BigInteger.valueOf(4))
@@ -689,8 +709,8 @@ object DijkstraBlockDecoder {
         }
         val amount: BigInteger
         val assetList: List<DecodedAsset>
-        if (value.major == 4) {
-            val v = value.array()
+        if (value.tag == null && value is CborArray) {
+            val v = value
             require(v.size == 2) { "Invalid multiasset value" }
             amount = coin(v[0])
             assetList = assets(v[1], false, era)
@@ -698,26 +718,30 @@ object DijkstraBlockDecoder {
             amount = coin(value)
             assetList = emptyList()
         }
-        return DecodedOutput(span, byteString(address), amount, assetList, datum, script, datumKind, scriptDetails)
+        return DecodedOutput(item, byteString(address), amount, assetList, datum, script, datumKind, scriptDetails)
     }
 
     private fun assets(
-        span: CborSpan,
+        item: CborDataItem,
         mint: Boolean,
         era: Int
     ): List<DecodedAsset> {
         val result = mutableListOf<DecodedAsset>()
         val allowDuplicateKeys = era < 6
-        val policies = uniqueBytesMap(span, era >= 7, allowDuplicates = allowDuplicateKeys)
+        val policies = uniqueBytesMap(item, era >= 7, allowDuplicates = allowDuplicateKeys)
         for ((policy, names) in policies) {
             require(policy.size == 28) { "Invalid policy id" }
             for ((name, value) in uniqueBytesMap(names, era >= 7, allowDuplicates = allowDuplicateKeys)) {
                 require(name.size <= 32) { "Asset name exceeds 32 bytes" }
-                val quantity = value.integer()
+                val quantity = value.requireUntaggedInteger()
                 if (mint) {
                     require(quantity >= minInt64 && quantity <= maxInt64 && (era < 6 || quantity != BigInteger.ZERO)) { "Invalid mint quantity" }
                 } else {
-                    require(value.major == 0 && quantity <= maxWord64 && (era < 6 || quantity.signum() > 0)) { "Invalid output asset quantity" }
+                    require(
+                        value.majorType == CborMajorType.POSITIVE_INTEGER &&
+                            quantity <= maxWord64 &&
+                            (era < 6 || quantity.signum() > 0),
+                    ) { "Invalid output asset quantity" }
                 }
                 if (quantity == BigInteger.ZERO) continue
                 result.add(DecodedAsset(policy, name, quantity))
@@ -726,26 +750,26 @@ object DijkstraBlockDecoder {
         return result
     }
 
-    private fun accountAmounts(span: CborSpan): List<DecodedAccountAmount> =
-        uniqueBytesMap(span, true).map { (address, value) ->
+    private fun accountAmounts(item: CborDataItem): List<DecodedAccountAmount> =
+        uniqueBytesMap(item, true).map { (address, value) ->
             DecodedAccountAmount(accountAddress(address), coin(value))
         }
 
     private fun accountAmountsAllowEmpty(
-        span: CborSpan,
+        item: CborDataItem,
         allowDuplicates: Boolean = false,
     ): List<DecodedAccountAmount> =
-        uniqueBytesMap(span, false, allowDuplicates = allowDuplicates).map { (address, value) ->
+        uniqueBytesMap(item, false, allowDuplicates = allowDuplicates).map { (address, value) ->
             DecodedAccountAmount(accountAddress(address), coin(value))
         }
 
-    private fun intervals(span: CborSpan): List<DecodedAccountInterval> =
-        uniqueBytesMap(span, true).map { (address, value) ->
+    private fun intervals(item: CborDataItem): List<DecodedAccountInterval> =
+        uniqueBytesMap(item, true).map { (address, value) ->
             accountAddress(address)
-            if (value.major == 0) {
+            if (value.tag == null && value is CborInteger && value.majorType == CborMajorType.POSITIVE_INTEGER) {
                 DecodedAccountInterval(address, null, null, coin(value))
             } else {
-                val bounds = value.array()
+                val bounds = value.requireUntaggedArray()
                 require(bounds.size == 2) { "Invalid account interval" }
                 val lower = nullable(bounds[0])?.let(::coin)
                 val upper = nullable(bounds[1])?.let(::coin)
@@ -760,14 +784,14 @@ object DijkstraBlockDecoder {
     }
 
     private fun uniqueBytesMap(
-        span: CborSpan,
+        item: CborDataItem,
         nonempty: Boolean,
         allowDuplicates: Boolean = false,
-    ): List<Pair<ByteArray, CborSpan>> {
-        val entries = span.entries()
-        require(!nonempty || entries.isNotEmpty()) { "Empty map at offset ${span.start}" }
+    ): List<Pair<ByteArray, CborDataItem>> {
+        val entries = item.requireUntaggedEntries()
+        require(!nonempty || entries.isNotEmpty()) { "Empty map" }
         if (allowDuplicates) {
-            val deduped = linkedMapOf<String, Pair<ByteArray, CborSpan>>()
+            val deduped = linkedMapOf<String, Pair<ByteArray, CborDataItem>>()
             for ((k, v) in entries) {
                 val key = byteString(k)
                 deduped[key.toHexString()] = key to v
@@ -783,13 +807,13 @@ object DijkstraBlockDecoder {
     }
 
     private fun witnessSet(
-        span: CborSpan,
+        item: CborDataItem,
         era: Int,
     ): DecodedWitnessData {
         val strictNonEmpty = era >= QueryTip.ERA_DIJKSTRA
-        val fields = sparse(span, (0..8).toSet())
+        val fields = sparse(item, (0..8).toSet())
         val scripts = mutableListOf<DecodedScript>()
-        val datums = mutableListOf<CborSpan>()
+        val datums = mutableListOf<CborDataItem>()
         val redeemers = mutableListOf<DecodedRedeemer>()
         for ((key, value) in fields) {
             if (key != 5) {
@@ -816,7 +840,7 @@ object DijkstraBlockDecoder {
                         datums.addAll(entries)
                     }
                     0, 2 -> entries.forEach {
-                        val witness = it.array()
+                        val witness = it.requireUntaggedArray()
                         require(witness.size == if (key == 0) 2 else 4) { "Invalid key witness" }
                         require(byteString(witness[0]).size == 32 && byteString(witness[1]).size == 64) { "Invalid key witness length" }
                         if (key == 2) {
@@ -826,32 +850,32 @@ object DijkstraBlockDecoder {
                     }
                 }
             } else {
-                if (!strictNonEmpty && value.major == 4) {
-                    for (entry in value.array()) {
-                        val p = entry.array()
+                if (!strictNonEmpty && value.tag == null && value is CborArray) {
+                    for (entry in value) {
+                        val p = entry.requireUntaggedArray()
                         require(p.size == 4)
                         val tag = unsigned(p[0])
                         val index = unsigned(p[1])
                         require(tag <= BigInteger.valueOf(5) && index.bitLength() <= 32)
-                        val units = p[3].array()
+                        val units = p[3].requireUntaggedArray()
                         require(units.size == 2 && units.all { unsigned(it) <= maxInt64 })
                         plutusData(p[2])
                         redeemers.add(DecodedRedeemer(tag.toInt(), index, p[2], unsigned(units[0]), unsigned(units[1])))
                     }
                     continue
                 }
-                val entries = value.entries()
+                val entries = value.requireUntaggedEntries()
                 require(!strictNonEmpty || entries.isNotEmpty()) { "Empty redeemers" }
                 val byPointer = LinkedHashMap<Pair<Int, BigInteger>, DecodedRedeemer>()
                 for ((pointer, payload) in entries) {
-                    val p = pointer.array()
+                    val p = pointer.requireUntaggedArray()
                     require(p.size == 2) { "Invalid redeemer pointer" }
                     val tag = unsigned(p[0])
                     val index = unsigned(p[1])
                     require(tag <= BigInteger.valueOf(6) && index.bitLength() <= 32) { "Invalid redeemer pointer" }
-                    val data = payload.array()
+                    val data = payload.requireUntaggedArray()
                     require(data.size == 2) { "Invalid redeemer" }
-                    val units = data[1].array()
+                    val units = data[1].requireUntaggedArray()
                     require(units.size == 2 && units.all { unsigned(it) <= maxInt64 }) { "Invalid execution units" }
                     plutusData(data[0])
                     val previous =
@@ -867,11 +891,11 @@ object DijkstraBlockDecoder {
         return DecodedWitnessData(scripts, datums, redeemers)
     }
 
-    private fun nativeScript(span: CborSpan) {
-        val pending = ArrayDeque<CborSpan>()
-        pending.addLast(span)
+    private fun nativeScript(root: CborDataItem) {
+        val pending = ArrayDeque<CborDataItem>()
+        pending.addLast(root)
         while (pending.isNotEmpty()) {
-            val p = pending.removeLast().array()
+            val p = pending.removeLast().requireUntaggedArray()
             require(p.isNotEmpty()) { "Empty native script" }
             val kind = unsigned(p[0])
             require(kind <= BigInteger.valueOf(6)) { "Unknown native script variant" }
@@ -879,13 +903,13 @@ object DijkstraBlockDecoder {
                 0 -> require(p.size == 2 && byteString(p[1]).size == 28) { "Invalid native key script" }
                 1, 2 -> {
                     require(p.size == 2)
-                    pending.addAll(p[1].array())
+                    pending.addAll(p[1].requireUntaggedArray())
                 }
                 3 -> {
                     require(p.size == 3)
-                    val threshold = p[1].integer()
+                    val threshold = p[1].requireUntaggedInteger()
                     require(threshold >= minInt64 && threshold <= maxInt64)
-                    pending.addAll(p[2].array())
+                    pending.addAll(p[2].requireUntaggedArray())
                 }
                 4, 5 -> {
                     require(p.size == 2)
@@ -900,24 +924,24 @@ object DijkstraBlockDecoder {
         }
     }
 
-    private fun credential(span: CborSpan) {
-        val p = span.array()
+    private fun credential(item: CborDataItem) {
+        val p = item.requireUntaggedArray()
         require(p.size == 2 && unsigned(p[0]) <= BigInteger.ONE && byteString(p[1]).size == 28) { "Invalid credential" }
     }
 
     private fun guards(
-        span: CborSpan,
+        item: CborDataItem,
         nonempty: Boolean
     ): List<DecodedCredential> {
-        val allowDuplicates = !nonempty && span.major != 6
-        val entries = setItems(span, nonempty, allowDuplicates = allowDuplicates)
-        val credentials = entries.firstOrNull()?.major == 4
+        val allowDuplicates = !nonempty && item.tag == null
+        val entries = setItems(item, nonempty, allowDuplicates = allowDuplicates)
+        val credentials = entries.firstOrNull()?.let { it.tag == null && it is CborArray } == true
         val result = mutableListOf<DecodedCredential>()
         val seen = HashSet<String>()
         for (entry in entries) {
             val identity = if (credentials) {
                 credential(entry)
-                val p = entry.array()
+                val p = entry.requireUntaggedArray()
                 unsigned(p[0]).toString() + ":" + byteString(p[1]).toHexString()
             } else {
                 val hash = byteString(entry)
@@ -933,14 +957,14 @@ object DijkstraBlockDecoder {
         return result
     }
 
-    private fun requiredGuards(span: CborSpan): List<DecodedRequiredGuard> {
-        val entries = span.entries()
+    private fun requiredGuards(item: CborDataItem): List<DecodedRequiredGuard> {
+        val entries = item.requireUntaggedEntries()
         require(entries.isNotEmpty()) { "Empty required guards" }
         val seen = HashSet<String>()
         val result = mutableListOf<DecodedRequiredGuard>()
         for ((key, value) in entries) {
             credential(key)
-            val parts = key.array()
+            val parts = key.requireUntaggedArray()
             val identity = unsigned(parts[0]).toString() + ":" + byteString(parts[1]).toHexString()
             require(seen.add(identity)) { "Duplicate required guard" }
             nullable(value)?.let(::plutusData)
@@ -949,82 +973,87 @@ object DijkstraBlockDecoder {
         return result
     }
 
-    private fun plutusData(span: CborSpan) {
-        val pending = ArrayDeque<CborSpan>()
-        pending.addLast(span)
+    private fun plutusData(root: CborDataItem) {
+        val pending = ArrayDeque<CborDataItem>()
+        pending.addLast(root)
         while (pending.isNotEmpty()) {
             val item = pending.removeLast()
-            when (item.major) {
-                0, 1 -> item.integer()
-                2 -> {
-                    if (item.argument == null) {
-                        item.children.forEach { require(it.payload().size <= 64) }
-                    } else {
-                        require(item.payload().size <= 64)
+            if (item.tag != null) {
+                val tag = requireNotNull(CborTag.outermostTag(item)).toULong()
+                val inner = CborTag.untag(item)
+                when {
+                    tag == 2uL || tag == 3uL -> {
+                        require(inner.tag == null && inner is CborByteString) { "Invalid Plutus bignum payload" }
+                        // CBOR tag 2/3 bignums encode arbitrary-precision Plutus I integers,
+                        // which are not subject to the 64-byte B ByteString chunk limit.
+                        inner.toByteArray()
                     }
-                }
-                4, 5 -> pending.addAll(item.children)
-                6 -> {
-                    val tag = requireNotNull(item.argument)
-                    when {
-                        tag == BigInteger.TWO || tag == BigInteger.valueOf(3) -> {
-                            val b = item.children.single()
-                            require(b.major == 2) { "Invalid Plutus bignum payload" }
-                            // CBOR tag 2/3 bignums encode arbitrary-precision Plutus I integers,
-                            // which are not subject to the 64-byte B ByteString chunk limit.
-                            b.payload()
-                        }
-                        tag == BigInteger.valueOf(102) -> {
-                            val p = item.children.single().array()
-                            require(p.size == 2)
-                            coin(p[0])
-                            pending.addAll(p[1].array())
-                        }
-                        tag in BigInteger.valueOf(121)..BigInteger.valueOf(127) ||
-                            tag in BigInteger.valueOf(1280)..BigInteger.valueOf(1400) ->
-                            pending.addAll(item.children.single().array())
-                        else -> throw IllegalArgumentException("Unknown Plutus data tag $tag")
+                    tag == 102uL -> {
+                        val p = inner.requireUntaggedArray()
+                        require(p.size == 2)
+                        coin(p[0])
+                        pending.addAll(p[1].requireUntaggedArray())
                     }
+                    tag in 121uL..127uL || tag in 1280uL..1400uL ->
+                        pending.addAll(inner.requireUntaggedArray())
+                    else -> throw IllegalArgumentException("Unknown Plutus data tag $tag")
                 }
-                else -> throw IllegalArgumentException("Invalid Plutus data at ${item.start}")
+            } else {
+                when (item) {
+                    is CborInteger -> item.value
+                    is CborByteString -> {
+                        if (item.chunked) {
+                            item.chunkItems().forEach { require(it.byteLength <= 64L) }
+                        } else {
+                            require(item.byteLength <= 64L)
+                        }
+                    }
+                    is CborArray -> pending.addAll(item)
+                    is CborMap -> {
+                        for ((k, v) in item.entryPairs) {
+                            pending.addLast(k)
+                            pending.addLast(v)
+                        }
+                    }
+                    else -> throw IllegalArgumentException("Invalid Plutus data")
+                }
             }
         }
     }
 
     private fun auxiliary(
-        span: CborSpan,
+        item: CborDataItem,
         era: Int = QueryTip.ERA_DIJKSTRA,
     ): DecodedAuxiliaryData {
-        var metadata: CborSpan? = null
+        var metadata: CborDataItem? = null
         val scripts = mutableListOf<DecodedScript>()
 
         fun addScripts(
             language: Int,
-            items: CborSpan
+            items: CborDataItem
         ) {
-            for (script in items.array()) {
+            for (script in items.requireUntaggedArray()) {
                 if (language == 0) nativeScript(script) else byteString(script)
                 scripts.add(DecodedScript(language, script))
             }
         }
-        when (span.major) {
-            5 -> metadata = span
-            4 -> {
-                val parts = span.array()
-                require(parts.size == 2) { "Invalid auxiliary data array" }
-                metadata = parts[0]
-                addScripts(0, parts[1])
-            }
-            6 -> {
-                val fields = sparse(span.tagged(259), (0..5).toSet())
+        when {
+            item.tag != null -> {
+                val fields = sparse(item.requireOutermostTag(259), (0..5).toSet())
                 metadata = fields[0]
                 for (key in 1..5) fields[key]?.let { addScripts(key - 1, it) }
+            }
+            item is CborMap -> metadata = item
+            item is CborArray -> {
+                require(item.size == 2) { "Invalid auxiliary data array" }
+                metadata = item[0]
+                addScripts(0, item[1])
             }
             else -> throw IllegalArgumentException("Invalid auxiliary data")
         }
         metadata?.let { entries ->
             val labels = HashSet<BigInteger>()
-            for ((key, value) in entries.entries()) {
+            for ((key, value) in entries.requireUntaggedEntries()) {
                 val label = coin(key)
                 require(era < QueryTip.ERA_DIJKSTRA || labels.add(label)) { "Duplicate metadata label" }
                 metadatum(value, era)
@@ -1034,33 +1063,35 @@ object DijkstraBlockDecoder {
     }
 
     private fun metadatum(
-        value: CborSpan,
+        value: CborDataItem,
         era: Int,
     ) {
-        val pending = ArrayDeque<CborSpan>()
+        val pending = ArrayDeque<CborDataItem>()
         pending.addLast(value)
         while (pending.isNotEmpty()) {
             val item = pending.removeLast()
-            when (item.major) {
-                0, 1 -> item.integer()
-                2, 3 -> require(era < QueryTip.ERA_ALLEGRA || item.payload().size <= 64) { "Metadata string exceeds 64 bytes" }
-                4, 5 -> pending.addAll(item.children)
-                else -> throw IllegalArgumentException("Invalid metadata at offset ${item.start}")
+            if (item.tag != null) throw IllegalArgumentException("Invalid metadata")
+            when (item) {
+                is CborInteger -> item.value
+                is CborByteString -> require(era < QueryTip.ERA_ALLEGRA || item.byteLength <= 64L) { "Metadata string exceeds 64 bytes" }
+                is CborTextString -> require(era < QueryTip.ERA_ALLEGRA || item.value.toByteArray(Charsets.UTF_8).size <= 64) { "Metadata string exceeds 64 bytes" }
+                is CborArray -> pending.addAll(item)
+                is CborMap -> {
+                    for ((k, v) in item.entryPairs) {
+                        pending.addLast(k)
+                        pending.addLast(v)
+                    }
+                }
+                else -> throw IllegalArgumentException("Invalid metadata")
             }
         }
     }
 
-    private fun nullable(span: CborSpan): CborSpan? = if (span.isNull()) null else span
+    private fun nullable(item: CborDataItem): CborDataItem? = if (item.isUntaggedNull()) null else item
 
-    private fun byteString(span: CborSpan): ByteArray {
-        require(span.major == 2) { "Expected bytes at offset ${span.start}" }
-        return span.payload()
-    }
+    private fun byteString(item: CborDataItem): ByteArray = item.requireUntaggedBytes { "Expected bytes" }
 
-    private fun unsigned(span: CborSpan): BigInteger {
-        require(span.major == 0) { "Expected unsigned integer at offset ${span.start}" }
-        return span.integer()
-    }
+    private fun unsigned(item: CborDataItem): BigInteger = item.requireUntaggedUnsigned { "Expected unsigned integer" }
 
-    private fun coin(span: CborSpan): BigInteger = unsigned(span).also { require(it <= maxWord64) { "Coin exceeds uint64" } }
+    private fun coin(item: CborDataItem): BigInteger = unsigned(item).also { require(it <= maxWord64) { "Coin exceeds uint64" } }
 }

@@ -1,8 +1,5 @@
 package com.swiftmako.jormanager.controllers.utils
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborReader
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.Host
@@ -28,6 +25,10 @@ import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.rawByteLength
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
 import java.io.IOException
 import java.math.BigInteger
 import javax.crypto.SecretKeyFactory
@@ -50,6 +51,7 @@ import org.springframework.security.crypto.codec.Utf8
 import org.springframework.security.crypto.encrypt.AesGcmBytesEncryptor
 import org.springframework.security.crypto.encrypt.TextEncryptor
 import org.springframework.stereotype.Component
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
 import tools.jackson.core.type.TypeReference
 import tools.jackson.databind.json.JsonMapper
 
@@ -470,7 +472,7 @@ class WalletUtils
             val confirmed = utxos.filter { utxo ->
                 val pending = ledgerDao.pendingOutput(network, utxo.hash, Math.toIntExact(utxo.ix))
                 pending?.referenceScriptDetails?.let { script ->
-                    val size = if (script.language == 0) script.raw.bytes().size else script.raw.payload().size
+                    val size = if (script.language == 0) script.raw.rawByteLength() else script.raw.requireUntaggedBytes().size
                     pendingSize = Math.addExact(pendingSize, size.toLong())
                 }
                 pending == null
@@ -496,26 +498,23 @@ class WalletUtils
             log.info("Upgrading Shelley staking reg cert to Conway")
             val regCert = requireNotNull(jsonMapper.readValue(regCertFile.content, RegCert::class.java))
             val array =
-                (
-                    CborReader
-                        .createFromByteArray(
-                            regCert.cborHex.hexToByteArray()
-                        ).readDataItem() as CborArray
-                ).elementAt(1) as CborArray
+                JormanagerCbor.protocolCodec
+                    .decodeFull(regCert.cborHex.hexToByteArray())
+                    .requireUntaggedArray()[1]
+                    .requireUntaggedArray()
             val regCertConwayJson =
                 jsonMapper.writeValueAsString(
                     RegCert(
                         type = "CertificateConway",
                         description = "Stake Address Registration Certificate",
                         cborHex =
-                            CborArray
-                                .create()
-                                .apply {
-                                    add(CborInteger.create(7))
-                                    add(array)
-                                    add(CborInteger.create(protocolParameters.stakeAddressDeposit))
-                                }.toCborByteArray()
-                                .toHexString()
+                            cborBytes {
+                                array(3) {
+                                    int(7)
+                                    item(array)
+                                    int(protocolParameters.stakeAddressDeposit)
+                                }
+                            }.toHexString()
                     )
                 )
 

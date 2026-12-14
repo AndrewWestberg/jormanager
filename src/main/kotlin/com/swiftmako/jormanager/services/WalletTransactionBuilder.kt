@@ -1,7 +1,5 @@
 package com.swiftmako.jormanager.services
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.model.NativeAsset
@@ -9,8 +7,14 @@ import com.swiftmako.jormanager.model.PlannedOutput
 import com.swiftmako.jormanager.model.ProtocolParameters
 import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.model.Utxo
-import com.swiftmako.jormanager.utils.CborSpan
+import com.swiftmako.jormanager.utils.rawByteLength
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import org.springframework.stereotype.Service
+import technology.westberg.kotlinx.cbor.CborEncoderConfig
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborDataItem
 import tools.jackson.databind.ObjectMapper
 import java.math.BigInteger
 
@@ -231,31 +235,38 @@ class WalletTransactionBuilder(
                     require(output.lovelace >= minimum(output)) { "Insufficient change ADA; reduce the requested amount or add funds" }
                 }
                 val actualFee = decoded.body
-                    .entries()
-                    .single { it.first.integer() == BigInteger.TWO }
+                    .requireUntaggedEntries()
+                    .single { it.first.requireUntaggedInteger() == BigInteger.TWO }
                     .second
-                    .integer()
+                    .requireUntaggedInteger()
                 require(actualFee == fee) { "Built transaction fee differs from balanced fee" }
                 maxValueSize?.let { limit ->
                     decoded.batch.parent.outputs.forEach { output ->
                         val raw = output.raw
-                        val value: CborSpan = if (raw.major == 4) raw.array()[1] else raw.entries().single { it.first.integer() == BigInteger.ONE }.second
-                        require(BigInteger.valueOf((value.end - value.start).toLong()) <= limit) { "Transaction output exceeds maximum value size" }
+                        val value: CborDataItem =
+                            if (raw.tag == null && raw is CborArray) {
+                                raw[1]
+                            } else {
+                                raw.requireUntaggedEntries().single { it.first.requireUntaggedInteger() == BigInteger.ONE }.second
+                            }
+                        require(BigInteger.valueOf(value.rawByteLength().toLong()) <= limit) { "Transaction output exceeds maximum value size" }
                     }
                 }
-                val witnessArray = CborArray.create()
-                repeat(witnessCount) {
-                    witnessArray.add(
-                        CborArray.create().apply {
-                            add(CborByteString.create(ByteArray(32)))
-                            add(CborByteString.create(ByteArray(64)))
+                val witnessArrayBytes =
+                    cborBytes(CborEncoderConfig.LENGTH_FIRST_CANONICAL) {
+                        array(witnessCount) {
+                            repeat(witnessCount) {
+                                array(2) {
+                                    bytes(ByteArray(32))
+                                    bytes(ByteArray(64))
+                                }
+                            }
                         }
-                    )
-                }
-                val witnessSize = 2L + witnessArray.toCborByteArray().size + if (eraNumber >= QueryTip.ERA_CONWAY) 3 else 0
+                    }
+                val witnessSize = 2L + witnessArrayBytes.size + if (eraNumber >= QueryTip.ERA_CONWAY) 3 else 0
                 val auxiliary = decoded.batch.parent.auxiliaryData
-                val auxiliarySize = auxiliary?.let { it.end - it.start } ?: 1
-                val envelopeSize = 1L + (decoded.body.end - decoded.body.start) + witnessSize + auxiliarySize +
+                val auxiliarySize = auxiliary?.rawByteLength() ?: 1
+                val envelopeSize = 1L + decoded.body.rawByteLength() + witnessSize + auxiliarySize +
                     if (eraNumber in QueryTip.ERA_ALONZO..QueryTip.ERA_CONWAY) 1 else 0
                 require(BigInteger.valueOf(envelopeSize) <= maxTxSize) { "Transaction exceeds maximum transaction size" }
                 val txId = command("txid", "--tx-body-file", bodyPath, "--output-text").trim().lowercase()

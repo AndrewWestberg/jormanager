@@ -1,14 +1,13 @@
 package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 
 import com.google.common.truth.Truth.assertThat
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborMap
-import com.google.iot.cbor.CborObject
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpan
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import kotlinx.coroutines.async
@@ -18,29 +17,36 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborMajorType
 
 class LeiosFetchProtocolTest {
     private fun body(
         count: Int,
         txSize: Long
-    ): ByteArray {
-        val refs = linkedMapOf<CborObject, CborObject>()
-        repeat(count) { offset ->
-            val hash = ByteBuffer
-                .allocate(32)
-                .apply {
-                    position(28)
-                    putInt(offset)
-                }.array()
-            refs[CborByteString.create(hash)] = CborInteger.create(txSize)
+    ): ByteArray =
+        cborBytes {
+            map(count) {
+                repeat(count) { offset ->
+                    val hash = ByteBuffer
+                        .allocate(32)
+                        .apply {
+                            position(28)
+                            putInt(offset)
+                        }.array()
+                    entry(CborByteString(hash)) {
+                        int(txSize)
+                    }
+                }
+            }
         }
-        return CborMap.create(refs).toCborByteArray()
-    }
 
-    private suspend fun request(protocol: LeiosFetchProtocol): List<CborSpan> {
+    private suspend fun request(protocol: LeiosFetchProtocol): List<CborDataItem> {
         val buffer = protocol.sendData()
         return try {
-            CborSpans.parse(ByteArray(buffer.remaining()).also { buffer.get(it) }).array()
+            JormanagerCbor.decodeLedger(ByteArray(buffer.remaining()).also { buffer.get(it) }).requireUntaggedArray()
         } finally {
             muxByteBufferPool.recycle(buffer)
         }
@@ -75,15 +81,15 @@ class LeiosFetchProtocolTest {
     }
 
     // Upstream NonEmptyBitmap stores 64-bit chunks as 8-byte MSB-first CBOR byte strings.
-    private fun requestedOffsets(message: List<CborSpan>): List<Int> {
-        assertThat(message[0].integer().toInt()).isEqualTo(3)
+    private fun requestedOffsets(message: List<CborDataItem>): List<Int> {
+        assertThat(message[0].requireUntaggedInteger().toInt()).isEqualTo(3)
         var previousGroup = -1
-        return message[2].entries().flatMap { (group, bitmap) ->
-            val groupIndex = group.integer().toInt()
+        return message[2].requireUntaggedEntries().flatMap { (group, bitmap) ->
+            val groupIndex = group.requireUntaggedInteger().toInt()
             assertThat(groupIndex).isGreaterThan(previousGroup)
             previousGroup = groupIndex
-            assertThat(bitmap.major).isEqualTo(2)
-            val bytes = bitmap.payload()
+            assertThat(bitmap.majorType).isEqualTo(CborMajorType.BYTE_STRING)
+            val bytes = bitmap.requireUntaggedBytes()
             assertThat(bytes).hasLength(8)
             val offsets = mutableListOf<Int>()
             for (byteIdx in 0 until 8) {

@@ -5,15 +5,20 @@ import com.swiftmako.jormanager.model.DecodedOutput
 import com.swiftmako.jormanager.model.DecodedTransactionBatch
 import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DijkstraBlockDecoder
-import com.swiftmako.jormanager.utils.CborSpan
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBoolean
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedMap
+import com.swiftmako.jormanager.utils.requireUntaggedUnsigned
 import java.math.BigInteger
 import java.util.HexFormat
+import technology.westberg.kotlinx.cbor.model.CborDataItem
 
 /** Decodes CLI submission envelopes without treating them as confirmed ledger effects. */
 object SubmittedTransactionDecoder {
     data class Submitted(
-        val body: CborSpan,
+        val body: CborDataItem,
         val id: String,
         val batch: DecodedTransactionBatch,
         val normalInputs: Set<Pair<String, Int>>,
@@ -33,16 +38,20 @@ object SubmittedTransactionDecoder {
         val eraNumber = QueryTip(era).eraNumber
         require(eraNumber in QueryTip.ERA_SHELLEY..QueryTip.ERA_DIJKSTRA) { "Unsupported transaction era" }
         val bytes = this.hex.parseHex(hex)
-        val raw = CborSpans.parse(bytes)
-        val parts = raw.array()
+        val raw = JormanagerCbor.decodeLedger(bytes)
+        val parts = raw.requireUntaggedArray()
         require(parts.size == 3 || parts.size == 4) { "Invalid submitted transaction envelope" }
         if (eraNumber in QueryTip.ERA_ALONZO..QueryTip.ERA_CONWAY) require(parts.size == 4) { "Invalid transaction representation for target era" }
-        if (parts.size == 4) require(parts[2].boolean()) { "Invalid submission validity flag" }
+        if (parts.size == 4) require(parts[2].requireUntaggedBoolean()) { "Invalid submission validity flag" }
         val body = parts[0]
-        val fields = body.entries()
-        require(fields.isNotEmpty() && parts[1].major == 5) { "Invalid transaction body or witnesses" }
+        val fields = body.requireUntaggedEntries()
+        parts[1].requireUntaggedMap { "Invalid transaction body or witnesses" }
+        require(fields.isNotEmpty()) { "Invalid transaction body or witnesses" }
         val keys = HashSet<BigInteger>()
-        fields.forEach { (key, _) -> require(key.major == 0 && keys.add(key.integer())) { "Invalid or duplicate transaction field" } }
+        fields.forEach { (key, _) ->
+            val keyValue = key.requireUntaggedUnsigned { "Invalid or duplicate transaction field" }
+            require(keys.add(keyValue)) { "Invalid or duplicate transaction field" }
+        }
         require(keys.containsAll(setOf(BigInteger.ZERO, BigInteger.ONE, BigInteger.TWO))) { "A child is not a complete submitted transaction" }
         val batch = if (eraNumber == QueryTip.ERA_DIJKSTRA) {
             DijkstraBlockDecoder.decodeSubmittedTransaction(bytes)

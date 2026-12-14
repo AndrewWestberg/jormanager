@@ -15,6 +15,7 @@ import com.swiftmako.jormanager.repositories.TransactionMemberRepository
 import com.swiftmako.jormanager.services.PooltoolService
 import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures
 import com.swiftmako.jormanager.utils.Blake2b
+import com.swiftmako.jormanager.utils.rawBytes
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -263,7 +264,7 @@ class ChainCatchupIntegrationTest {
                     .transactionId
                     .toHexString(),
                 "0",
-                output.raw.bytes().toHexString(),
+                output.raw.rawBytes().toHexString(),
                 output.address.toHexString(),
                 output.coin.toString()
             )
@@ -296,7 +297,7 @@ class ChainCatchupIntegrationTest {
             .flatMap { member ->
                 listOf(3 to "validityEnd", 8 to "validityStart").map { (key, family) ->
                     val raw = member.fields.getValue(key)
-                    listOf(member.bodyId.toHexString(), family, raw.bytes().toHexString(), json.writeValueAsString(projector.cborValue(raw)))
+                    listOf(member.bodyId.toHexString(), family, raw.rawBytes().toHexString(), json.writeValueAsString(projector.cborValue(raw)))
                 }
             }.sortedWith(compareBy({ it[0] }, { it[1] }))
         val actualData = query(source, "SELECT encode(m.tx_id,'hex'),d.family,encode(d.raw_data,'hex'),d.typed_data FROM member_data d JOIN transaction_members m ON m.id=d.member_id JOIN transaction_batches b ON b.id=m.batch_id JOIN chain_inclusions c ON c.id=b.inclusion_id WHERE c.network_key=? ORDER BY m.tx_id,d.family", fixture.network)
@@ -541,7 +542,7 @@ class ChainCatchupIntegrationTest {
                         member.bodyId.toHexString(),
                         family,
                         "0",
-                        raw.bytes().toHexString(),
+                        raw.rawBytes().toHexString(),
                         json.writeValueAsString(projector.cborValue(raw)),
                         "true"
                     )
@@ -637,7 +638,7 @@ class ChainCatchupIntegrationTest {
                         member.bodyId.toHexString(),
                         family,
                         "0",
-                        raw.bytes().toHexString(),
+                        raw.rawBytes().toHexString(),
                         json.writeValueAsString(projector.cborValue(raw)),
                         "true"
                     )

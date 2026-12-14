@@ -1,9 +1,7 @@
 package com.swiftmako.jormanager.nodeclient.protocols.keepalive
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocolMessage
+import com.swiftmako.jormanager.utils.writeCbor
 import java.nio.ByteBuffer
 
 class MsgKeepAlive(
@@ -14,9 +12,11 @@ class MsgKeepAlive(
     }
 
     override fun writeToBuffer(buffer: ByteBuffer) {
-        val payload = CborArray.create()
-        payload.add(CborInteger.create(MESSAGE_ID))
-        payload.add(CborInteger.create(cookie))
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        buffer.writeCbor {
+            array(2) {
+                int(MESSAGE_ID)
+                int(cookie)
+            }
+        }
     }
 }

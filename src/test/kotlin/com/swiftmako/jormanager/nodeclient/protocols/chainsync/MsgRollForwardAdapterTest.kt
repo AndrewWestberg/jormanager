@@ -1,8 +1,6 @@
 package com.swiftmako.jormanager.nodeclient.protocols.chainsync
 
 import com.google.common.truth.Truth.assertThat
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborReader
 import com.muquit.libsodiumjna.SodiumLibrary
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.nodeclient.protocols.NetworkChainSession
@@ -11,6 +9,7 @@ import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import com.swiftmako.jormanager.services.PooltoolService
+import com.swiftmako.jormanager.utils.JormanagerCbor
 import java.io.File
 import java.nio.ByteBuffer
 import kotlinx.coroutines.runBlocking
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.mockito.Mockito.mock
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class MsgRollForwardAdapterTest {
     companion object {
@@ -32,7 +32,7 @@ class MsgRollForwardAdapterTest {
         }
     }
 
-    private fun parseRollForward(bytes: ByteArray): CborArray = CborReader.createFromByteArray(bytes).readDataItem() as CborArray
+    private fun parseRollForward(bytes: ByteArray): CborArray = JormanagerCbor.decodeProtocol(bytes) as CborArray
 
     @Test
     fun `supported Dijkstra and Conway eras decode cleanly`() {

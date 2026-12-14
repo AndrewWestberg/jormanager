@@ -95,7 +95,10 @@ dependencies {
     implementation("com.zaxxer:HikariCP:${Versions.HIKARI}")
     implementation("com.github.ben-manes.caffeine:caffeine:${Versions.CAFFEINE}")
 
-    implementation("io.newm:com.google.iot.cbor:${Versions.CBOR}")
+    implementation("technology.westberg:kotlinx-cbor:${Versions.KOTLINX_CBOR}")
+    implementation("technology.westberg:kotlinx-cbor-dsl:${Versions.KOTLINX_CBOR}")
+    implementation("technology.westberg:kotlinx-cbor-cardano:${Versions.KOTLINX_CBOR}")
+    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:${Versions.KOTLINX_CBOR}")
     implementation("org.json:json:${Versions.JSON}")
     compileOnly("com.google.errorprone:error_prone_annotations:${Versions.ERROR_PRONE}")
     compileOnly("org.checkerframework:checker-qual:${Versions.CHECKER_FRAMEWORK}")

@@ -1,22 +1,19 @@
 package com.swiftmako.jormanager.tracing.forwarding
 
 import com.firehose.controllers.nodeclient.protocol.Agency
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborReader
-import com.google.iot.cbor.CborSimple
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.tracing.TraceForwardMessage
-import java.io.ByteArrayInputStream
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.writeCbor
 import java.io.IOException
 import java.nio.ByteBuffer
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import technology.westberg.kotlinx.cbor.model.CborArray
 
 class ForwardingTraceObjectsProtocol(
     private val requestBlocking: Boolean = true,
@@ -85,48 +82,47 @@ class ForwardingTraceObjectsProtocol(
             throw IllegalStateException("receiveData() invalid in state $state")
         }
 
-        ByteArrayInputStream(payload.array(), payload.position(), payload.remaining()).use { byteStream ->
-            val cborArray = CborReader.createFromInputStream(byteStream).readDataItem() as? CborArray
-                ?: throw IOException("Expected trace objects reply array")
-            val message =
-                when (val messageId = cborArray.elementToLong(0)) {
-                    MSG_TRACE_OBJECTS_REPLY_ID -> {
-                        val traceObjects = cborArray.elementAt(1) as? CborArray
-                            ?: throw IOException("Expected trace objects array payload")
-                        TraceForwardMessage.TraceObjectsReply(traceObjects)
-                    }
+        val cborArray = JormanagerCbor.permissiveProtocolCodec.decodeFirst(payload) as? CborArray
+            ?: throw IOException("Expected trace objects reply array")
+        val message =
+            when (val messageId = cborArray.elementToLong(0)) {
+                MSG_TRACE_OBJECTS_REPLY_ID -> {
+                    val traceObjects = cborArray[1] as? CborArray
+                        ?: throw IOException("Expected trace objects array payload")
+                    TraceForwardMessage.TraceObjectsReply(traceObjects)
+                }
 
-                    MSG_DONE_ID -> TraceForwardMessage.Done
-                    else -> throw IOException("Unexpected trace objects message id: $messageId")
-                }
-            _messages.trySend(message)
-            state =
-                when {
-                    message == TraceForwardMessage.Done -> State.Done
-                    singleReplyMode -> State.DoneToSend
-                    else -> State.Request
-                }
-        }
+                MSG_DONE_ID -> TraceForwardMessage.Done
+                else -> throw IOException("Unexpected trace objects message id: $messageId")
+            }
+        _messages.trySend(message)
+        state =
+            when {
+                message == TraceForwardMessage.Done -> State.Done
+                singleReplyMode -> State.DoneToSend
+                else -> State.Request
+            }
     }
 
     private fun buildTraceObjectsRequest(buffer: ByteBuffer) {
-        val payload =
-            CborArray.create().apply {
-                add(CborInteger.create(MSG_TRACE_OBJECTS_REQUEST_ID))
-                add(if (requestBlocking) CborSimple.TRUE else CborSimple.FALSE)
-                add(
-                    CborArray.create().apply {
-                        add(CborInteger.create(BLOCKING_REQUEST_ID))
-                        add(CborInteger.create(requestCount.toLong()))
-                    }
-                )
+        buffer.writeCbor {
+            array(3) {
+                int(MSG_TRACE_OBJECTS_REQUEST_ID)
+                bool(requestBlocking)
+                array(2) {
+                    int(BLOCKING_REQUEST_ID)
+                    int(requestCount.toLong())
+                }
             }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        }
     }
 
     private fun buildDone(buffer: ByteBuffer) {
-        val payload = CborArray.create().apply { add(CborInteger.create(MSG_DONE_ID)) }
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        buffer.writeCbor {
+            array(1) {
+                int(MSG_DONE_ID)
+            }
+        }
     }
 
     private enum class State {

@@ -282,7 +282,7 @@ class AdminCliTransactionSupportTest {
             )
         } returns
             WalletTransactionBuilder.CliBody(
-                // Intentionally non-CBOR textEnvelope to prove CliBody.fee is used directly without CborSpans re-parsing
+                // Intentionally non-CBOR textEnvelope to prove CliBody.fee is used directly without CBOR re-parsing
                 textEnvelope = """{"type":"TxBodyConway","cborHex":"not-parsed-here"}""",
                 txId = "f".repeat(64),
                 fee = expectedFee,

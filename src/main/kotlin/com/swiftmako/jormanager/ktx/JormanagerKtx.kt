@@ -1,9 +1,10 @@
 package com.swiftmako.jormanager.ktx
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
-import org.springframework.security.crypto.codec.Hex
 import java.math.BigInteger
+import org.springframework.security.crypto.codec.Hex
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborInteger
 
 fun ignoreExceptions(block: () -> Unit) {
     try {
@@ -20,14 +21,13 @@ inline fun <T> Iterable<T>.sumByBigInteger(selector: (T) -> BigInteger): BigInte
     return sum
 }
 
-fun CborArray.elementToLong(index: Int): Long = this.elementToBigInteger(index).toLong()
+fun CborArray.elementToLong(index: Int): Long = (this[index] as CborInteger).longValueExact()
 
-fun CborArray.elementToBigInteger(index: Int): BigInteger {
-    val obj = elementAt(index).toJavaObject()
-    return (obj as? BigInteger) ?: (obj as? Long)?.toBigInteger() ?: (obj as Int).toBigInteger()
-}
+fun CborArray.elementToInt(index: Int): Int = (this[index] as CborInteger).intValueExact()
 
-fun CborArray.elementToByteArray(index: Int): ByteArray = (elementAt(index) as CborByteString).byteArrayValue()[0]
+fun CborArray.elementToBigInteger(index: Int): BigInteger = (this[index] as CborInteger).value
+
+fun CborArray.elementToByteArray(index: Int): ByteArray = (this[index] as CborByteString).toByteArray()
 
 fun CborArray.elementToHexString(index: Int): String = elementToByteArray(index).toHexString()
 

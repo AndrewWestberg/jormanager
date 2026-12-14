@@ -1,8 +1,8 @@
 package com.swiftmako.jormanager.nodeclient.protocols.handshake
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborInteger
-import com.swiftmako.jormanager.ktx.elementToBigInteger
+import com.swiftmako.jormanager.ktx.elementToLong
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborInteger
 
 class MsgRefuse(
     private val cborArray: CborArray
@@ -18,10 +18,10 @@ class MsgRefuse(
     val failedVersion: Long?
 
     init {
-        val reason = if (cborArray.size() >= 2) cborArray.elementAt(1) as? CborArray else null
+        val reason = if (cborArray.size >= 2) cborArray[1] as? CborArray else null
         val parsedReasonCode =
-            if (reason != null && reason.size() >= 1 && reason.elementAt(0) is CborInteger) {
-                runCatching { reason.elementToBigInteger(0).longValueExact() }.getOrNull()
+            if (reason != null && reason.size >= 1 && reason[0] is CborInteger) {
+                runCatching { reason.elementToLong(0) }.getOrNull()
             } else {
                 null
             }
@@ -30,10 +30,10 @@ class MsgRefuse(
             if (
                 (parsedReasonCode == REASON_HANDSHAKE_DECODE_ERROR || parsedReasonCode == REASON_REFUSED) &&
                 reason != null &&
-                reason.size() >= 2 &&
-                reason.elementAt(1) is CborInteger
+                reason.size >= 2 &&
+                reason[1] is CborInteger
             ) {
-                runCatching { reason.elementToBigInteger(1).longValueExact() }.getOrNull()
+                runCatching { reason.elementToLong(1) }.getOrNull()
             } else {
                 null
             }
@@ -42,5 +42,5 @@ class MsgRefuse(
     val isDecodeErrorForVersion16: Boolean
         get() = reasonCode == REASON_HANDSHAKE_DECODE_ERROR && failedVersion == MsgProposeVersions.PROTOCOL_VERSION_16
 
-    override fun toString(): String = "MsgRefuse(reason = ${cborArray.toJsonString()})"
+    override fun toString(): String = "MsgRefuse(reason = ${cborArray.toDiagnosticString()})"
 }

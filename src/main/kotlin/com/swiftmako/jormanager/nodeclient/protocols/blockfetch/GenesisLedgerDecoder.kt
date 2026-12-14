@@ -7,7 +7,12 @@ import tools.jackson.databind.json.JsonMapper
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireOutermostTag
+import com.swiftmako.jormanager.utils.requireUntaggedArray
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedUnsigned
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.MessageDigest
@@ -123,18 +128,16 @@ object GenesisLedgerDecoder {
     }
 
     internal fun validateByronAddress(address: ByteArray) {
-        val wrapper = CborSpans.parse(address).array()
+        val wrapper = JormanagerCbor.decodeLedger(address).requireUntaggedArray()
         require(wrapper.size == 2)
-        val body = wrapper[0].tagged(24)
-        require(body.major == 2 && wrapper[1].major == 0)
-        val raw = body.payload()
+        val raw = wrapper[0].requireOutermostTag(24).requireUntaggedBytes()
         val checksum = CRC32().apply { update(raw) }.value
-        require(wrapper[1].integer() == BigInteger.valueOf(checksum)) { "Byron address CRC mismatch" }
-        val inner = CborSpans.parse(raw).array()
+        require(wrapper[1].requireUntaggedUnsigned() == BigInteger.valueOf(checksum)) { "Byron address CRC mismatch" }
+        val inner = JormanagerCbor.decodeLedger(raw).requireUntaggedArray()
         require(inner.size == 3)
-        require(inner[0].major == 2 && inner[0].payload().size == 28)
-        inner[1].entries()
-        require(inner[2].major == 0 && inner[2].integer() <= BigInteger.TWO)
+        require(inner[0].requireUntaggedBytes().size == 28)
+        inner[1].requireUntaggedEntries()
+        require(inner[2].requireUntaggedUnsigned() <= BigInteger.TWO)
     }
 
     private fun collect(

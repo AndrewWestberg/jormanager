@@ -1,10 +1,7 @@
 package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 
-import com.google.iot.cbor.CborArray
-import com.google.iot.cbor.CborByteString
-import com.google.iot.cbor.CborInteger
-import com.google.iot.cbor.CborWriter
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocolMessage
+import com.swiftmako.jormanager.utils.writeCbor
 import java.nio.ByteBuffer
 
 class MsgRequestRange(
@@ -16,25 +13,18 @@ class MsgRequestRange(
     }
 
     override fun writeToBuffer(buffer: ByteBuffer) {
-        val payload =
-            CborArray.create().apply {
-                add(CborInteger.create(MESSAGE_ID))
-                add(
-                    CborArray.create().apply {
-                        // point
-                        add(CborInteger.create(start.first)) // slot
-                        add(CborByteString.create(start.second)) // hash
-                    }
-                )
-                add(
-                    CborArray.create().apply {
-                        // point
-                        add(CborInteger.create(end.first)) // slot
-                        add(CborByteString.create(end.second)) // hash
-                    }
-                )
+        buffer.writeCbor {
+            array(3) {
+                int(MESSAGE_ID)
+                array(2) {
+                    int(start.first)
+                    bytes(start.second)
+                }
+                array(2) {
+                    int(end.first)
+                    bytes(end.second)
+                }
             }
-
-        CborWriter.createFromByteBuffer(buffer).writeDataItem(payload)
+        }
     }
 }

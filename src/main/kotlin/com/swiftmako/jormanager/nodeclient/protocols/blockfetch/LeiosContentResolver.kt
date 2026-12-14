@@ -3,7 +3,10 @@ package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.DecodedTransactionBatch
 import com.swiftmako.jormanager.utils.Blake2b
-import com.swiftmako.jormanager.utils.CborSpans
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import com.swiftmako.jormanager.utils.requireUntaggedEntries
+import com.swiftmako.jormanager.utils.requireUntaggedUnsigned
 import java.math.BigInteger
 
 /** Pure interpretation of a LeiosFetch/LeiosDB EB body and its complete ordered closure.
@@ -29,18 +32,17 @@ object LeiosContentResolver {
         require(certifiedEbHash.size == 32 && announcedSize >= 0)
         require(body.size.toLong() == announcedSize) { "Endorser body size mismatch" }
         require(Blake2b.hash256(body).contentEquals(certifiedEbHash)) { "Endorser body hash mismatch" }
-        val entries = CborSpans.parse(body).entries()
+        val entries = JormanagerCbor.decodeLedger(body).requireUntaggedEntries()
         require(entries.isNotEmpty()) { "Empty endorser block" }
         val seen = HashSet<String>()
         return entries.map { (key, value) ->
-            require(key.major == 2)
-            val hash = key.payload()
+            val hash = key.requireUntaggedBytes()
             require(hash.size == 32)
             val id = hash.toHexString()
             require(seen.add(id)) { "Duplicate endorser transaction" }
-            require(value.major == 0 && value.integer() <= BigInteger.valueOf(0xffffffffL))
-            val size = value.integer().toLong()
-            hash to size
+            val sizeValue = value.requireUntaggedUnsigned()
+            require(sizeValue <= BigInteger.valueOf(0xffffffffL))
+            hash to sizeValue.toLong()
         }
     }
 
