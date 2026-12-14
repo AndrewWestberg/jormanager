@@ -11,8 +11,11 @@ import org.springframework.stereotype.Service
 import tools.jackson.core.StreamReadFeature
 import tools.jackson.databind.DeserializationFeature
 import tools.jackson.databind.JsonNode
+import tools.jackson.databind.SerializationFeature
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.databind.node.ObjectNode
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.time.Instant
@@ -26,6 +29,10 @@ class NodeConfigurationFiles(
         .builder()
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .build()
+    private val prettyMapper = JsonMapper
+        .builder()
+        .enable(SerializationFeature.INDENT_OUTPUT)
         .build()
     private val assetNames = setOf(
         "byron-genesis.json",
@@ -130,12 +137,10 @@ class NodeConfigurationFiles(
         ) { "Genesis system start mismatch" }
         require(config.path("RequiresNetworkMagic").asString() in setOf("RequiresMagic", "RequiresNoMagic")) { "Invalid network magic policy" }
         val topology = requireNotNull(trees["topology.json"]) { "Selected topology file is required" }
-        rejectUnsupportedFileReferences(topology, setOf("peerSnapshotFile"))
+        validateTopologyNode(topology, hasPeerSnapshot = assets.containsKey("peer-snapshot.json"))
         val peerReference = topology.get("peerSnapshotFile")
         val needsPeers = peerReference != null && !peerReference.isNull
-        require(needsPeers == assets.containsKey("peer-snapshot.json")) { "Select a peer snapshot exactly when the selected topology references peerSnapshotFile" }
         if (needsPeers) {
-            require(peerReference.isString && peerReference.asString().isNotBlank()) { "Invalid peer snapshot reference" }
             val peers = trees.getValue("peer-snapshot.json")
             val validPools = peers.path("bigLedgerPools").isArray
             val isValidV23 =
@@ -157,6 +162,144 @@ class NodeConfigurationFiles(
         }
         if (config.hasNonNull("CheckpointsFile")) {
             require(config.path("CheckpointsFile").isString && assets.containsKey("checkpoints.json")) { "Referenced checkpoints file is required" }
+        }
+    }
+
+    fun validateTopology(
+        topologyBytes: ByteArray,
+        hasPeerSnapshot: Boolean? = null,
+        expectedPeerSnapshotFile: String? = null,
+        enforceExpectedPeerSnapshot: Boolean = false,
+    ): ObjectNode {
+        val topology = parse(topologyBytes, "topology.json") as ObjectNode
+        validateTopologyNode(
+            topology = topology,
+            hasPeerSnapshot = hasPeerSnapshot,
+            expectedPeerSnapshotFile = expectedPeerSnapshotFile,
+            enforceExpectedPeerSnapshot = enforceExpectedPeerSnapshot,
+        )
+        return topology
+    }
+
+    fun renderTopologyJson(
+        topology: ObjectNode,
+        preservedPeerSnapshotFile: String? = null,
+    ): String {
+        val copy = topology.deepCopy()
+        if (preservedPeerSnapshotFile != null) {
+            copy.put("peerSnapshotFile", preservedPeerSnapshotFile)
+        } else if (copy.has("peerSnapshotFile")) {
+            copy.remove("peerSnapshotFile")
+        }
+        return prettyMapper.writeValueAsString(copy) + "\n"
+    }
+
+    private fun validateTopologyNode(
+        topology: JsonNode,
+        hasPeerSnapshot: Boolean? = null,
+        expectedPeerSnapshotFile: String? = null,
+        enforceExpectedPeerSnapshot: Boolean = false,
+    ) {
+        require(topology.isObject && topology.size() > 0) { "Topology JSON cannot be empty" }
+        rejectUnsupportedFileReferences(topology, setOf("peerSnapshotFile"))
+        val recognizedKeys = setOf("localRoots", "publicRoots", "bootstrapPeers", "useLedgerAfterSlot", "peerSnapshotFile")
+        require(topology.propertyNames().any { it in recognizedKeys }) {
+            "Topology JSON must define at least one P2P topology section"
+        }
+
+        val peerReference = topology.get("peerSnapshotFile")
+        val needsPeers = peerReference != null && !peerReference.isNull
+        if (hasPeerSnapshot != null) {
+            require(needsPeers == hasPeerSnapshot) {
+                "Select a peer snapshot exactly when the selected topology references peerSnapshotFile"
+            }
+        }
+        if (needsPeers) {
+            require(peerReference.isString && peerReference.asString().isNotBlank()) { "Invalid peer snapshot reference" }
+        }
+        if (enforceExpectedPeerSnapshot) {
+            val actualRef = peerReference?.takeIf { !it.isNull }?.asString()
+            require(actualRef == expectedPeerSnapshotFile) {
+                "peerSnapshotFile is read-only and must match the node's configured peer snapshot reference"
+            }
+        }
+
+        topology.get("useLedgerAfterSlot")?.takeIf { !it.isNull }?.let { slot ->
+            require(slot.isIntegralNumber && slot.canConvertToLong() && slot.asLong() >= -1L) {
+                "useLedgerAfterSlot must be an integer >= -1"
+            }
+        }
+
+        topology.get("bootstrapPeers")?.takeIf { !it.isNull }?.let { peers ->
+            require(peers.isArray) { "bootstrapPeers must be null or an array" }
+            peers.forEachIndexed { idx, peer ->
+                validateAccessPoint(peer, "bootstrapPeers[$idx]")
+            }
+        }
+
+        topology.get("localRoots")?.takeIf { !it.isNull }?.let { roots ->
+            require(roots.isArray) { "localRoots must be an array" }
+            roots.forEachIndexed { idx, group ->
+                require(group.isObject) { "localRoots[$idx] must be an object" }
+                val accessPoints = group.get("accessPoints")
+                require(accessPoints != null && accessPoints.isArray) { "localRoots[$idx].accessPoints must be an array" }
+                accessPoints.forEachIndexed { apIdx, ap ->
+                    validateAccessPoint(ap, "localRoots[$idx].accessPoints[$apIdx]")
+                }
+                group.get("advertise")?.takeIf { !it.isNull }?.let { adv ->
+                    require(adv.isBoolean) { "localRoots[$idx].advertise must be a boolean" }
+                }
+                group.get("trustable")?.takeIf { !it.isNull }?.let { trustable ->
+                    require(trustable.isBoolean) { "localRoots[$idx].trustable must be a boolean" }
+                }
+                listOf("valency", "warmValency", "hotValency").forEach { field ->
+                    group.get(field)?.takeIf { !it.isNull }?.let { value ->
+                        require(value.isIntegralNumber && value.canConvertToInt() && value.asInt() >= 0) {
+                            "localRoots[$idx].$field must be a non-negative integer"
+                        }
+                    }
+                }
+                group.get("diffusionMode")?.takeIf { !it.isNull }?.let { mode ->
+                    require(mode.isString && mode.asString() in setOf("InitiatorOnly", "InitiatorAndResponder")) {
+                        "localRoots[$idx].diffusionMode must be InitiatorOnly or InitiatorAndResponder"
+                    }
+                }
+            }
+        }
+
+        topology.get("publicRoots")?.takeIf { !it.isNull }?.let { roots ->
+            require(roots.isArray) { "publicRoots must be an array" }
+            roots.forEachIndexed { idx, group ->
+                require(group.isObject) { "publicRoots[$idx] must be an object" }
+                val accessPoints = group.get("accessPoints")
+                require(accessPoints != null && accessPoints.isArray) { "publicRoots[$idx].accessPoints must be an array" }
+                accessPoints.forEachIndexed { apIdx, ap ->
+                    validateAccessPoint(ap, "publicRoots[$idx].accessPoints[$apIdx]")
+                }
+                group.get("advertise")?.takeIf { !it.isNull }?.let { adv ->
+                    require(adv.isBoolean) { "publicRoots[$idx].advertise must be a boolean" }
+                }
+                group.get("valency")?.takeIf { !it.isNull }?.let { value ->
+                    require(value.isIntegralNumber && value.canConvertToInt() && value.asInt() >= 0) {
+                        "publicRoots[$idx].valency must be a non-negative integer"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun validateAccessPoint(
+        point: JsonNode,
+        context: String,
+    ) {
+        require(point.isObject) { "$context must be an object" }
+        val addressNode = point.get("address")
+        require(addressNode != null && addressNode.isString && isValidPeerAddress(addressNode.asString())) {
+            "$context.address must be a valid IPv4, IPv6, or DNS hostname"
+        }
+        val portNode = point.get("port")
+        require(portNode != null && portNode.isIntegralNumber && portNode.canConvertToInt() && portNode.asInt() in 1..65535) {
+            "$context.port must be an integer between 1 and 65535"
         }
     }
 
@@ -203,6 +346,26 @@ class NodeConfigurationFiles(
 
     companion object {
         private val SAFE_RELATIVE_ASSET_PATH = Regex("[A-Za-z0-9._/-]+")
+        private val IPV4_PATTERN =
+            Regex("^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$")
+        private val IPV6_CHARS = Regex("^[0-9a-fA-F:.]+$")
+        private val DNS_LABEL = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+        fun isValidPeerAddress(raw: String?): Boolean {
+            val address = raw?.trim() ?: return false
+            if (address.isEmpty() || address.length > 253 || address.any { it.isWhitespace() }) return false
+            if (IPV4_PATTERN.matches(address)) return true
+            if (address.contains(':')) {
+                if (!IPV6_CHARS.matches(address)) return false
+                return runCatching { InetAddress.getByName(address) is Inet6Address }.getOrDefault(false)
+            }
+            if (address.startsWith('.') || address.endsWith('.')) return false
+            val labels = address.split('.')
+            if (labels.any { !DNS_LABEL.matches(it) }) return false
+            // Reject purely numeric labels (e.g. malformed IPv4 like 999.1.1.1 or bare numbers)
+            if (labels.all { label -> label.all { it.isDigit() } }) return false
+            return true
+        }
 
         fun safeRelativeAssetFilename(raw: String?): String? =
             raw
