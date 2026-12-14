@@ -269,7 +269,7 @@ class ChainSyncResponsivenessTest {
                             assertThat(requestTransactions.protocol).isEqualTo(19)
                             assertThat(messageId(requestTransactions.payload)).isEqualTo(3)
                             reply(peer, 19, F.array(F.integer(4), F.array(F.tagged24(fixture.transactions.single()))))
-                            val closure = acquisition.await()
+                            val closure = requireNotNull(acquisition.await())
                             assertThat(closure.ebHash).isEqualTo(hash)
                             assertThat(closure.entries).hasSize(1)
                             assertThat(closure.entries.single().fullTransactionHash).isEqualTo(Blake2b.hash256(fixture.transactions.single()))

@@ -73,7 +73,7 @@ class Mux(
                                 .takeWhile { agency -> agency != Agency.None }
                                 .filter { agency -> agency == Agency.Client }
                                 .collect {
-                                    val payload = protocol.sendData()
+                                    val payload = protocol.sendDataOrNull() ?: return@collect
                                     transmitPayload(txChannel, protocol.protocolId, payload)
                                 }
                         }
