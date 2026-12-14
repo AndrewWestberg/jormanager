@@ -136,7 +136,9 @@ class ChainIngestionCoordinator(
     ) {
         val (becameReady, unreadySyncing) = transaction {
             val row = lock(networkKey)
-            check(row[SyncStatesTable.generation] == expectedGeneration) { "Discarded stale session observation" }
+            if (row[SyncStatesTable.generation] != expectedGeneration) {
+                throw StaleGenerationException("Discarded stale session observation")
+            }
             val complete = row[SyncStatesTable.completeInclusion]?.let(::inclusion)
             val hasComplete = complete?.get(ChainInclusionsTable.complete) == true && complete[ChainInclusionsTable.adopted]
             val caughtUp = complete?.get(ChainInclusionsTable.hash)?.contentEquals(tip.hash.hexToByteArray()) == true && complete[ChainInclusionsTable.slot].toPlainString() == tip.slot
@@ -182,7 +184,9 @@ class ChainIngestionCoordinator(
         check(decoded.leiosCertificate != null || resolvedLeios == null) { "Unexpected certified content" }
         val (caughtUp, unreadySyncing) = transaction {
             val state = lock(networkKey)
-            check(state[SyncStatesTable.generation] == generation) { "Discarded old-generation block fetch" }
+            if (state[SyncStatesTable.generation] != generation) {
+                throw StaleGenerationException("Discarded old-generation block fetch")
+            }
             val existing = ChainInclusionsTable.selectAll().where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) }.singleOrNull()
             if (existing != null) {
                 check(existing[ChainInclusionsTable.header].contentEquals(decoded.header.rawBytes()) && existing[ChainInclusionsTable.body].contentEquals(bytes)) { "Conflicting bytes for existing block identity" }
@@ -301,6 +305,10 @@ class ChainIngestionCoordinator(
 
     class ReplayRequiredException : IllegalStateException("Re-establish intersection from complete retained history")
 
+    class StaleGenerationException(
+        message: String
+    ) : IllegalStateException(message)
+
     fun rollback(
         networkKey: String,
         point: ChainPoint?,
@@ -308,7 +316,9 @@ class ChainIngestionCoordinator(
     ): Long {
         val outcome = transaction {
             val state = lock(networkKey)
-            check(state[SyncStatesTable.generation] == expectedGeneration) { "Discarded stale session rollback" }
+            if (state[SyncStatesTable.generation] != expectedGeneration) {
+                throw StaleGenerationException("Discarded stale session rollback")
+            }
             val next = Math.addExact(state[SyncStatesTable.generation], 1)
             val target = point?.let { p ->
                 ChainInclusionsTable

@@ -90,12 +90,13 @@ class BlockFetchProtocol(
                         try {
                             batch.payloads.getOrThrow()
                         } catch (e: Exception) {
+                            if (!session.isCurrentGeneration(first.generation)) continue
                             throw recordFailure(first, null, e)
                         }
                     for (index in batch.requests.indices) {
                         val request = batch.requests[index]
                         if (request.generation != session.generation) break
-                        save(request, blocks[index])
+                        if (!save(request, blocks[index])) break
                         session.release()
                         remainingSessionPermits--
                     }
@@ -238,7 +239,7 @@ class BlockFetchProtocol(
     ): IllegalStateException {
         val content = commitment?.let { "Leios commitment $it" } ?: "Block"
         val contextual = IllegalStateException("$content at ${request.point}: ${cause.message ?: "acquisition failed"}", cause)
-        if (request.generation == session.generation) {
+        if (session.isCurrentGeneration(request.generation)) {
             session.coordinator.boundaryFailure(session.networkKey, requireNotNull(contextual.message), request.generation)
         }
         return contextual
@@ -247,7 +248,7 @@ class BlockFetchProtocol(
     private suspend fun save(
         request: NetworkChainSession.Request,
         payload: Pair<Int, ByteArray>,
-    ) {
+    ): Boolean {
         var fetchingLeios = false
         var commitment: String? = null
 
@@ -255,21 +256,18 @@ class BlockFetchProtocol(
             val (era, bytes) = payload
             val decoded = LedgerBlockDecoder.decode(era, bytes, session.byronEpochSlots)
             val closure = if (decoded.leiosCertificate != null) {
-                val previous = requireNotNull(decoded.headerDetails?.previousHash)
+                val previous = requireNotNull(decoded.headerDetails?.previousHash).toHexString()
                 fetchingLeios = true
-                val announced = requireNotNull(session.coordinator.announcedClosure(session.networkKey, previous.toHexString())) {
-                    "Certified predecessor announcement unavailable at ${previous.toHexString()}"
-                }
+                val announced = session.requireAnnouncedClosure(previous, request.generation) ?: return false
                 commitment = announced.hash.toHexString()
-                leios.acquire(announced.slot, announced.hash, announced.size, request.generation)
+                leios.acquire(announced.slot, announced.hash, announced.size, request.generation) ?: return false
             } else {
                 null
             }
             currentCoroutineContext().ensureActive()
-            if (request.generation == session.generation) {
-                session.coordinator.adopt(session.networkKey, request.generation, era, decoded, request.point, closure)
-                logSavedBlock((decoded.byronHeader?.blockNumber ?: requireNotNull(decoded.headerDetails).blockNumber).longValueExact())
-            }
+            if (!session.adopt(request.generation, era, decoded, request.point, closure)) return false
+            logSavedBlock((decoded.byronHeader?.blockNumber ?: requireNotNull(decoded.headerDetails).blockNumber).longValueExact())
+            return true
         } catch (e: CancellationException) {
             if (currentCoroutineContext().isActive && fetchingLeios) throw recordFailure(request, commitment, e)
             throw e

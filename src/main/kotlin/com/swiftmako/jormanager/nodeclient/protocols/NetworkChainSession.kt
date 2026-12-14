@@ -1,6 +1,8 @@
 package com.swiftmako.jormanager.nodeclient.protocols
 
 import com.swiftmako.jormanager.model.ChainPoint
+import com.swiftmako.jormanager.model.DecodedLedgerBlock
+import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LeiosContentResolver
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +88,37 @@ class NetworkChainSession(
             wakeup.first {
                 synchronized(queueLock) { closed || requests.isNotEmpty() }
             }
+        }
+    }
+
+    @Synchronized
+    fun isCurrentGeneration(expectedGeneration: Long): Boolean = !closed && generation == expectedGeneration
+
+    fun requireAnnouncedClosure(
+        previousHash: String,
+        expectedGeneration: Long,
+    ): ChainIngestionCoordinator.AnnouncedClosure? {
+        if (generation != expectedGeneration) return null
+        val announced = coordinator.announcedClosure(networkKey, previousHash)
+        if (announced != null) return announced
+        if (!isCurrentGeneration(expectedGeneration)) return null
+        throw IllegalArgumentException("Certified predecessor announcement unavailable at $previousHash")
+    }
+
+    fun adopt(
+        expectedGeneration: Long,
+        era: Int,
+        decoded: DecodedLedgerBlock,
+        expectedPoint: ChainPoint,
+        resolvedLeios: LeiosContentResolver.Closure? = null,
+    ): Boolean {
+        if (generation != expectedGeneration) return false
+        return try {
+            coordinator.adopt(networkKey, expectedGeneration, era, decoded, expectedPoint, resolvedLeios)
+            true
+        } catch (e: ChainIngestionCoordinator.StaleGenerationException) {
+            if (!isCurrentGeneration(expectedGeneration)) return false
+            throw e
         }
     }
 

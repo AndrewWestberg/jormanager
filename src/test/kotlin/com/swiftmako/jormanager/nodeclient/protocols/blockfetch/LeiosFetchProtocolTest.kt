@@ -1,6 +1,8 @@
 package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 
+import com.firehose.controllers.nodeclient.protocol.Agency
 import com.google.common.truth.Truth.assertThat
+import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures as F
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
 import com.swiftmako.jormanager.utils.Blake2b
 import com.swiftmako.jormanager.utils.JormanagerCbor
@@ -10,8 +12,10 @@ import com.swiftmako.jormanager.utils.requireUntaggedEntries
 import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
@@ -182,4 +186,73 @@ class LeiosFetchProtocolTest {
         assertThat(refs.single().first).isEqualTo(txHash)
         assertThat(refs.single().second).isEqualTo(100L)
     }
+
+    @Test
+    fun staleGenerationBeforeAndAfterExchangeReturnsNullAndKeepsProtocolReusable() =
+        runBlocking {
+            withTimeout(5000) {
+                val fixture = F.leios(2)
+                val endorsement = requireNotNull(fixture.endorsement)
+                val ebHash = Blake2b.hash256(endorsement)
+                var currentGeneration = 2L
+                val protocol = LeiosFetchProtocol({ it == currentGeneration })
+                try {
+                    // Stale before sending anything: returns null with zero wire traffic and remains Idle.
+                    val preStale = protocol.acquire(185565, ebHash, endorsement.size.toLong(), 1L)
+                    assertThat(preStale).isNull()
+                    assertThat(protocol.agency).isEqualTo(Agency.Client)
+
+                    // Stale mid-exchange: generation advances after MsgBlockRequest is sent, before reply is processed.
+                    val midStale = async(Dispatchers.IO) {
+                        protocol.acquire(185565, ebHash, endorsement.size.toLong(), 2L)
+                    }
+                    val blockRequest = request(protocol)
+                    assertThat(blockRequest[0].requireUntaggedInteger().toInt()).isEqualTo(1)
+                    assertThat(protocol.agency).isEqualTo(Agency.Server)
+                    currentGeneration = 3L
+                    deliverBody(protocol, endorsement)
+                    assertThat(midStale.await()).isNull()
+                    assertThat(protocol.agency).isEqualTo(Agency.Client)
+
+                    // Same protocol instance immediately serves generation 3 end-to-end.
+                    val valid = async(Dispatchers.IO) {
+                        protocol.acquire(185566, ebHash, endorsement.size.toLong(), 3L)
+                    }
+                    assertThat(request(protocol)[0].requireUntaggedInteger().toInt()).isEqualTo(1)
+                    deliverBody(protocol, endorsement)
+                    assertThat(request(protocol)[0].requireUntaggedInteger().toInt()).isEqualTo(3)
+                    protocol.receiveData(ByteBuffer.wrap(F.array(F.integer(4), F.array(fixture.transactions.map(F::tagged24)))))
+                    val closure = requireNotNull(valid.await())
+                    assertThat(closure.ebHash).isEqualTo(ebHash)
+                    assertThat(closure.entries).hasSize(fixture.transactions.size)
+                    assertThat(protocol.agency).isEqualTo(Agency.Client)
+                } finally {
+                    protocol.shutdown()
+                }
+            }
+        }
+
+    @Test
+    fun shutdownReturnsNullFromSendDataOrNullAndFailsInFlightAcquire() =
+        runBlocking {
+            withTimeout(5000) {
+                val idleProtocol = LeiosFetchProtocol({ it == 1L })
+                val sender = async(Dispatchers.IO) { idleProtocol.sendDataOrNull() }
+                delay(20)
+                idleProtocol.shutdown()
+                assertThat(sender.await()).isNull()
+                assertThat(idleProtocol.agency).isEqualTo(Agency.None)
+
+                val busyProtocol = LeiosFetchProtocol({ it == 1L })
+                val body = body(1, 1)
+                val inFlight = async(Dispatchers.IO) {
+                    runCatching { busyProtocol.acquire(185565, Blake2b.hash256(body), body.size.toLong(), 1L) }
+                }
+                request(busyProtocol)
+                busyProtocol.shutdown()
+                val failure = inFlight.await().exceptionOrNull()
+                assertThat(failure).isInstanceOf(IllegalStateException::class.java)
+                assertThat(failure?.message).contains("closed")
+            }
+        }
 }

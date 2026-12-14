@@ -3,6 +3,7 @@ package com.swiftmako.jormanager.nodeclient.protocols.blockfetch
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import com.firehose.controllers.nodeclient.protocol.Agency
 import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.ChainPoint
@@ -26,6 +27,7 @@ import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -653,6 +655,379 @@ class BlockFetchPipelineTest {
                         selector.close()
                         running.cancelAndJoin()
                     }
+                }
+            }
+        }
+
+    @Test
+    fun rollbackMidLeiosAcquireDiscardsStaleBlockAndReusesConnectionForNextGeneration() =
+        runBlocking {
+            withTimeout(10000) {
+                kotlinx.coroutines.supervisorScope {
+                    val leiosFixture = F.leios(2)
+                    val firstPoint = ChainPoint("1", F.blockHash(leiosFixture.blocks[0]).toHexString())
+                    val secondPoint = ChainPoint("2", F.blockHash(leiosFixture.blocks[1]).toHexString())
+                    val endorsement = requireNotNull(leiosFixture.endorsement)
+                    val endorsementHash = com.swiftmako.jormanager.utils.Blake2b
+                        .hash256(endorsement)
+                    val adopted = Collections.synchronizedList(mutableListOf<Triple<Long, ChainPoint, Boolean>>())
+                    val gen2Adopted = CountDownLatch(1)
+                    val boundaryFailures = AtomicInteger(0)
+
+                    val coordinator =
+                        mock(
+                            ChainIngestionCoordinator::class.java,
+                            withSettings().defaultAnswer { call ->
+                                when (call.method.name) {
+                                    "announcedClosure" ->
+                                        ChainIngestionCoordinator.AnnouncedClosure(1L, endorsementHash, endorsement.size.toLong())
+                                    "rollback" -> 2L
+                                    "boundaryFailure" -> {
+                                        boundaryFailures.incrementAndGet()
+                                        null
+                                    }
+                                    "adopt" -> {
+                                        val gen = call.arguments[1] as Long
+                                        val p = call.arguments[4] as ChainPoint
+                                        val closure = call.arguments[5]
+                                        adopted.add(Triple(gen, p, closure != null))
+                                        if (gen == 2L && p == secondPoint) gen2Adopted.countDown()
+                                        null
+                                    }
+                                    else -> null
+                                }
+                            }
+                        )
+
+                    val selector = ActorSelectorManager(Dispatchers.IO)
+                    ServerSocket(0).use { server ->
+                        val socket = aSocket(selector).tcp().connect(InetSocketAddress("127.0.0.1", server.localPort))
+                        val peer = withContext(Dispatchers.IO) { server.accept().apply { soTimeout = 3000 } }
+                        val mux = Mux(socket.connection())
+                        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                        val session = NetworkChainSession("leios-rollback", coordinator, false, 1, 21600)
+                        val leios = LeiosFetchProtocol({ it == session.generation })
+                        val fetch = BlockFetchProtocol(session, leios, scope)
+                        session.reserve()
+                        session.enqueue(firstPoint)
+                        session.reserve()
+                        session.enqueue(secondPoint)
+                        val running = async(Dispatchers.IO) { runCatching { mux.execute(fetch, leios) } }
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val input = DataInputStream(peer.getInputStream())
+                                val output = DataOutputStream(peer.getOutputStream())
+
+                                // Serve generation 1 blocks 0..1
+                                input.readInt()
+                                assertThat(input.readUnsignedShort()).isEqualTo(3)
+                                input.readFully(ByteArray(input.readUnsignedShort()))
+                                for (payload in listOf(
+                                    F.startBatch(),
+                                    F.blockReply(7, leiosFixture.blocks[0]),
+                                    F.blockReply(7, leiosFixture.blocks[1]),
+                                    F.batchDone(),
+                                )) {
+                                    output.writeInt(0)
+                                    output.writeShort(0x8003)
+                                    output.writeShort(payload.size)
+                                    output.write(payload)
+                                    output.flush()
+                                }
+
+                                // Generation 1 block 1 sends Leios EB request (msg 1). Roll back while in flight!
+                                input.readInt()
+                                assertThat(input.readUnsignedShort()).isEqualTo(19)
+                                val firstLeiosReq = JormanagerCbor.decodeLedger(ByteArray(input.readUnsignedShort()).also(input::readFully)).requireUntaggedArray()
+                                assertThat(firstLeiosReq[0].requireUntaggedInteger().toInt()).isEqualTo(1)
+
+                                session.rollback(firstPoint)
+                                assertThat(session.generation).isEqualTo(2L)
+
+                                // Peer finishes replying to the in-flight Leios EB request.
+                                val ebReply = F.array(F.integer(2), F.tagged24(endorsement))
+                                output.writeInt(0)
+                                output.writeShort(0x8013)
+                                output.writeShort(ebReply.size)
+                                output.write(ebReply)
+                                output.flush()
+
+                                // Enqueue generation 2 certified block on the SAME connection.
+                                session.reserve()
+                                session.enqueue(secondPoint)
+
+                                // Serve generation 2 BlockFetch for secondPoint.
+                                input.readInt()
+                                assertThat(input.readUnsignedShort()).isEqualTo(3)
+                                input.readFully(ByteArray(input.readUnsignedShort()))
+                                for (payload in listOf(
+                                    F.startBatch(),
+                                    F.blockReply(7, leiosFixture.blocks[1]),
+                                    F.batchDone(),
+                                )) {
+                                    output.writeInt(0)
+                                    output.writeShort(0x8003)
+                                    output.writeShort(payload.size)
+                                    output.write(payload)
+                                    output.flush()
+                                }
+
+                                // Generation 2 sends fresh Leios EB request (msg 1 -> 2) and tx request (msg 3 -> 4).
+                                input.readInt()
+                                assertThat(input.readUnsignedShort()).isEqualTo(19)
+                                val secondLeiosReq = JormanagerCbor.decodeLedger(ByteArray(input.readUnsignedShort()).also(input::readFully)).requireUntaggedArray()
+                                assertThat(secondLeiosReq[0].requireUntaggedInteger().toInt()).isEqualTo(1)
+                                output.writeInt(0)
+                                output.writeShort(0x8013)
+                                output.writeShort(ebReply.size)
+                                output.write(ebReply)
+                                output.flush()
+
+                                input.readInt()
+                                assertThat(input.readUnsignedShort()).isEqualTo(19)
+                                val txReq = JormanagerCbor.decodeLedger(ByteArray(input.readUnsignedShort()).also(input::readFully)).requireUntaggedArray()
+                                assertThat(txReq[0].requireUntaggedInteger().toInt()).isEqualTo(3)
+                                val txReply = F.array(F.integer(4), F.array(leiosFixture.transactions.map(F::tagged24)))
+                                output.writeInt(0)
+                                output.writeShort(0x8013)
+                                output.writeShort(txReply.size)
+                                output.write(txReply)
+                                output.flush()
+                            }
+
+                            entered(gen2Adopted)
+                            assertThat(leios.agency).isEqualTo(Agency.Client)
+                            assertThat(boundaryFailures.get()).isEqualTo(0)
+                            assertThat(adopted.toList())
+                                .containsExactly(
+                                    Triple(1L, firstPoint, false),
+                                    Triple(2L, secondPoint, true),
+                                ).inOrder()
+                            mux.shutdownGracefully()
+                            running.cancelAndJoin()
+                            allPermits(session)
+                        } finally {
+                            mux.shutdownGracefully()
+                            peer.close()
+                            socket.close()
+                            fetch.shutdown()
+                            leios.shutdown()
+                            session.close()
+                            scope.cancel()
+                            selector.close()
+                            running.cancelAndJoin()
+                        }
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun concurrentRollbackRacingWithAdoptDiscardsStaleBlockWithoutFailingSession() =
+        runBlocking {
+            withTimeout(10000) {
+                val adoptEntered = CountDownLatch(1)
+                val rollbackInDb = CountDownLatch(1)
+                val releaseRollback = CountDownLatch(1)
+                val gen2Adopted = CountDownLatch(1)
+                val adopted = Collections.synchronizedList(mutableListOf<Pair<Long, ChainPoint>>())
+                val boundaryFailures = AtomicInteger(0)
+
+                val coordinator =
+                    mock(
+                        ChainIngestionCoordinator::class.java,
+                        withSettings().defaultAnswer { call ->
+                            when (call.method.name) {
+                                "rollback" -> {
+                                    rollbackInDb.countDown()
+                                    check(releaseRollback.await(5, TimeUnit.SECONDS))
+                                    2L
+                                }
+                                "boundaryFailure" -> {
+                                    boundaryFailures.incrementAndGet()
+                                    null
+                                }
+                                "adopt" -> {
+                                    val gen = call.arguments[1] as Long
+                                    val p = call.arguments[4] as ChainPoint
+                                    if (gen == 1L && p == point(0)) {
+                                        adoptEntered.countDown()
+                                        check(rollbackInDb.await(5, TimeUnit.SECONDS))
+                                        throw ChainIngestionCoordinator.StaleGenerationException("Discarded old-generation block fetch")
+                                    }
+                                    adopted.add(gen to p)
+                                    if (gen == 2L && p == point(1)) gen2Adopted.countDown()
+                                    null
+                                }
+                                else -> null
+                            }
+                        }
+                    )
+
+                val h = Harness(coordinator)
+                try {
+                    h.enqueue(point(0))
+                    assertRange(h.request(), point(0))
+                    h.block(blocks[0])
+                    entered(adoptEntered)
+
+                    // Rollback enters coordinator.rollback() (DB advances to 2) while in-memory generation is still 1.
+                    val rollbackJob = async(Dispatchers.IO) { h.session.rollback(null) }
+                    entered(rollbackInDb)
+                    assertThat(h.session.generation).isEqualTo(1L)
+
+                    // Release rollback so session.generation transitions to 2 while save() awaits isCurrentGeneration().
+                    releaseRollback.countDown()
+                    rollbackJob.await()
+                    assertThat(h.session.generation).isEqualTo(2L)
+
+                    // Session remains healthy and adopts generation 2 block cleanly.
+                    h.enqueue(point(1))
+                    assertRange(h.request(), point(1))
+                    h.block(blocks[1])
+                    entered(gen2Adopted)
+
+                    assertThat(adopted.toList()).containsExactly(2L to point(1))
+                    assertThat(boundaryFailures.get()).isEqualTo(0)
+                    assertThat(h.errors).isEmpty()
+                    allPermits(h.session)
+                } finally {
+                    releaseRollback.countDown()
+                    h.close()
+                }
+            }
+        }
+
+    @Test
+    fun externalSupersessionStaleGenerationFailsSessionAndRecordsBoundaryFailure() =
+        runBlocking {
+            withTimeout(10000) {
+                val failed = CountDownLatch(1)
+                val coordinator =
+                    mock(
+                        ChainIngestionCoordinator::class.java,
+                        withSettings().defaultAnswer { call ->
+                            when (call.method.name) {
+                                "adopt" -> throw ChainIngestionCoordinator.StaleGenerationException("Discarded old-generation block fetch")
+                                "boundaryFailure" -> {
+                                    failed.countDown()
+                                    null
+                                }
+                                else -> null
+                            }
+                        }
+                    )
+                val h = Harness(coordinator)
+                try {
+                    h.enqueue(point(0))
+                    assertRange(h.request(), point(0))
+                    h.block(blocks[0])
+                    entered(failed)
+                    h.close()
+                    allPermits(h.session)
+                    assertThat(h.errors).isNotEmpty()
+                    assertThat(h.errors.first().cause).isInstanceOf(ChainIngestionCoordinator.StaleGenerationException::class.java)
+                } finally {
+                    h.close()
+                }
+            }
+        }
+
+    @Test
+    fun missingAnnouncedClosureDiscardsOnLocalRollbackAndFailsOnCurrentGeneration() =
+        runBlocking {
+            withTimeout(10000) {
+                val leiosFixture = F.leios(2)
+                val certifiedPoint = ChainPoint("2", F.blockHash(leiosFixture.blocks[1]).toHexString())
+
+                // Case 1: Local rollback removes predecessor announcement -> discard cleanly.
+                val lookupEntered = CountDownLatch(1)
+                val rollbackInDb = CountDownLatch(1)
+                val releaseRollback = CountDownLatch(1)
+                val gen2Adopted = CountDownLatch(1)
+                val boundaryFailures = AtomicInteger(0)
+                val adopted = Collections.synchronizedList(mutableListOf<ChainPoint>())
+                val rollbackCoord =
+                    mock(
+                        ChainIngestionCoordinator::class.java,
+                        withSettings().defaultAnswer { call ->
+                            when (call.method.name) {
+                                "announcedClosure" -> {
+                                    lookupEntered.countDown()
+                                    check(rollbackInDb.await(5, TimeUnit.SECONDS))
+                                    null
+                                }
+                                "rollback" -> {
+                                    rollbackInDb.countDown()
+                                    check(releaseRollback.await(5, TimeUnit.SECONDS))
+                                    2L
+                                }
+                                "adopt" -> {
+                                    val p = call.arguments[4] as ChainPoint
+                                    adopted.add(p)
+                                    if (p == point(0)) gen2Adopted.countDown()
+                                    null
+                                }
+                                "boundaryFailure" -> {
+                                    boundaryFailures.incrementAndGet()
+                                    null
+                                }
+                                else -> null
+                            }
+                        }
+                    )
+                val rollbackHarness = Harness(rollbackCoord)
+                try {
+                    rollbackHarness.enqueue(certifiedPoint)
+                    rollbackHarness.request()
+                    rollbackHarness.block(leiosFixture.blocks[1], era = 7)
+                    entered(lookupEntered)
+                    val rollbackJob = async(Dispatchers.IO) { rollbackHarness.session.rollback(null) }
+                    entered(rollbackInDb)
+                    releaseRollback.countDown()
+                    rollbackJob.await()
+
+                    rollbackHarness.enqueue(point(0))
+                    assertRange(rollbackHarness.request(), point(0))
+                    rollbackHarness.block(blocks[0])
+                    entered(gen2Adopted)
+                    assertThat(adopted.toList()).containsExactly(point(0))
+                    assertThat(boundaryFailures.get()).isEqualTo(0)
+                    assertThat(rollbackHarness.errors).isEmpty()
+                    allPermits(rollbackHarness.session)
+                } finally {
+                    releaseRollback.countDown()
+                    rollbackHarness.close()
+                }
+
+                // Case 2: No rollback on current generation -> missing announcement fails session.
+                val currentFailed = CountDownLatch(1)
+                val currentCoord =
+                    mock(
+                        ChainIngestionCoordinator::class.java,
+                        withSettings().defaultAnswer { call ->
+                            when (call.method.name) {
+                                "announcedClosure" -> null
+                                "boundaryFailure" -> {
+                                    currentFailed.countDown()
+                                    null
+                                }
+                                else -> null
+                            }
+                        }
+                    )
+                val currentHarness = Harness(currentCoord)
+                try {
+                    currentHarness.enqueue(certifiedPoint)
+                    currentHarness.request()
+                    currentHarness.block(leiosFixture.blocks[1], era = 7)
+                    entered(currentFailed)
+                    currentHarness.close()
+                    allPermits(currentHarness.session)
+                    assertThat(currentHarness.errors).isNotEmpty()
+                    assertThat(currentHarness.errors.first().cause).isInstanceOf(IllegalArgumentException::class.java)
+                } finally {
+                    currentHarness.close()
                 }
             }
         }
