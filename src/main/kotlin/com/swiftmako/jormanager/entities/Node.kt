@@ -110,6 +110,9 @@ data class Node(
     @Transient
     @get:JsonProperty("kesPendingRestart")
     val kesPendingRestart: Boolean = false,
+    @Transient
+    @get:JsonProperty("topologyPendingReload")
+    val topologyPendingReload: Boolean = false,
 ) {
     @get:JsonIgnore
     @get:Transient

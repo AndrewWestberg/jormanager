@@ -725,18 +725,21 @@
           >
             <BFormInput
               v-model="relay.addr"
-              placeholder="e.g. relay1.mypool.com"
+              placeholder="IPv4, IPv6, or DNS (e.g. relay1.mypool.com or 2001:db8::1)"
               class="jm-mono"
             />
           </BFormGroup>
           <BFormGroup
             label="Port"
             label-cols-md="2"
+            description="Use 1-65535 for IPv4/IPv6/DNS, or 0 for DNS SRV (multi-host) relays."
           >
             <BFormInput
               v-model="relay.port"
               type="number"
-              placeholder="e.g. 3001"
+              min="0"
+              max="65535"
+              placeholder="e.g. 3001 (or 0 for DNS SRV)"
               class="jm-mono"
             />
           </BFormGroup>
@@ -783,6 +786,24 @@
         >
           No relays configured.
         </p>
+        <div
+          class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 mb-0"
+          role="status"
+          data-testid="relays-topology-drift-notice"
+        >
+          <div class="small">
+            <strong>localRoots Drift Notice:</strong> Updating on-chain pool relays does not rewrite
+            <span class="jm-mono">topology.json</span> on your block producer host. Sync your producer's
+            <span class="jm-mono">localRoots</span> after submitting.
+          </div>
+          <RouterLink
+            :to="{ path: '/topology', query: { nodeId: String(editRelaysTargetCoreId) } }"
+            class="btn btn-sm btn-outline-warning"
+            @click="showRelaysModal = false"
+          >
+            Open Topology
+          </RouterLink>
+        </div>
       </div>
     </BModal>
 
@@ -872,6 +893,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import moment from 'moment-timezone'
 import {
@@ -886,6 +908,7 @@ import {
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { generateUUID } from '@/utils/filters'
+import { buildPoolRelayPayload } from '@/utils/topology'
 import type { DisplayNode, PoolRegistrationResult, PoolRetirementResult } from '@/types'
 import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
 import AddNodeWizard from '@/components/AddNodeWizard.vue'
@@ -1328,33 +1351,30 @@ function openRelaysModal(nodeId: number) {
   showRelaysModal.value = true
 }
 
+const editRelaysTargetCoreId = computed(() => {
+  const node = nodes.value.find((n) => n.id === editRelaysForm.value.nodeId)
+  if (node?.type === 'pool' && node.parentId != null) {
+    return node.parentId
+  }
+  return editRelaysForm.value.nodeId
+})
+
 function handleSaveRelays() {
   if (relaysStep.value === 1) {
+    const check = buildPoolRelayPayload(editRelaysForm.value.relays)
+    if (check.error) {
+      store.toastError = { title: 'Pool review', message: check.error }
+      return
+    }
     relaysStep.value = 2
     return
   }
-  const relays: Record<string, unknown>[] = []
-  for (const relay of editRelaysForm.value.relays) {
-    const address = relay.addr.trim()
-    const port = Number(relay.port)
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      store.toastError = { title: 'Pool review', message: 'Each relay needs a valid port.' }
-      return
-    }
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) {
-      if (address.split('.').some(part => Number(part) > 255)) {
-        store.toastError = { title: 'Pool review', message: 'Invalid IPv4 relay address.' }
-        return
-      }
-      relays.push({ 'single host address': { port, IPv4: address, IPv6: null } })
-    } else if (/^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(address)) {
-      relays.push({ 'single host name': { port, dnsName: address } })
-    } else {
-      store.toastError = { title: 'Pool review', message: 'Use an IPv4 address or DNS name for each relay.' }
-      return
-    }
+  const built = buildPoolRelayPayload(editRelaysForm.value.relays)
+  if (built.error || !built.payload) {
+    store.toastError = { title: 'Pool review', message: built.error || 'Invalid relays.' }
+    return
   }
-  requestPoolChange(editRelaysForm.value.nodeId, poolChangeFeeAccount.value, { relays })
+  requestPoolChange(editRelaysForm.value.nodeId, poolChangeFeeAccount.value, { relays: built.payload })
 }
 
 function handleCancelRelays() {

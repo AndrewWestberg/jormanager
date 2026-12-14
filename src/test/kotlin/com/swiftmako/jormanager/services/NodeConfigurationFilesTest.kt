@@ -60,6 +60,90 @@ class NodeConfigurationFilesTest {
         assertThat(assertThrows<IllegalArgumentException> { validator.validate(reference) }.message).contains("Unsupported local file reference")
     }
 
+    @Test
+    fun p2pTopologyValidationRejectsEmptyAndMalformedSections() {
+        assertThat(
+            assertThrows<IllegalArgumentException> {
+                validator.validateTopology("{}".toByteArray())
+            }.message,
+        ).contains("cannot be empty")
+
+        assertThat(
+            assertThrows<IllegalArgumentException> {
+                validator.validateTopology("""{"localRoots":[{"accessPoints":[{"address":"999.1.1.1","port":3001}],"valency":1}]}""".toByteArray())
+            }.message,
+        ).contains("address")
+
+        assertThat(
+            assertThrows<IllegalArgumentException> {
+                validator.validateTopology("""{"localRoots":[{"accessPoints":[{"address":"relay.example.test","port":0}],"valency":1}]}""".toByteArray())
+            }.message,
+        ).contains("port")
+
+        assertThat(
+            assertThrows<IllegalArgumentException> {
+                validator.validateTopology("""{"localRoots":[{"accessPoints":[{"address":"relay.example.test","port":70000}],"valency":1}]}""".toByteArray())
+            }.message,
+        ).contains("port")
+
+        assertThat(
+            assertThrows<IllegalArgumentException> {
+                validator.validateTopology("""{"localRoots":[{"accessPoints":[{"address":"relay.example.test","port":3001}],"valency":-1}]}""".toByteArray())
+            }.message,
+        ).contains("valency")
+
+        assertThat(
+            assertThrows<IllegalArgumentException> {
+                validator.validateTopology("""{"localRoots":[],"useLedgerAfterSlot":-2}""".toByteArray())
+            }.message,
+        ).contains("useLedgerAfterSlot")
+
+        assertThat(
+            assertThrows<IllegalArgumentException> {
+                validator.validateTopology(
+                    """{"localRoots":[],"peerSnapshotFile":"wrong.json"}""".toByteArray(),
+                    expectedPeerSnapshotFile = "peer-snapshot.json",
+                    enforceExpectedPeerSnapshot = true,
+                )
+            }.message,
+        ).contains("peerSnapshotFile")
+    }
+
+    @Test
+    fun p2pTopologyValidationAcceptsIpv4Ipv6DnsAndValencies() {
+        val validJson =
+            """{
+                "bootstrapPeers": null,
+                "localRoots": [{
+                    "accessPoints": [
+                        {"address": "10.0.0.10", "port": 3001},
+                        {"address": "2001:db8::1", "port": 3002},
+                        {"address": "relay-east-1", "port": 3003},
+                        {"address": "relay.example.test", "port": 3004}
+                    ],
+                    "advertise": false,
+                    "trustable": true,
+                    "valency": 2,
+                    "warmValency": 2,
+                    "hotValency": 1
+                }],
+                "publicRoots": [{
+                    "accessPoints": [{"address": "backbone.cardano.iog.io", "port": 3001}],
+                    "advertise": false
+                }],
+                "useLedgerAfterSlot": -1,
+                "peerSnapshotFile": "peer-snapshot.json"
+            }"""
+        val parsed =
+            validator.validateTopology(
+                validJson.toByteArray(),
+                expectedPeerSnapshotFile = "peer-snapshot.json",
+                enforceExpectedPeerSnapshot = true,
+            )
+        val rendered = validator.renderTopologyJson(parsed, "peer-snapshot.json")
+        assertThat(json.readTree(rendered).path("peerSnapshotFile").asString()).isEqualTo("peer-snapshot.json")
+    }
+
     // Hashes independently calculated with Python hashlib.blake2b(digest_size=32).
     private fun configuration(dijkstra: Boolean): MutableMap<String, ByteArray> {
         val emptyHash = "c09da522dac261c3d2566230bed10d2f3ef13f8e7654576c12e857e07f786098"

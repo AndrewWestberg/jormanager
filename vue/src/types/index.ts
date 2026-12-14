@@ -81,6 +81,7 @@ export interface Node {
   isDeleted?: boolean
   kesExpireTimeSec?: number | null
   kesPendingRestart?: boolean
+  topologyPendingReload?: boolean
   processorThreads?: number
   listen?: string
   port?: number
@@ -252,6 +253,99 @@ export interface TxFeeData {
   inputCount?: number
   outputCount?: number
   estimatedTxSize?: number
+}
+
+export interface TopologyAccessPoint {
+  address: string
+  port: number
+}
+
+export interface TopologyLocalRoot {
+  accessPoints: TopologyAccessPoint[]
+  advertise: boolean
+  valency: number
+  warmValency?: number | null
+  hotValency?: number | null
+  trustable?: boolean
+  diffusionMode?: 'InitiatorOnly' | 'InitiatorAndResponder'
+}
+
+export interface TopologyPublicRoot {
+  accessPoints: TopologyAccessPoint[]
+  advertise: boolean
+  valency?: number | null
+}
+
+export interface TopologyDocument {
+  bootstrapPeers: TopologyAccessPoint[] | null
+  localRoots: TopologyLocalRoot[]
+  publicRoots: TopologyPublicRoot[]
+  useLedgerAfterSlot: number | null
+  peerSnapshotFile?: string | null
+  [key: string]: unknown
+}
+
+export interface TopologyChildPoolSummary {
+  id: number
+  name: string
+  poolId?: string | null
+  relays: NodeRelay[]
+}
+
+export interface TopologyRelayDrift {
+  poolName: string
+  addr: string
+  port: number
+}
+
+export interface NodeTopologySnapshot {
+  nodeId: number
+  nodeName: string
+  nodeType: string
+  hostId: number
+  hostname: string
+  listen: string
+  port: number
+  color: string
+  source: 'remote' | 'unreachable' | 'missing_remote'
+  error?: string | null
+  remoteTopologyJson?: string | null
+  dbTopologyJson?: string | null
+  configPeerSharing?: boolean | null
+  peerSnapshotPresent?: boolean | null
+  peerSnapshotFile?: string | null
+  dbHashMismatch: boolean
+  dirty: boolean
+  childPools: TopologyChildPoolSummary[]
+  relayDrift: TopologyRelayDrift[]
+}
+
+export interface TopologySnapshotResponse {
+  requestId: string
+  nodes: NodeTopologySnapshot[]
+}
+
+export interface TopologySaveResult {
+  requestId: string
+  nodeId: number
+  topologyFileId: number
+  topologyJson: string
+  dirty: boolean
+  message: string
+}
+
+export interface TopologyApplyNodeResult {
+  nodeId: number
+  nodeName: string
+  reloaded: boolean
+  pid?: number | null
+  error?: string | null
+}
+
+export interface TopologyApplyResult {
+  requestId: string
+  results: TopologyApplyNodeResult[]
+  message: string
 }
 
 export interface ToAccount {

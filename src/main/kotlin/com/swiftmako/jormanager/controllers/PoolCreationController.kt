@@ -393,7 +393,14 @@ class PoolCreationService(
                 }
                 resolvedAssets["config.json"] = configBytes
                 resolvedAssets["topology.json"] = topologyBytes
-                if (parentTopology.hasNonNull("peerSnapshotFile")) {
+                val parentPeerSnapshotRef =
+                    parentTopology
+                        .path("peerSnapshotFile")
+                        .takeIf { it.isString }
+                        ?.asString()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                if (parentPeerSnapshotRef != null) {
                     readInstalledParentAsset("peer-snapshot.json")?.let { resolvedAssets["peer-snapshot.json"] = it }
                 }
                 if (parentConfig.hasNonNull("CheckpointsFile")) {
@@ -579,7 +586,12 @@ class PoolCreationService(
                         val conwayId = saveAsset("conway-genesis.json")
                         val dijkstraId = if ("dijkstra-genesis.json" in assets) saveAsset("dijkstra-genesis.json") else null
                         val configId = saveFile("${request.name}-config.json", config)
-                        val topologyId = saveAsset("topology.json")
+                        val topologyId =
+                            if (parent == null) {
+                                saveFile("${request.name}-topology.json", configurationFiles.renderTopology(assets))
+                            } else {
+                                saveAsset("topology.json")
+                            }
                         val peerSnapshotId = if ("peer-snapshot.json" in assets) saveAsset("peer-snapshot.json") else null
 
                         val coreSKeyId = saveSecret("${request.name}.node.skey", preparedKeys.coldSKey)

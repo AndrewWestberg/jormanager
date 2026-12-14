@@ -14,6 +14,12 @@ import com.swiftmako.jormanager.model.CreateNodeRequest
 import com.swiftmako.jormanager.model.GenesisByron
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.RotateKesRequest
+import com.swiftmako.jormanager.model.TopologyApplyNodeResult
+import com.swiftmako.jormanager.model.TopologyApplyRequest
+import com.swiftmako.jormanager.model.TopologyApplyResult
+import com.swiftmako.jormanager.model.TopologyFetchRequest
+import com.swiftmako.jormanager.model.TopologySaveRequest
+import com.swiftmako.jormanager.model.TopologySnapshotResponse
 import com.swiftmako.jormanager.model.UpdateColorRequest
 import com.swiftmako.jormanager.model.key.Key
 import com.swiftmako.jormanager.model.metadata.pool.ExtendedMetadata
@@ -31,6 +37,7 @@ import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.services.NodeConfigurationFiles
 import com.swiftmako.jormanager.services.MetadataService
 import com.swiftmako.jormanager.services.PoolDeploymentService
+import com.swiftmako.jormanager.services.TopologyService
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.swiftmako.jormanager.spring.config.JdkBackedRestClientBuilder
 import com.swiftmako.jormanager.utils.CardanoNetworkEpochs
@@ -81,6 +88,18 @@ class NodeController
         private val nodeConfigurationFiles: NodeConfigurationFiles,
         private val relayRepository: RelayRepository,
         @param:Qualifier("kesPendingRestartNodeIds") private val kesPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        @param:Qualifier("topologyPendingReloadNodeIds") private val topologyPendingReloadNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        private val topologyService: TopologyService =
+            TopologyService(
+                nodeRepository = nodeRepository,
+                hostRepository = hostRepository,
+                fileRepository = fileRepository,
+                relayRepository = relayRepository,
+                walletUtils = walletUtils,
+                nodeConfigurationFiles = nodeConfigurationFiles,
+                jsonMapper = jsonMapper,
+                topologyPendingReloadNodeIds = topologyPendingReloadNodeIds,
+            ),
         // @param:Value("\${jormanager.era}") private val eraString: String,
     ) {
         private val log by lazy { LoggerFactory.getLogger("NodeController") }
@@ -116,9 +135,13 @@ class NodeController
                 val isPending =
                     node.kesPendingRestart ||
                         (node.id != null && node.id in kesPendingRestartNodeIds)
+                val isTopologyDirty =
+                    node.topologyPendingReload ||
+                        (node.id != null && node.id in topologyPendingReloadNodeIds)
                 node.copy(
                     relays = node.id?.let { relaysByNodeId[it] }.orEmpty(),
                     kesPendingRestart = isPending,
+                    topologyPendingReload = isTopologyDirty,
                 )
             }
         }
@@ -162,11 +185,209 @@ class NodeController
                         log.debug("kill command error!", t)
                     }
                 }
+                topologyPendingReloadNodeIds.remove(nodeId)
                 SocketResponse.Success(type = "restartnode", data = "triggered")
             } catch (e: Throwable) {
                 log.error("Error Restarting Node!", e)
                 SocketResponse.Error(type = "restartnode", exception = e)
             }
+
+        @MessageMapping("/topology")
+        @SendTo("/topic/messages")
+        fun fetchTopology(request: TopologyFetchRequest): SocketResponse<TopologySnapshotResponse> =
+            try {
+                UUID.fromString(request.requestId)
+                val snapshots = topologyService.fetchSnapshots(request.nodeId)
+                SocketResponse.Success(
+                    type = "topology_snapshot",
+                    data = TopologySnapshotResponse(requestId = request.requestId, nodes = snapshots),
+                )
+            } catch (e: Throwable) {
+                log.error("Error fetching topology snapshot!", e)
+                SocketResponse.Error(
+                    type = "topology_snapshot",
+                    exception =
+                        SocketResponse.PublicFailure(
+                            code = "TOPOLOGY_FETCH_FAILED",
+                            message = e.message ?: "Failed to fetch node topology",
+                            operation = "topology_snapshot",
+                            retryDisposition = "retry",
+                            requestId = request.requestId,
+                            target = request.nodeId?.let { "node:$it" } ?: "topology",
+                        ),
+                )
+            }
+
+        @MessageMapping("/topology/save")
+        fun saveTopology(request: TopologySaveRequest) {
+            try {
+                val result = topologyService.saveTopology(request)
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "nodes", data = activeNodesWithRelays()),
+                )
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "topology_saved", data = result),
+                )
+            } catch (e: Throwable) {
+                log.error("Error saving topology.json!", e)
+                val code =
+                    if (e.message?.contains("spending password", ignoreCase = true) == true) {
+                        "UNAUTHORIZED"
+                    } else {
+                        "TOPOLOGY_SAVE_FAILED"
+                    }
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Error(
+                        type = "topology_saved",
+                        exception =
+                            SocketResponse.PublicFailure(
+                                code = code,
+                                message = e.message ?: "Failed to save topology.json",
+                                operation = "topology_saved",
+                                retryDisposition = "retry",
+                                requestId = request.requestId,
+                                target = "node:${request.nodeId}",
+                            ),
+                    ),
+                )
+            }
+        }
+
+        @MessageMapping("/topology/apply")
+        @Synchronized
+        fun applyTopologyChanges(request: TopologyApplyRequest) {
+            try {
+                UUID.fromString(request.requestId)
+                require(walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Invalid spending password!" }
+                val targetIds =
+                    request.nodeIds
+                        ?.distinct()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: topologyPendingReloadNodeIds.toList().sorted()
+                require(targetIds.isNotEmpty()) { "No pending nodes to reload." }
+
+                val results =
+                    targetIds.map { nodeId ->
+                        val node = nodeRepository.findByIdOrNull(nodeId)
+                        if (node == null || node.isDeleted) {
+                            return@map TopologyApplyNodeResult(
+                                nodeId = nodeId,
+                                nodeName = "node-$nodeId",
+                                reloaded = false,
+                                error = "Node not found!",
+                            )
+                        }
+                        if (!node.hasStandaloneProcess) {
+                            return@map TopologyApplyNodeResult(
+                                nodeId = nodeId,
+                                nodeName = node.name,
+                                reloaded = false,
+                                error = "Child pool shares its parent core node process; reload the parent core node instead.",
+                            )
+                        }
+                        val host = hostRepository.findByIdOrNull(node.hostId)
+                        if (host == null) {
+                            return@map TopologyApplyNodeResult(
+                                nodeId = nodeId,
+                                nodeName = node.name,
+                                reloaded = false,
+                                error = "Host not found!",
+                            )
+                        }
+                        try {
+                            val hostConnection = HostConnection(host, node)
+                            if (!hostConnection.hasSystemd) {
+                                throw IllegalStateException("This node does not support automatic SIGHUP reload without systemd.")
+                            }
+                            val unitName = "${node.name}-node.service"
+
+                            fun currentMainPid(): Long? =
+                                hostConnection
+                                    .commandArgs(listOf("systemctl", "show", "--property", "MainPID", "--value", unitName))
+                                    .trim()
+                                    .toLongOrNull()
+                                    ?.takeIf { it > 1L }
+
+                            val pid =
+                                currentMainPid()
+                                    ?: throw IllegalStateException("Node service $unitName is not currently running.")
+                            hostConnection.commandArgs(listOf("kill", "-HUP", pid.toString()))
+                            val postPid = currentMainPid()
+                            if (postPid != pid) {
+                                throw IllegalStateException(
+                                    "Node service $unitName PID changed or exited after SIGHUP (was $pid, now ${postPid ?: "stopped"}).",
+                                )
+                            }
+                            topologyPendingReloadNodeIds.remove(nodeId)
+                            TopologyApplyNodeResult(
+                                nodeId = nodeId,
+                                nodeName = node.name,
+                                reloaded = true,
+                                pid = pid,
+                            )
+                        } catch (e: Throwable) {
+                            log.error("Error applying topology SIGHUP to node ${node.name}!", e)
+                            TopologyApplyNodeResult(
+                                nodeId = nodeId,
+                                nodeName = node.name,
+                                reloaded = false,
+                                error = e.message ?: "Failed to send SIGHUP",
+                            )
+                        }
+                    }
+
+                val succeeded = results.count { it.reloaded }
+                val failed = results.size - succeeded
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "nodes", data = activeNodesWithRelays()),
+                )
+                val summaryMessage =
+                    when {
+                        failed == 0 -> "Sent SIGHUP to $succeeded ${if (succeeded == 1) "node" else "nodes"}; topology reloaded without restart."
+                        succeeded == 0 -> "Failed to reload topology for $failed ${if (failed == 1) "node" else "nodes"}."
+                        else -> "Reloaded $succeeded ${if (succeeded == 1) "node" else "nodes"}; $failed failed and remain Dirty."
+                    }
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(
+                        type = "topology_applied",
+                        data =
+                            TopologyApplyResult(
+                                requestId = request.requestId,
+                                results = results,
+                                message = summaryMessage,
+                            ),
+                    ),
+                )
+            } catch (e: Throwable) {
+                log.error("Error applying topology changes!", e)
+                val code =
+                    if (e.message?.contains("spending password", ignoreCase = true) == true) {
+                        "UNAUTHORIZED"
+                    } else {
+                        "TOPOLOGY_APPLY_FAILED"
+                    }
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Error(
+                        type = "topology_applied",
+                        exception =
+                            SocketResponse.PublicFailure(
+                                code = code,
+                                message = e.message ?: "Failed to apply topology changes",
+                                operation = "topology_applied",
+                                retryDisposition = "retry",
+                                requestId = request.requestId,
+                                target = "topology",
+                            ),
+                    ),
+                )
+            }
+        }
 
         @MessageMapping("/updatenodecolor")
         @Transactional

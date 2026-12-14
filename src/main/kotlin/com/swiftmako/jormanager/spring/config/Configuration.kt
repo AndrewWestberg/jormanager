@@ -150,6 +150,10 @@ class Configuration {
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
     fun getKesPendingRestartNodeIds(): MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
+    @Bean("topologyPendingReloadNodeIds")
+    @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
+    fun getTopologyPendingReloadNodeIds(): MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
     companion object {
         const val DEFAULT_HTTP_TIMEOUT_SECONDS = 10L
 
