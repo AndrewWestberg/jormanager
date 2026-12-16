@@ -39,7 +39,7 @@
     "webstomp-client": "^1.2.6"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@types/json-bigint": "^1.0.4",
     "@types/node": "^26.6.6",
     "@types/sockjs-client": "^1.5.4",
