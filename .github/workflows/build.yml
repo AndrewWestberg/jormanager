@@ -37,7 +37,7 @@ jobs:
             osv-db-${{ runner.os }}-
 
       - name: Scan Bun and Gradle lockfiles
-        uses: google/osv-scanner-action/osv-scanner-action@v2.7.1
+        uses: google/osv-scanner-action/osv-scanner-action@v2.8.0
         env:
           OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: .osv-cache
         with:
