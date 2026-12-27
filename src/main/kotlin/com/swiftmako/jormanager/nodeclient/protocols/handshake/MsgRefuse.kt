@@ -42,5 +42,17 @@ class MsgRefuse(
     val isDecodeErrorForVersion16: Boolean
         get() = reasonCode == REASON_HANDSHAKE_DECODE_ERROR && failedVersion == MsgProposeVersions.PROTOCOL_VERSION_16
 
+    val isDecodeErrorForVersion17: Boolean
+        get() = reasonCode == REASON_HANDSHAKE_DECODE_ERROR && failedVersion == MsgProposeVersions.PROTOCOL_VERSION_17
+
+    fun stepDownVersions(offered: List<Long>): List<Long>? =
+        when {
+            isDecodeErrorForVersion17 ->
+                offered.filter { it < MsgProposeVersions.PROTOCOL_VERSION_17 }.takeIf { it.isNotEmpty() && it != offered }
+            isDecodeErrorForVersion16 ->
+                offered.filter { it < MsgProposeVersions.PROTOCOL_VERSION_16 }.takeIf { it.isNotEmpty() && it != offered }
+            else -> null
+        }
+
     override fun toString(): String = "MsgRefuse(reason = ${cborArray.toDiagnosticString()})"
 }

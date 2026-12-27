@@ -1,6 +1,7 @@
 package com.swiftmako.jormanager.controllers
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
@@ -91,7 +92,10 @@ class GovernanceController(
     fun receiveSubmit(input: SubmitRequest): SocketResponse<Result> =
         try {
             SocketResponse.Success("governancesubmit", execute(input))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            SocketResponse.findInvalidSpendingPassword(e)?.let {
+                return SocketResponse.Error("governancesubmit", SocketResponse.invalidSpendingPasswordFailure("governancesubmit", input.requestId))
+            }
             SocketResponse.Error(
                 "governancesubmit",
                 SocketResponse.PublicFailure(
@@ -106,19 +110,21 @@ class GovernanceController(
 
     fun execute(input: SubmitRequest): Result {
         UUID.fromString(input.requestId)
-        require(walletUtils.isValidSpendingPassword(input.spendingPassword)) { "Invalid spending password" }
+        if (!walletUtils.isValidSpendingPassword(input.spendingPassword)) {
+            throw InvalidSpendingPasswordException()
+        }
         val defaultNode = nodes.findDefault() ?: error("Default node not found")
         val network = eras.networkKey(defaultNode)
         return ledger.withSubmissionLock(network) {
             val request = input.request
-            val target = cli.resolveTarget(requireObserverNotDeleted = false, strictGenesis = false)
+            val target = cli.resolveTarget(requireObserverNotDeleted = true, strictGenesis = false)
             require(eras.networkKey(target.observer) == network) { "Default node network changed" }
             val decoded = Bech32.decode(request.govActionId)
             require(decoded.prefix == "gov_action" && decoded.bytes.size == 33) { "Invalid governance action ID" }
             val actionId = decoded.bytes.copyOfRange(0, 32).toHexString()
             val actionIndex = (decoded.bytes[32].toInt() and 255).toString()
             val pools = poolNodes(target, request)
-            val payer = cli.resolveFeePayer(request.feesAccountId, requirePayerNotDeleted = false)
+            val payer = cli.resolveFeePayer(request.feesAccountId, requirePayerNotDeleted = true)
             val params = cli.queryProtocolParameters(target)
             val utxos = cli.queryFeePayerUtxos(target, payer, emptyMessage = "No available fee payer inputs")
             val anchor = nodeController.uploadGovernanceRationale(request.rationale)

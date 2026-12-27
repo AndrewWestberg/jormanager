@@ -154,7 +154,7 @@ class Mux(
                     while (true) {
                         val end = rxMuxBuffer.framer.advance(buffer.array(), buffer.position()) ?: break
                         val count = buffer.position()
-                        rxProtocol.receiveData(ByteBuffer.wrap(buffer.array(), 0, end).slice())
+                        rxProtocol.receiveData(ByteBuffer.wrap(buffer.array().copyOf(end)))
                         val left = count - end
                         if (left > 0) System.arraycopy(buffer.array(), end, buffer.array(), 0, left)
                         buffer.clear()

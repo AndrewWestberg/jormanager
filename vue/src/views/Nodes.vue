@@ -470,7 +470,7 @@
             <BFormSelect
               v-model="editPoolConfigForm.rewardsStakingAccount"
               :options="rewardsAccountOptions"
-              :state="editPoolConfigForm.rewardsStakingAccount != null"
+              :state="changePoolReward ? editPoolConfigForm.rewardsStakingAccount != null : null"
               :disabled="!changePoolReward"
             >
               <template #first>
@@ -524,7 +524,7 @@
                 step="0.001"
                 class="jm-mono"
               />
-              <span class="jm-pill jm-pill-cyan jm-mono">{{ (editPoolConfigForm.poolMargin * 100).toFixed(2) }}%</span>
+              <span class="jm-pill jm-pill-cyan jm-mono">{{ (Number(editPoolConfigForm.poolMargin || 0) * 100).toFixed(2) }}%</span>
             </div>
           </BFormGroup>
         </div>
@@ -557,7 +557,7 @@
               <tr>
                 <th>Margin</th>
                 <td class="jm-mono">
-                  {{ (editPoolConfigForm.poolMargin * 100).toFixed(2) }}%
+                  {{ (Number(editPoolConfigForm.poolMargin || 0) * 100).toFixed(2) }}%
                 </td>
               </tr>
             </tbody>
@@ -573,9 +573,23 @@
       size="xl"
       :no-close-on-backdrop="true"
       ok-title="Submit"
-      :ok-disabled="nodeChainUnavailable(editMetadataForm.nodeId)"
+      :ok-disabled="metadataLoading || nodeChainUnavailable(editMetadataForm.nodeId)"
       @ok.prevent="handleSaveMetadata"
     >
+      <div
+        v-if="metadataLoading"
+        class="alert alert-info py-2 small mb-3"
+        role="status"
+      >
+        Loading current pool metadata…
+      </div>
+      <div
+        v-else-if="metadataLoadFailed"
+        class="alert alert-warning py-2 small mb-3"
+        role="alert"
+      >
+        Unable to load existing pool metadata from the node/URL. Submitting will replace any unshown extended metadata fields (icons, social links, company/about details).
+      </div>
       <BFormGroup
         label="Fees Account"
         class="mb-3"
@@ -832,13 +846,14 @@
         label="Retire in Epoch"
         label-cols-md="4"
         class="mb-3"
+        :description="liveEpoch != null ? `Current live epoch: ${liveEpoch}` : undefined"
       >
         <BFormInput
           v-model="retirePoolForm.retireEpoch"
           type="number"
           placeholder="e.g. Current epoch + 2"
           class="jm-mono"
-          :state="/^[1-9]\d*$/.test(String(retirePoolForm.retireEpoch))"
+          :state="String(retirePoolForm.retireEpoch).trim() === '' ? null : /^[1-9]\d*$/.test(String(retirePoolForm.retireEpoch).trim())"
         />
       </BFormGroup>
       <p
@@ -897,7 +912,7 @@ interface Relay {
 }
 
 const store = useJorManagerStore()
-const { displayNodes, mp, nodes } = storeToRefs(store)
+const { displayNodes, liveEpoch, mp, nodes } = storeToRefs(store)
 const modalStore = useSpendingPasswordModalStore()
 
 const showAddNodeWizard = ref(false)
@@ -927,9 +942,9 @@ const editPoolConfigForm = ref({
   registrationFeesAccount: null as number | null,
   ownerStakingAccount: null as number | null,
   rewardsStakingAccount: null as number | null,
-  poolPledge: 0,
-  poolCost: 340,
-  poolMargin: 0.03
+  poolPledge: 0 as number | string,
+  poolCost: 340 as number | string,
+  poolMargin: 0.03 as number | string
 })
 const editMetadataForm = ref({
   nodeId: 0,
@@ -969,6 +984,8 @@ type LoadedMetadata = {
   }
 }
 let loadedMetadata: LoadedMetadata | null = null
+const metadataLoading = ref(false)
+const metadataLoadFailed = ref(false)
 const editRelaysForm = ref({
   nodeId: 0,
   relays: [] as Relay[]
@@ -1210,13 +1227,9 @@ function openPoolConfigModal(nodeId: number) {
 }
 
 function handleSavePoolConfig() {
-  if (poolConfigStep.value === 1) {
-    poolConfigStep.value = 2
-    return
-  }
-  const pledge = String(editPoolConfigForm.value.poolPledge)
-  const cost = String(editPoolConfigForm.value.poolCost)
-  const margin = String(editPoolConfigForm.value.poolMargin)
+  const pledge = String(editPoolConfigForm.value.poolPledge).trim()
+  const cost = String(editPoolConfigForm.value.poolCost).trim()
+  const margin = String(editPoolConfigForm.value.poolMargin).trim()
   if (!/^(0|[1-9]\d*)$/.test(pledge) || !/^(0|[1-9]\d*)$/.test(cost) || !/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(margin)) {
     store.toastError = { title: 'Pool review', message: 'Use whole lovelace amounts and a margin between 0 and 1.' }
     return
@@ -1236,6 +1249,13 @@ function handleSavePoolConfig() {
     }
     changes.rewardAccountId = editPoolConfigForm.value.rewardsStakingAccount
   }
+  if (poolConfigStep.value === 1) {
+    editPoolConfigForm.value.poolPledge = pledge
+    editPoolConfigForm.value.poolCost = cost
+    editPoolConfigForm.value.poolMargin = margin
+    poolConfigStep.value = 2
+    return
+  }
   requestPoolChange(editPoolConfigForm.value.nodeId, editPoolConfigForm.value.registrationFeesAccount, changes)
 }
 
@@ -1253,6 +1273,8 @@ watch(() => store.editorMetadata, value => {
   const response = value as LoadedMetadata
   if (!response.metadata || typeof response.metadata !== 'object') return
   loadedMetadata = response
+  metadataLoading.value = false
+  metadataLoadFailed.value = false
   const metadata = response.metadata
   const info = response.extendedMetadata?.info
   if (editMetadataForm.value.ticker || editMetadataForm.value.name || editMetadataForm.value.description || editMetadataForm.value.homepage || editMetadataForm.value.location || editMetadataForm.value.twitter) return
@@ -1264,19 +1286,50 @@ watch(() => store.editorMetadata, value => {
   }
 })
 
+watch(() => store.toastError, toast => {
+  if (showMetadataModal.value && metadataLoading.value && toast) {
+    metadataLoading.value = false
+    metadataLoadFailed.value = true
+  }
+})
+
 function openMetadataModal(nodeId: number) {
   poolChangeFeeAccount.value = null
   loadedMetadata = null
+  metadataLoading.value = true
+  metadataLoadFailed.value = false
   store.editorMetadata = null
   editMetadataForm.value = { nodeId, ticker: '', name: '', description: '', homepage: '', location: '', twitter: '' }
   showMetadataModal.value = true
   store.requestMetadata(nodeId)
 }
 
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length
+}
+
 function handleSaveMetadata() {
-  const { nodeId, ticker, name, description, homepage, location, twitter } = editMetadataForm.value
-  if (!ticker.trim() || !name.trim() || !description.trim() || !homepage.trim()) {
+  const { nodeId } = editMetadataForm.value
+  const ticker = editMetadataForm.value.ticker.trim()
+  const name = editMetadataForm.value.name.trim()
+  const description = editMetadataForm.value.description.trim()
+  const homepage = editMetadataForm.value.homepage.trim()
+  const location = editMetadataForm.value.location.trim() || null
+  const twitter = editMetadataForm.value.twitter.trim() || null
+  if (!ticker || !name || !description || !homepage) {
     store.toastError = { title: 'Pool update', message: 'Complete the required metadata fields.' }
+    return
+  }
+  if (!/^[A-Za-z0-9]{3,5}$/.test(ticker)) {
+    store.toastError = { title: 'Pool update', message: 'Ticker must be 3 to 5 alphanumeric characters.' }
+    return
+  }
+  if (utf8ByteLength(name) > 50 || utf8ByteLength(description) > 255) {
+    store.toastError = { title: 'Pool update', message: 'Name (max 50 bytes) or description (max 255 bytes) exceeds Cardano metadata limits.' }
+    return
+  }
+  if (!homepage.startsWith('https://') || utf8ByteLength(homepage) > 64) {
+    store.toastError = { title: 'Pool update', message: 'Homepage must start with https:// and be at most 64 bytes.' }
     return
   }
   const current = loadedMetadata?.extendedMetadata
@@ -1371,7 +1424,7 @@ function openRetireModal(nodeId: number) {
   retirePoolForm.value = {
     id: nodeId,
     retireFeesAccount: null,
-    retireEpoch: 0
+    retireEpoch: store.liveEpoch != null ? store.liveEpoch + 1 : ''
   }
   showRetireModal.value = true
 }
@@ -1380,8 +1433,9 @@ type RetirementRequest = { requestId: string; nodeId: number; feePayerAccountId:
 
 async function requestRetirement() {
   const { id: nodeId, retireFeesAccount: feePayerAccountId, retireEpoch } = retirePoolForm.value
+  const trimmedEpoch = String(retireEpoch).trim()
   if (retirementBusy.value || nodeChainUnavailable(nodeId)) return
-  if (feePayerAccountId === null || !/^[1-9]\d*$/.test(String(retireEpoch))) {
+  if (feePayerAccountId === null || !/^[1-9]\d*$/.test(trimmedEpoch)) {
     retirementError.value = 'Select a fee account and a valid retirement epoch.'
     return
   }
@@ -1389,7 +1443,7 @@ async function requestRetirement() {
     requestId: retirementRequestId,
     nodeId,
     feePayerAccountId,
-    retireEpoch: String(retireEpoch)
+    retireEpoch: trimmedEpoch
   }
   const payerText = feePayerLabel(feePayerAccountId, retireFeeAccountOptions.value)
   await modalStore.requestConfirmation({
@@ -1397,7 +1451,7 @@ async function requestRetirement() {
     actionLabel: 'Retire Stake Pool',
     targetLabel: formatNodeTarget(nodeId),
     summaryLabel: 'Retirement',
-    summaryValue: `Schedule retirement in Epoch ${retireEpoch} • Fee payer: ${payerText}`,
+    summaryValue: `Schedule retirement in Epoch ${trimmedEpoch} • Fee payer: ${payerText}`,
     summaryTone: 'rose',
     onAuthorize: (password) => submitRetirement(data, password)
   })

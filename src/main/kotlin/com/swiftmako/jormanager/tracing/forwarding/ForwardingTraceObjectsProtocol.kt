@@ -50,6 +50,8 @@ class ForwardingTraceObjectsProtocol(
         state = if (state == State.Reply) State.DoneToSend else State.Done
     }
 
+    override suspend fun sendDataOrNull(): ByteBuffer? = if (state == State.Done) null else sendData()
+
     override suspend fun sendData(): ByteBuffer =
         when (state) {
             State.Request -> {

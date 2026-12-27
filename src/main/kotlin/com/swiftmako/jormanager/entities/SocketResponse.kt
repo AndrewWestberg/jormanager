@@ -1,6 +1,7 @@
 package com.swiftmako.jormanager.entities
 
 import com.swiftmako.jormanager.controllers.utils.HostKeyMismatchException
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 
 sealed class SocketResponse<out T : Any> {
     data class Success<out T : Any>(
@@ -14,7 +15,9 @@ sealed class SocketResponse<out T : Any> {
     ) : SocketResponse<Nothing>() {
         constructor(type: String, exception: Throwable) : this(
             type,
-            findHostKeyMismatch(exception)?.let { mismatch ->
+            findInvalidSpendingPassword(exception)?.let {
+                invalidSpendingPasswordFailure(type)
+            } ?: findHostKeyMismatch(exception)?.let { mismatch ->
                 PublicFailure(
                     code = "HOST_KEY_MISMATCH",
                     message = mismatch.message ?: HostKeyMismatchException.buildMessage(
@@ -45,6 +48,30 @@ sealed class SocketResponse<out T : Any> {
     )
 
     companion object {
+        fun invalidSpendingPasswordFailure(
+            operation: String,
+            requestId: String? = null,
+        ): PublicFailure =
+            PublicFailure(
+                code = "INVALID_PASSWORD",
+                message = "Invalid spending password!",
+                operation = operation,
+                retryDisposition = "retry",
+                requestId = requestId,
+            )
+
+        fun findInvalidSpendingPassword(error: Throwable?): InvalidSpendingPasswordException? {
+            var current = error
+            val visited = HashSet<Throwable>()
+            while (current != null && visited.add(current)) {
+                if (current is InvalidSpendingPasswordException) {
+                    return current
+                }
+                current = current.cause
+            }
+            return null
+        }
+
         private fun findHostKeyMismatch(error: Throwable?): HostKeyMismatchException? {
             var current = error
             val visited = HashSet<Throwable>()

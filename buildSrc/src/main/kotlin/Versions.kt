@@ -14,7 +14,7 @@ object Versions {
     const val JUNIT = "6.1.3"
     const val KOTLIN = "2.5.0"
     const val KOTLIN_LOGGING = "8.0.7"
-    const val KOTLINX_CBOR = "0.2.0"
+    const val KOTLINX_CBOR = "0.3.0"
     const val KTLINT = "1.7.1"
     const val KTLINT_PLUGIN = "14.2.0"
     const val KTOR = "3.6.2"

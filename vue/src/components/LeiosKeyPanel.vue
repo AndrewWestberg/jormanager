@@ -97,7 +97,7 @@
           <div>
             <dt>Affected data</dt>
             <dd class="jm-mono">
-              {{ formatAffectedData(status.readState?.affectedData) }}
+              {{ isNonDijkstraEra ? `none (inactive in ${status.era})` : formatAffectedData(status.readState?.affectedData) }}
             </dd>
           </div>
         </dl>
@@ -346,7 +346,7 @@
         v-if="installResult"
         class="small mt-2 mb-0 jm-mono"
       >
-        Installation: {{ installResult.state }}; installed fingerprint: {{ installResult.installedFingerprint ?? 'unavailable' }}; loaded fingerprint: {{ installResult.loadedFingerprint ?? 'not observed' }}. {{ installResult.reason }}
+        Installation: {{ installResult.state }}; installed fingerprint: {{ installResult.installedFingerprint ?? 'unavailable' }}; loaded fingerprint: {{ installResult.loadedFingerprint ?? 'not observed' }}.
       </p>
       <p
         v-if="installError"
@@ -426,6 +426,12 @@
       >
         Submit
       </BButton>
+      <p
+        v-if="status && !status.era"
+        class="text-warning small mt-2 mb-0"
+      >
+        Current chain era is unavailable from the observer node; registration actions are disabled until era evidence is established.
+      </p>
       <p
         v-if="registrationError"
         class="text-danger small mt-2 mb-0"
@@ -549,7 +555,7 @@ type KeyAction = {
   keyId?: number; signingKey?: string; publicKeyHex?: string; proofOfPossessionHex?: string; sudoPassword?: string
 }
 type KeyResult = { requestId: string; target: Target; key: KeyView }
-type InstallResult = { requestId: string; target: Target; keyId: number; state: string; installedFingerprint: string | null; loadedFingerprint: string | null; reason: string }
+type InstallResult = { requestId: string; target: Target; keyId: number; state: string; installedFingerprint: string | null; loadedFingerprint: string | null }
 const installResult = ref<InstallResult | null>(null)
 const installError = ref('')
 let lastIntent = ''
@@ -733,6 +739,7 @@ async function submitKeyAction(request: KeyAction, password: string) {
     signingKey.value = ''; sudoPassword.value = ''
     clearingSecrets = false
     if (intent === 'install') installResult.value = result as InstallResult
+    else if (intent === 'import') actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} imported.`
     else actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} prepared.`
     lastIntent = ''; lastRequestId = ''
     refresh()

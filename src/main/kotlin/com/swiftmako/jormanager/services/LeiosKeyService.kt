@@ -2,6 +2,7 @@ package com.swiftmako.jormanager.services
 
 import tools.jackson.databind.ObjectMapper
 import com.swiftmako.jormanager.controllers.utils.HostConnection
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.SSHClientPool
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.File
@@ -88,20 +89,65 @@ class LeiosKeyService(
         node: Node
     ): LeiosVotingKey {
         require(request.intent == "prepare" || request.intent == "import")
-        require(walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Authorization required" }
+        if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
+            throw InvalidSpendingPasswordException("Authorization required")
+        }
         require(node.hostId == host.id && !node.isDeleted && node.type in setOf("core", "pool"))
         val poolId = requireNotNull(node.poolId)
         val network = eras.networkKey(node)
         require(request.target.poolId == null || request.target.poolId == poolId)
         require(request.target.networkKey == null || request.target.networkKey == network)
-        val observer = when {
+        val primaryObserver = when {
             request.observerNodeId != null -> requireNotNull(nodes.findByIdOrNull(request.observerNodeId))
             node.type == "pool" -> node.parentId?.let(nodes::findByIdOrNull) ?: nodes.findDefault() ?: node
             else -> node
         }
-        val observerHost = if (observer.id != node.id) requireNotNull(hosts.findByIdOrNull(observer.hostId)) else host
+        val primaryObserverHost = if (primaryObserver.id != node.id) requireNotNull(hosts.findByIdOrNull(primaryObserver.hostId)) else host
+        val (observer, observerHost, initialEvidence) =
+            if (request.observerNodeId != null) {
+                Triple(primaryObserver, primaryObserverHost, null)
+            } else {
+                val primaryEvidence =
+                    if (!primaryObserver.isDeleted && primaryObserver.type != "pool" && eras.networkKey(primaryObserver) == network) {
+                        eras.evidence(primaryObserver)
+                    } else {
+                        null
+                    }
+                val hasPrimary =
+                    primaryEvidence != null &&
+                        primaryEvidence.freshness == "current" &&
+                        primaryEvidence.source == "host:${primaryObserverHost.id}/node:${primaryObserver.id}" &&
+                        primaryEvidence.networkKey == network
+                if (hasPrimary) {
+                    Triple(primaryObserver, primaryObserverHost, primaryEvidence)
+                } else {
+                    val defaultObserver =
+                        nodes
+                            .findDefault()
+                            ?.takeIf { !it.isDeleted && it.type != "pool" && it.id != primaryObserver.id && eras.networkKey(it) == network }
+                    val defaultHost = defaultObserver?.let { hosts.findByIdOrNull(it.hostId) }
+                    val defaultEvidence = defaultObserver?.let { eras.evidence(it) }
+                    if (defaultObserver != null &&
+                        defaultHost != null &&
+                        defaultEvidence != null &&
+                        defaultEvidence.freshness == "current" &&
+                        defaultEvidence.source == "host:${defaultHost.id}/node:${defaultObserver.id}" &&
+                        defaultEvidence.networkKey == network
+                    ) {
+                        Triple(defaultObserver, defaultHost, defaultEvidence)
+                    } else {
+                        if (!primaryObserver.isDeleted && primaryObserver.type != "pool" && eras.networkKey(primaryObserver) == network) {
+                            try {
+                                eras.reestablishTarget(primaryObserverHost, primaryObserver)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        Triple(primaryObserver, primaryObserverHost, null)
+                    }
+                }
+            }
 
-        fun validateTarget(): CardanoRepository.EraEvidence {
+        fun validateTarget(preloadedEvidence: CardanoRepository.EraEvidence? = null): CardanoRepository.EraEvidence {
             check(!observer.isDeleted && eras.networkKey(observer) == network)
             val currentNode = requireNotNull(nodes.findByIdOrNull(requireNotNull(node.id)))
             check(
@@ -110,14 +156,14 @@ class LeiosKeyService(
                     currentNode.vrfVKeyId == node.vrfVKeyId && currentNode.ownerStakingAccountId == node.ownerStakingAccountId &&
                     currentNode.rewardsStakingAccountId == node.rewardsStakingAccountId
             )
-            val era = eras.evidence(observer)
+            val era = preloadedEvidence ?: eras.evidence(observer)
             check(
                 era.freshness == "current" && era.era == "dijkstra" &&
                     era.source == "host:${observerHost.id}/node:${observer.id}" && era.networkKey == network
             )
             return era
         }
-        val evidence = validateTarget()
+        val evidence = validateTarget(initialEvidence)
         require(safePath.matches(host.cardanoCliPath) && !host.cardanoCliPath.startsWith("-"))
         val connection = HostConnection(host, node)
         val directory = connection.command(listOf("mktemp", "-d", "/tmp/jormanager-leios-XXXXXXXXXX")).trim()

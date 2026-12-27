@@ -68,10 +68,12 @@ class ChainSyncProtocol(
     private val persistChainHeaders: Boolean = true,
     private val headerOnly: Boolean = false,
     private val byronEpochSlots: Long? = null,
+    private val eraRefreshRetryBackoffNanos: Long = DEFAULT_ERA_REFRESH_RETRY_BACKOFF_NANOS,
 ) : MiniProtocol(protocolId = 0x0002.toShort()),
     CoroutineScope {
     companion object {
         const val MAX_IN_FLIGHT = NetworkChainSession.MAX_BATCH_SIZE
+        internal const val DEFAULT_ERA_REFRESH_RETRY_BACKOFF_NANOS = 5_000_000_000L
 
         private val POOLTOOL_TIMESTAMP_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSX", Locale.ROOT).withZone(ZoneOffset.UTC)
@@ -189,7 +191,12 @@ class ChainSyncProtocol(
 
     private val blockSaveFlow = MutableSharedFlow<MsgRollForward>()
     private val eras = Channel<Int>(Channel.CONFLATED)
-    private var lastObservedEra: Int? = null
+
+    @Volatile
+    private var confirmedObservedEra: Int? = null
+
+    @Volatile
+    private var nextEraRefreshRetryNanos: Long = 0L
 
     private val chainBlocksPairs by lazy {
         chainBlocks.map { chainBlock ->
@@ -212,7 +219,19 @@ class ChainSyncProtocol(
                 for (era in eras) {
                     try {
                         cardanoRepository.observeBlockEra(host, node, era)
+                        val evidence = cardanoRepository.evidence(node)
+                        if (evidence.freshness == "current" &&
+                            com.swiftmako.jormanager.model
+                                .QueryTip(evidence.era.orEmpty())
+                                .eraNumber == era
+                        ) {
+                            confirmedObservedEra = era
+                            nextEraRefreshRetryNanos = 0L
+                        } else {
+                            nextEraRefreshRetryNanos = System.nanoTime() + eraRefreshRetryBackoffNanos
+                        }
                     } catch (e: Exception) {
+                        nextEraRefreshRetryNanos = System.nanoTime() + eraRefreshRetryBackoffNanos
                         log.warn("Current-era refresh failed for node ${node.id}", e)
                     }
                 }
@@ -277,8 +296,7 @@ class ChainSyncProtocol(
         try {
             if (synchronized(stateLock) { state == State.Done }) return
             for (item in forwards) {
-                if (lastObservedEra != item.era) {
-                    lastObservedEra = item.era
+                if (confirmedObservedEra != item.era && System.nanoTime() >= nextEraRefreshRetryNanos) {
                     eras.trySend(item.era)
                 }
                 observeTip(active, item.tip, force = false)

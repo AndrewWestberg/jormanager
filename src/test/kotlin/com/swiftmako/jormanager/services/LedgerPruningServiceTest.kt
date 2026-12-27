@@ -489,4 +489,96 @@ class LedgerPruningServiceTest {
         assertThat(deleteParentsIndex).isGreaterThan(deleteChildrenIndex)
         assertThat(deleteBatchesIndex).isGreaterThan(deleteParentsIndex)
     }
+
+    @Test
+    fun pruneSpentUtxosLocksSyncStatesAndProtectsRecentInclusionsAndVacuumIncludesLeiosTables() {
+        val executedQueries = mutableListOf<String>()
+        val executedUpdates = mutableListOf<String>()
+        val sqlArray = mockk<SqlArray>(relaxed = true)
+
+        fun singleLongResultSet(values: List<Long>): ResultSet {
+            val rs = mockk<ResultSet>(relaxed = true)
+            var index = -1
+            every { rs.next() } answers {
+                index++
+                index < values.size
+            }
+            every { rs.getLong(1) } answers { values[index] }
+            return rs
+        }
+
+        val metadata = mockk<DatabaseMetaData>(relaxed = true)
+        every { metadata.url } returns "jdbc:postgresql://localhost:5432/test"
+        every { metadata.driverName } returns "PostgreSQL JDBC Driver"
+        every { metadata.databaseProductName } returns "PostgreSQL"
+        every { metadata.databaseMajorVersion } returns 16
+        every { metadata.databaseMinorVersion } returns 0
+        every { metadata.driverVersion } returns "42.7"
+        every { metadata.storesLowerCaseIdentifiers() } returns true
+        every { metadata.storesMixedCaseIdentifiers() } returns false
+        every { metadata.storesUpperCaseIdentifiers() } returns false
+        every { metadata.supportsMixedCaseIdentifiers() } returns false
+        every { metadata.supportsMixedCaseQuotedIdentifiers() } returns true
+        every { metadata.identifierQuoteString } returns "\""
+        every { metadata.sqlKeywords } returns ""
+        every { metadata.extraNameCharacters } returns ""
+
+        val connection = mockk<Connection>(relaxed = true)
+        every { connection.metaData } returns metadata
+        every { connection.autoCommit } returns false
+        every { connection.isClosed } returns false
+        every { connection.createArrayOf(any(), any()) } returns sqlArray
+        every { connection.prepareStatement(any()) } answers {
+            val sql = firstArg<String>().trim()
+            val stmt = mockk<PreparedStatement>(relaxed = true)
+            every { stmt.executeQuery() } answers {
+                executedQueries += sql
+                if (sql.startsWith("WITH protected AS")) singleLongResultSet(listOf(42L)) else singleLongResultSet(emptyList())
+            }
+            every { stmt.executeUpdate() } answers {
+                executedUpdates += sql
+                1
+            }
+            stmt
+        }
+        val vacuumedTables = mutableListOf<String>()
+        val vacuumStmt = mockk<java.sql.Statement>(relaxed = true)
+        every { vacuumStmt.execute(any<String>()) } answers {
+            vacuumedTables += firstArg<String>()
+            true
+        }
+        every { connection.createStatement() } returns vacuumStmt
+
+        val dataSource = mockk<DataSource>()
+        every { dataSource.connection } returns connection
+
+        val db = Database.connect(dataSource)
+        try {
+            val deleted = LedgerRepository.pruneSpentUtxos(
+                network = "preview",
+                beforeSlot = BigDecimal.valueOf(500L),
+                minRetainedInclusions = 64,
+                batchSize = 10,
+            )
+            assertThat(deleted).isEqualTo(1L)
+        } finally {
+            TransactionManager.closeAndUnregister(db)
+        }
+
+        assertThat(executedQueries.indexOf("SELECT 1 FROM sync_states WHERE network_key = ? FOR UPDATE")).isEqualTo(0)
+        assertThat(executedQueries.any { it.startsWith("WITH protected AS") && it.contains("spending_inclusion_id NOT IN (SELECT id FROM protected)") }).isTrue()
+        assertThat(executedUpdates.single()).contains("DELETE FROM ledger_utxos")
+
+        val service = LedgerPruningService(
+            dataSource = dataSource,
+            nodeRepository = mockk(relaxed = true),
+            fileRepository = mockk(relaxed = true),
+            cardanoRepository = mockk(relaxed = true),
+            jsonMapper = jsonMapper,
+        )
+        assertThat(service.vacuumArchivalTables()).isTrue()
+        assertThat(vacuumedTables).contains("VACUUM (ANALYZE) leios_content_references")
+        assertThat(vacuumedTables).contains("VACUUM (ANALYZE) leios_certifications")
+        assertThat(vacuumedTables).contains("VACUUM (ANALYZE) leios_announcements")
+    }
 }

@@ -462,12 +462,14 @@ class HostConnectivityMonitor(
             val visited = HashSet<Throwable>()
             while (current != null && visited.add(current)) {
                 if (current is HostKeyMismatchException) {
-                    return current.message ?: HostKeyMismatchException.buildMessage(
-                        current.hostname,
-                        current.sshPort,
-                        current.expectedFingerprint,
-                        current.receivedFingerprint,
-                    )
+                    return (
+                        current.message ?: HostKeyMismatchException.buildMessage(
+                            current.hostname,
+                            current.sshPort,
+                            current.expectedFingerprint,
+                            current.receivedFingerprint,
+                        )
+                    ).take(512)
                 }
                 current = current.cause
             }

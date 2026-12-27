@@ -1,6 +1,7 @@
 package com.swiftmako.jormanager.controllers
 
 import com.swiftmako.jormanager.controllers.utils.HostConnection
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
@@ -87,12 +88,15 @@ class PoolCreationController(
                     ),
                 ),
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            val passwordFailure = SocketResponse.findInvalidSpendingPassword(e)
             messages.convertAndSend(
                 "/topic/messages",
                 SocketResponse.Error(
                     "createnode",
-                    SocketResponse.PublicFailure(
+                    passwordFailure?.let {
+                        SocketResponse.invalidSpendingPasswordFailure("createnode", request.requestId)
+                    } ?: SocketResponse.PublicFailure(
                         "PoolCreationFailed",
                         "Pool setup failed; inspect protected server diagnostics.",
                         "createnode",
@@ -250,7 +254,9 @@ class PoolCreationService(
 
     private fun executeCreate(request: CreateNodeRequest): Node {
         // 1. Pre-flight checks (no DB writes, no host writes)
-        require(walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Authorization required" }
+        if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
+            throw InvalidSpendingPasswordException("Authorization required")
+        }
         require(
             request.type in setOf("core", "pool") &&
                 !request.isDefault &&

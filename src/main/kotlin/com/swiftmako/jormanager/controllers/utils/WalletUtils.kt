@@ -566,7 +566,7 @@ class WalletUtils
             spendingPassword: String
         ): String {
             if (!isValidSpendingPassword(spendingPassword)) {
-                throw IllegalArgumentException("Invalid spending password!")
+                throw InvalidSpendingPasswordException()
             }
             val textEncryptor = currentTextEncryptor(spendingPassword)
             return textEncryptor.encrypt(cleartext)
@@ -577,7 +577,7 @@ class WalletUtils
             spendingPassword: String
         ): String {
             if (!isValidSpendingPassword(spendingPassword)) {
-                throw IllegalArgumentException("Invalid spending password!")
+                throw InvalidSpendingPasswordException()
             }
 
             val textEncryptor = currentTextEncryptor(spendingPassword)

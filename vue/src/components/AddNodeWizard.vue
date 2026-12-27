@@ -594,7 +594,7 @@
                   step="0.001"
                   class="jm-mono"
                 />
-                <span class="jm-pill jm-pill-cyan jm-mono">{{ (formNode.poolMargin * 100).toFixed(2) }}%</span>
+                <span class="jm-pill jm-pill-cyan jm-mono">{{ (Number(formNode.poolMargin || 0) * 100).toFixed(2) }}%</span>
               </div>
             </BFormGroup>
           </div>
@@ -1026,7 +1026,7 @@
                 <tr>
                   <th>Margin</th>
                   <td class="jm-mono">
-                    {{ (formNode.poolMargin * 100).toFixed(2) }}%
+                    {{ (Number(formNode.poolMargin || 0) * 100).toFixed(2) }}%
                   </td>
                 </tr>
               </tbody>
@@ -1281,9 +1281,9 @@ const formNode = ref({
   registrationFeesAccount: null as number | null,
   ownerStakingAccount: null as number | null,
   rewardsStakingAccount: null as number | null,
-  poolPledge: null as number | null,
-  poolCost: null as number | null,
-  poolMargin: 0.05,
+  poolPledge: null as number | string | null,
+  poolCost: null as number | string | null,
+  poolMargin: 0.05 as number | string | null,
   relays: [] as Relay[],
   metadata: {
     ticker: null,
@@ -1392,14 +1392,18 @@ const nameError = ref('Name must be 1-6 characters, letters and numbers only')
 
 // Validation computed properties
 const hostState = computed(() => formNode.value.host != null)
-const nameState = computed(() => formNode.value.name.length >= 1 && formNode.value.name.length <= 6)
+const nameState = computed(() => /^[A-Za-z0-9][A-Za-z0-9_-]{0,5}$/.test(formNode.value.name))
 const typeState = computed(() => formNode.value.type != null)
 const listenState = computed(() => formNode.value.listen?.length > 0 || null)
 const portState = computed(() => {
   const port = Number(formNode.value.port)
   return !isNaN(port) && port >= 1024 && port <= 65535
 })
-const processorThreadsState = computed(() => formNode.value.processorThreads >= 2)
+const processorThreadsState = computed(() =>
+  formNode.value.parentId != null
+    ? Number(formNode.value.processorThreads) >= 1
+    : Number(formNode.value.processorThreads) >= 2
+)
 const genesisByronState = computed(() => formNode.value.genesisByron != null)
 const genesisShelleyState = computed(() => formNode.value.genesisShelley != null)
 const genesisAlonzoState = computed(() => formNode.value.genesisAlonzo != null)
@@ -1414,7 +1418,12 @@ const poolPledgeState = computed(() =>
 const poolCostState = computed(() =>
   formNode.value.poolCost != null && NON_NEGATIVE_INTEGER_PATTERN.test(String(formNode.value.poolCost).trim())
 )
-const poolMarginState = computed(() => formNode.value.poolMargin >= 0 && formNode.value.poolMargin <= 1)
+const POOL_MARGIN_PATTERN = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/
+const poolMarginState = computed(() => {
+  if (formNode.value.poolMargin == null) return false
+  const raw = String(formNode.value.poolMargin).trim()
+  return POOL_MARGIN_PATTERN.test(raw)
+})
 const tickerState = computed(() => {
   const ticker = formNode.value.metadata.ticker
   return ticker != null && /^[A-Z0-9]{3,5}$/.test(ticker.toUpperCase())
@@ -1432,12 +1441,12 @@ const metadataHomepageState = computed(() => {
   return hp != null && hp.startsWith('https://') && hp.length <= 64
 })
 const metadataIcon64State = computed(() => {
-  const icon = formNode.value.metadata.extended.info.icon64
-  return icon != null && icon.length > 0 && icon.startsWith('https://')
+  const icon = formNode.value.metadata.extended.info.icon64?.trim() ?? ''
+  return icon === '' ? null : icon.startsWith('https://')
 })
 const metadataLogoState = computed(() => {
-  const logo = formNode.value.metadata.extended.info.logo
-  return logo != null && logo.length > 0 && logo.startsWith('https://')
+  const logo = formNode.value.metadata.extended.info.logo?.trim() ?? ''
+  return logo === '' ? null : logo.startsWith('https://')
 })
 
 watch(
@@ -1560,7 +1569,7 @@ function validateStep4(): boolean {
 function validateStep5(): boolean {
   if (!tickerState.value || !metadataNameState.value ||
       !metadataDescriptionState.value || !metadataHomepageState.value ||
-      !metadataIcon64State.value || !metadataLogoState.value) {
+      metadataIcon64State.value === false || metadataLogoState.value === false) {
     store.toastError = { title: 'Error', message: 'You must fill out all required fields.' }
     return false
   }

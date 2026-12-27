@@ -1,6 +1,7 @@
 package com.swiftmako.jormanager.controllers
 
 import com.swiftmako.jormanager.controllers.utils.HostConnection
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
@@ -444,7 +445,7 @@ class WalletController
         fun createWalletEntry(request: CreateWalletEntryRequest): SocketResponse<String> =
             try {
                 if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
-                    throw IllegalArgumentException("Invalid spending password!")
+                    throw InvalidSpendingPasswordException()
                 }
                 val walletEntry: WalletEntry =
                     when (request.type) {
@@ -573,15 +574,23 @@ class WalletController
                                 defaultHostConnection.commandWriteFile(pvkeyPath, pvkeyContent)
                             }
                             defaultHostConnection.commandWriteFile(svkeyPath, svkeyContent)
-                            val depositArg =
-                                if (era.lowercase() in setOf("conway", "dijkstra")) {
-                                    "--key-reg-deposit-amt ${protocolParameters.stakeAddressDeposit} "
-                                } else {
-                                    ""
+                            val magicArgs = magicString.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                            val regCertArgs =
+                                buildList {
+                                    add(defaultHost.cardanoCliPath)
+                                    add(era)
+                                    add("stake-address")
+                                    add("registration-certificate")
+                                    if (era.lowercase() in setOf("conway", "dijkstra")) {
+                                        add("--key-reg-deposit-amt")
+                                        add(protocolParameters.stakeAddressDeposit.toString())
+                                    }
+                                    add("--stake-verification-key-file")
+                                    add(svkeyPath)
+                                    add("--out-file")
+                                    add(regcertPath)
                                 }
-                            defaultHostConnection.command(
-                                "${defaultHost.cardanoCliPath} $era stake-address registration-certificate $depositArg--staking-verification-key-file $svkeyPath --out-file $regcertPath"
-                            )
+                            defaultHostConnection.commandArgs(regCertArgs)
                             val regcertContent = defaultHostConnection.commandReadFile(regcertPath)
                             val savedRegcertFile =
                                 fileRepository.save(
@@ -596,14 +605,30 @@ class WalletController
                                     request.paymentAddr
                                 } else {
                                     defaultHostConnection
-                                        .command(
-                                            "${defaultHost.cardanoCliPath} $era address build --payment-verification-key-file $pvkeyPath --staking-verification-key-file $svkeyPath $magicString"
+                                        .commandArgs(
+                                            listOf(
+                                                defaultHost.cardanoCliPath,
+                                                era,
+                                                "address",
+                                                "build",
+                                                "--payment-verification-key-file",
+                                                pvkeyPath,
+                                                "--stake-verification-key-file",
+                                                svkeyPath,
+                                            ) + magicArgs
                                         ).trim()
                                 }
                             val stakingAddr =
                                 defaultHostConnection
-                                    .command(
-                                        "${defaultHost.cardanoCliPath} $era stake-address build --staking-verification-key-file $svkeyPath $magicString"
+                                    .commandArgs(
+                                        listOf(
+                                            defaultHost.cardanoCliPath,
+                                            era,
+                                            "stake-address",
+                                            "build",
+                                            "--stake-verification-key-file",
+                                            svkeyPath,
+                                        ) + magicArgs
                                     ).trim()
                             WalletEntry(
                                 name = request.name,
@@ -697,7 +722,7 @@ class WalletController
         fun deleteWalletEntry(request: DeleteWalletEntryRequest): SocketResponse<String> =
             try {
                 if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
-                    throw IllegalArgumentException("Invalid spending password!")
+                    throw InvalidSpendingPasswordException()
                 }
                 val walletEntry = walletRepository.findByIdOrNull(request.id)
                 if (walletEntry != null) {
@@ -745,7 +770,9 @@ class WalletController
         @SendTo("/topic/messages")
         fun submitTransaction(request: SubmitTransactionRequest): SocketResponse<String> =
             try {
-                require(walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Invalid spending password!" }
+                if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
+                    throw InvalidSpendingPasswordException()
+                }
                 val defaultNode = nodeRepository.findDefault() ?: throw IOException("No default node!")
                 val network = cardanoRepository.networkKey(defaultNode)
                 val txId = ledgerDao.withSubmissionLock(network) { submitWallet(request.spendingPassword, request, null, network) }
@@ -759,7 +786,9 @@ class WalletController
         @SendTo("/topic/messages")
         fun updateStakingAddress(request: UpdateStakingAddressRequest): SocketResponse<String> =
             try {
-                require(walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Invalid spending password!" }
+                if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
+                    throw InvalidSpendingPasswordException()
+                }
                 val defaultNode = nodeRepository.findDefault() ?: throw IOException("No default node!")
                 val network = cardanoRepository.networkKey(defaultNode)
                 val txId = ledgerDao.withSubmissionLock(network) { submitWallet(request.spendingPassword, null, request, network) }

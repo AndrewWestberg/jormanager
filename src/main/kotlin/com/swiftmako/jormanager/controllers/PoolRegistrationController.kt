@@ -1,5 +1,6 @@
 package com.swiftmako.jormanager.controllers
 
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Relay
 import com.swiftmako.jormanager.entities.SocketResponse
@@ -127,7 +128,9 @@ class PoolRegistrationController(
     }
 
     fun execute(input: SubmitRequest): Result {
-        require(walletUtils.isValidSpendingPassword(input.spendingPassword)) { "Invalid spending password" }
+        if (!walletUtils.isValidSpendingPassword(input.spendingPassword)) {
+            throw InvalidSpendingPasswordException()
+        }
         UUID.fromString(input.requestId)
         require(input.action in setOf("register", "rotate", "cancel", "update")) { "Unsupported pool action" }
         require(input.changes == null || input.changes.isObject) { "Invalid pool changes" }
@@ -213,16 +216,8 @@ class PoolRegistrationController(
                 val address = requireNotNull(account.stakingAddr) { "Stake address unavailable" }
                 json.readTree(cli.query(t, "stake-address-info", "--address", address)).also { require(it.isArray && it.size() <= 1) }
             }
-            val expectedPoolDeposit = if (poolState.isEmpty) {
-                json
-                    .readTree(protocol)
-                    .path("stakePoolDeposit")
-                    .asString()
-                    .toBigInteger()
-            } else {
-                BigInteger.ZERO
-            }
-            check(cert.deposit == expectedPoolDeposit) { "Pool deposit does not match protocol parameters" }
+            // observe() requires an already-registered pool, so pool registration updates incur no pool deposit.
+            check(cert.deposit == BigInteger.ZERO) { "Pool deposit does not match protocol parameters" }
             val signers = cert.signingFileIds.toMutableSet()
             val registrationCerts = mutableListOf<String>()
             val delegationCerts = mutableListOf<String>()
@@ -259,7 +254,7 @@ class PoolRegistrationController(
                     stakeDeposit += stakeDepositPerAccount
                 }
             }
-            if (poolState.isEmpty || input.changes?.has("ownerAccountIds") == true) {
+            if (input.changes?.has("ownerAccountIds") == true) {
                 val cold = "$prefix.delegate-cold.vkey"
                 extraPaths += cold
                 t.connection.commandWriteFile(cold, requireNotNull(files.findByIdOrNull(pool.coreVKeyId)).content)
@@ -376,6 +371,9 @@ class PoolRegistrationController(
         try {
             SocketResponse.Success("leios_registration_submitted", execute(input))
         } catch (e: Exception) {
+            SocketResponse.findInvalidSpendingPassword(e)?.let {
+                return SocketResponse.Error("leios_registration_submitted", SocketResponse.invalidSpendingPasswordFailure("leios_registration_submitted", input.requestId))
+            }
             SocketResponse.Error(
                 "leios_registration_submitted",
                 SocketResponse.PublicFailure(

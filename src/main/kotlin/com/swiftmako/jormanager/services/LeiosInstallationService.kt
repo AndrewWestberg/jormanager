@@ -5,6 +5,7 @@ import tools.jackson.databind.ObjectMapper
 import tools.jackson.databind.node.ArrayNode
 import com.swiftmako.jormanager.controllers.LeiosController
 import com.swiftmako.jormanager.controllers.utils.HostConnection
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.KeyInstallation
@@ -85,7 +86,7 @@ class LeiosInstallationService(
 
     private fun isValidBlsEnvelope(node: JsonNode): Boolean =
         node.isObject &&
-            node.path("type").asString() == "BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size" &&
+            node.path("type").asString() in PoolDeploymentService.BLS_SIGNING_KEY_TYPES &&
             node.path("cborHex").asString().matches(blsCborHex)
 
     private fun parseBlsEnvelopes(node: JsonNode): List<JsonNode> {
@@ -146,11 +147,36 @@ class LeiosInstallationService(
         require(target.networkKey == null || target.networkKey == network)
         val key = requireNotNull(keys.findByIdOrNull(keyId))
         require(key.networkKey == network && key.poolId == pool && key.signingFileId != null)
-        val era = eras.evidence(producer)
-        require(
-            era.freshness == "current" && era.era == "dijkstra" && era.networkKey == network &&
-                era.source == "host:${host.id}/node:${producer.id}"
-        )
+        val producerEvidence = eras.evidence(producer)
+        val hasProducerEvidence =
+            producerEvidence.freshness == "current" &&
+                producerEvidence.networkKey == network &&
+                producerEvidence.source == "host:${host.id}/node:${producer.id}"
+        val era =
+            if (hasProducerEvidence) {
+                producerEvidence
+            } else {
+                val defaultObserver =
+                    nodes
+                        .findDefault()
+                        ?.takeIf { !it.isDeleted && it.type != "pool" && it.id != producer.id && eras.networkKey(it) == network }
+                val defaultEvidence = defaultObserver?.let { eras.evidence(it) }
+                if (defaultObserver != null &&
+                    defaultEvidence != null &&
+                    defaultEvidence.freshness == "current" &&
+                    defaultEvidence.networkKey == network &&
+                    defaultEvidence.source == "host:${defaultObserver.hostId}/node:${defaultObserver.id}"
+                ) {
+                    defaultEvidence
+                } else {
+                    try {
+                        eras.reestablishTarget(host, producer)
+                    } catch (_: Exception) {
+                    }
+                    eras.evidence(producer)
+                }
+            }
+        require(era.freshness == "current" && era.era == "dijkstra" && era.networkKey == network)
         checkedPath(host.cardanoCliPath)
         val connection = HostConnection(host, producer)
         val folder = checkedPath("${host.nodeHomePath}/${producer.name}")
@@ -237,15 +263,15 @@ class LeiosInstallationService(
     }
 
     fun install(request: LeiosInstallRequest): Result {
-        require(request.requestId.isNotBlank() && walletUtils.isValidSpendingPassword(request.spendingPassword)) { "Authorization required" }
+        require(request.requestId.isNotBlank()) { "Authorization required" }
+        if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
+            throw InvalidSpendingPasswordException("Authorization required")
+        }
         journal(request.requestId)?.let { return recorded(request, it) }
         val c = context(request.target, request.keyId)
         val secret = walletUtils.getSKeyContent(requireNotNull(files.findByIdOrNull(requireNotNull(c.key.signingFileId))), request.spendingPassword)
         val envelope = json.readTree(secret)
-        require(
-            envelope.path("type").asString() == "BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size" &&
-                envelope.path("cborHex").asString().matches(Regex("5820[0-9a-fA-F]{64}"))
-        ) { "Invalid signing key" }
+        require(isValidBlsEnvelope(envelope)) { "Invalid signing key" }
         val id = UUID.randomUUID().toString()
         val intent = "direct:" + json.writeValueAsString(listOf(request.target.poolId, request.target.networkKey, c.target.poolId, c.target.networkKey))
         val inserted = jdbc.update(
