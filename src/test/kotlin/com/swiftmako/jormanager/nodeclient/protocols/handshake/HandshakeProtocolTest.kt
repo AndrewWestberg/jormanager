@@ -58,14 +58,25 @@ class HandshakeProtocolTest {
     }
 
     @Test
-    fun parsesHandshakeDecodeErrorForVersion16Refusal() {
+    fun parsesHandshakeDecodeErrorForVersion16And17RefusalsAndStepsDown() {
         // [2, [1, 16, "decode error"]]
-        val refusal = assertThrows(HandshakeRefusedException::class.java) {
+        val refusal16 = assertThrows(HandshakeRefusedException::class.java) {
             exchange("82028301106c6465636f6465206572726f72")
         }
-        assertThat(refusal.refuse.isDecodeErrorForVersion16).isTrue()
-        assertThat(refusal.refuse.reasonCode).isEqualTo(MsgRefuse.REASON_HANDSHAKE_DECODE_ERROR)
-        assertThat(refusal.refuse.failedVersion).isEqualTo(MsgProposeVersions.PROTOCOL_VERSION_16)
+        assertThat(refusal16.refuse.isDecodeErrorForVersion16).isTrue()
+        assertThat(refusal16.refuse.reasonCode).isEqualTo(MsgRefuse.REASON_HANDSHAKE_DECODE_ERROR)
+        assertThat(refusal16.refuse.failedVersion).isEqualTo(MsgProposeVersions.PROTOCOL_VERSION_16)
+        assertThat(refusal16.refuse.stepDownVersions(MsgProposeVersions.SUPPORTED_VERSIONS))
+            .isEqualTo(MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS)
+
+        // [2, [1, 17, "decode error"]]
+        val refusal17 = assertThrows(HandshakeRefusedException::class.java) {
+            exchange("82028301116c6465636f6465206572726f72")
+        }
+        assertThat(refusal17.refuse.isDecodeErrorForVersion17).isTrue()
+        assertThat(refusal17.refuse.stepDownVersions(MsgProposeVersions.SUPPORTED_VERSIONS))
+            .containsExactly(13L, 14L, 15L, 16L)
+            .inOrder()
     }
 
     @Test

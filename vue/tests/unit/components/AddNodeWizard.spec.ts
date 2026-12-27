@@ -444,4 +444,80 @@ describe('node file selection', () => {
 
     wrapper.unmount()
   })
+
+  it('treats Step 5 icon64 and logo as optional, rejects invalid poolMargin, and allows 1-thread child pools', async () => {
+    const store = useJorManagerStore()
+    store.nodes = [
+      {
+        id: 50,
+        name: 'core1',
+        type: 'core',
+        hostId: 1,
+        color: '#fff',
+        processorThreads: 1,
+        listen: '0.0.0.0',
+        port: 3001,
+        genesisByronFileId: 1,
+        genesisShelleyFileId: 2,
+        genesisAlonzoFileId: 3,
+        genesisConwayFileId: 4,
+        configFileId: 6
+      }
+    ]
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+
+    const wrapper = shallowMount(AddNodeWizard, {
+      props: { parentId: 50 },
+      global: { stubs: ['font-awesome-icon'] }
+    })
+    const state = wrapper.vm as unknown as WizardState & {
+      processorThreadsState: boolean
+      poolMarginState: boolean
+      validateStep5: () => boolean
+    }
+    await flushPromises()
+
+    // Child pool inheriting a 1-thread parent core passes processorThreadsState
+    expect(state.formNode.processorThreads).toBe(1)
+    expect(state.processorThreadsState).toBe(true)
+
+    // Empty and leading-dot margins are rejected; canonical decimals pass
+    state.formNode.poolMargin = ''
+    await nextTick()
+    expect(state.poolMarginState).toBe(false)
+    state.formNode.poolMargin = '.05'
+    await nextTick()
+    expect(state.poolMarginState).toBe(false)
+    state.formNode.poolMargin = '0.05'
+    await nextTick()
+    expect(state.poolMarginState).toBe(true)
+
+    // Step 5 succeeds with empty icon64/logo, rejects non-https values when populated
+    const metadata = state.formNode.metadata as {
+      ticker: string | null
+      name: string | null
+      description: string | null
+      homepage: string | null
+      extended: { info: { icon64: string | null; logo: string | null } }
+    }
+    metadata.ticker = 'PREV'
+    metadata.name = 'Preview Pool'
+    metadata.description = 'Preview Conway pool'
+    metadata.homepage = 'https://preview.example.org'
+    metadata.extended.info.icon64 = ''
+    metadata.extended.info.logo = null
+    await nextTick()
+    expect(state.validateStep5()).toBe(true)
+
+    metadata.extended.info.icon64 = 'http://insecure.example.org/icon.png'
+    await nextTick()
+    expect(state.validateStep5()).toBe(false)
+
+    metadata.extended.info.icon64 = 'https://preview.example.org/icon.png'
+    await nextTick()
+    expect(state.validateStep5()).toBe(true)
+
+    wrapper.unmount()
+  })
 })

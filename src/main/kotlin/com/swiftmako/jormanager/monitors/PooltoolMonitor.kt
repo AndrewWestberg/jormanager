@@ -179,6 +179,7 @@ class PooltoolMonitor
                                 val connectionMux = Mux(socketConnection)
                                 mux = connectionMux
                                 connectionMux.execute(HandshakeProtocol(networkMagic, handshakeVersions))
+                                handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                                 connectionMux.execute(
                                     KeepAliveProtocol(),
                                     ChainSyncProtocol(
@@ -198,15 +199,18 @@ class PooltoolMonitor
                         mux?.shutdownGracefully()
                         throw e
                     } catch (e: HandshakeRefusedException) {
-                        if (e.refuse.isDecodeErrorForVersion16 && handshakeVersions != MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS) {
-                            log.warn("Peer refused NodeToNodeV_16 decode for pooltool on ${node.name}; retrying with v13..v15")
-                            handshakeVersions = MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS
+                        val steppedDown = e.refuse.stepDownVersions(handshakeVersions)
+                        if (steppedDown != null) {
+                            log.warn("Peer refused NodeToNodeV_${e.refuse.failedVersion} decode for pooltool on ${node.name}; retrying with $steppedDown")
+                            handshakeVersions = steppedDown
                             retryImmediately = true
                         } else {
+                            handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                             log.error("Error monitoring chain for pooltool!", e)
                         }
                         mux?.shutdownGracefully()
                     } catch (e: Throwable) {
+                        handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                         log.error("Error monitoring chain for pooltool!", e)
                         mux?.shutdownGracefully()
                     } finally {

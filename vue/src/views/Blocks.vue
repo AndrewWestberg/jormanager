@@ -196,9 +196,9 @@
         </template>
         <template #cell(hash)="{ value }">
           <a
-            v-if="value && String(value) !== ''"
+            v-if="value && String(value) !== '' && blockExplorerUrl(String(value))"
             class="jm-addr-chip jm-mono text-decoration-none"
-            :href="'https://explorer.cardano.org/en/block.html?id=' + value"
+            :href="blockExplorerUrl(String(value))!"
             target="_explorer"
             rel="noopener noreferrer"
           >
@@ -209,6 +209,13 @@
               aria-hidden="true"
             />
           </a>
+          <span
+            v-else-if="value && String(value) !== ''"
+            class="jm-addr-chip jm-mono"
+            :title="String(value)"
+          >
+            {{ String(value).substring(0, 8) }}…
+          </span>
           <span
             v-else
             class="text-secondary"
@@ -321,6 +328,36 @@ const fields: TableFieldRaw<Block>[] = [
 
 const epochOptions = computed(() => store.epochSelectOptions)
 const coreNodeOptions = computed(() => store.coreNodeSelectOptions)
+
+const cardanoscanBaseUrl = computed<string | null>(() => {
+  const defaultNode = store.nodes.find((n) => n.isDefault && !n.isDeleted) ?? store.nodes.find((n) => !n.isDeleted)
+  const networkKey =
+    (defaultNode?.id != null ? store.nodeIndexStatus[defaultNode.id]?.readState?.networkKey : null) ??
+    store.walletNetworkKey ??
+    store.chainReadState?.networkKey ??
+    Object.keys(store.networkReadStates)[0] ??
+    null
+  if (networkKey) {
+    const magic = networkKey.split(':')[0]
+    if (magic === '764824073') return 'https://cardanoscan.io'
+    if (magic === '2') return 'https://preview.cardanoscan.io'
+    if (magic === '1') return 'https://preprod.cardanoscan.io'
+    return null
+  }
+  const shelleyFile = defaultNode?.genesisShelleyFileId != null
+    ? store.files.find((f) => f.id === defaultNode.genesisShelleyFileId)
+    : null
+  const filename = typeof shelleyFile?.name === 'string' ? shelleyFile.name.toLowerCase() : ''
+  if (filename.includes('preview')) return 'https://preview.cardanoscan.io'
+  if (filename.includes('preprod')) return 'https://preprod.cardanoscan.io'
+  if (filename.includes('mainnet')) return 'https://cardanoscan.io'
+  return null
+})
+
+function blockExplorerUrl(hash: string): string | null {
+  const base = cardanoscanBaseUrl.value
+  return base ? `${base}/block/${encodeURIComponent(hash)}` : null
+}
 
 const filteredBlocks = computed(() => {
   const targetEpoch = selectedEpoch.value ?? liveEpoch.value

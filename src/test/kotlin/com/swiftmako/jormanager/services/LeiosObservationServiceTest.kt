@@ -196,17 +196,68 @@ class LeiosObservationServiceTest {
     }
 
     @Test
-    fun `refresh returns null when bulk child pool parent era evidence is unavailable`() {
+    fun `refresh returns null when bulk child pool parent era evidence is unavailable and no default observer exists`() {
+        every { nodes.findDefault() } returns null
         every { eras.evidence(coreNode) } returns CardanoRepository.EraEvidence(
             networkKey = "network",
             era = null,
             freshness = "unavailable",
             source = "host:1/node:2",
         )
+        every { eras.reestablishTarget(coreHost, coreNode) } throws IllegalStateException("offline")
 
         val observed = service.refresh(coreHost, childPool)
 
         assertThat(observed).isNull()
         assertThat(commands).isEmpty()
+    }
+
+    @Test
+    fun `refresh falls back to default relay observer, parses direct-hex future blsKey, and tolerates unsupported leios-committee`() {
+        val relayHost = coreHost.copy(id = 9, hostname = "relay.example", nodeHomePath = "/relays")
+        val relayNode = coreNode.copy(id = 10, hostId = 9, type = "relay", name = "relay1", poolId = null, isDefault = true)
+        val uncompressedCurrentHex = "aa".repeat(192)
+        val uncompressedFutureHex = "bb".repeat(192)
+
+        every { nodes.findDefault() } returns relayNode
+        every { hosts.findById(9) } returns Optional.of(relayHost)
+        every { eras.networkKey(relayNode) } returns "network"
+        every { eras.evidence(coreNode) } returns CardanoRepository.EraEvidence(networkKey = "network")
+        every { eras.evidence(relayNode) } returns CardanoRepository.EraEvidence(
+            networkKey = "network",
+            era = "dijkstra",
+            freshness = "current",
+            source = "host:9/node:10",
+            generation = 4L,
+        )
+        every { anyConstructed<HostConnection>().command(any<List<String>>()) } answers {
+            val args = firstArg<List<String>>()
+            commands += args
+            when {
+                args.contains("tip") -> """{"slot":1234,"hash":"$tipHashHex"}"""
+                args.contains("pool-state") ->
+                    """
+                    {
+                      "${coreNode.poolId}": {
+                        "blsKey": {"bksKey": "$uncompressedCurrentHex", "bksRegisteredIn": 14},
+                        "retiring": null,
+                        "futureStakePoolParams": {"blsKey": "$uncompressedFutureHex"}
+                      }
+                    }
+                    """.trimIndent()
+                args.contains("stake-snapshot") -> """{"pools":{},"total":{"stakeMark":1,"stakeSet":1,"stakeGo":1}}"""
+                args.contains("leios-committee") ->
+                    throw IllegalStateException("Invalid argument `leios-committee'\nUsage: cardano-cli dijkstra query")
+                else -> error("Unexpected command $args")
+            }
+        }
+
+        val observed = service.refresh(coreHost, coreNode)
+
+        assertThat(observed).isNotNull()
+        assertThat(observed!!.currentPublicKey!!.joinToString("") { "%02x".format(it) }).isEqualTo(uncompressedCurrentHex)
+        assertThat(observed.futurePublicKey!!.joinToString("") { "%02x".format(it) }).isEqualTo(uncompressedFutureHex)
+        assertThat(observed.selected).isNull()
+        assertThat(commands.all { "/relays/relay1/db/socket" in it }).isTrue()
     }
 }

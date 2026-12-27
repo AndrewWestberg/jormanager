@@ -34,16 +34,49 @@ class LeiosObservationService(
         host: Host,
         node: Node
     ): PoolKeyObservation? {
-        val observer = when {
+        val nodeNetwork = eras.networkKey(node)
+        val primaryObserver = when {
             node.type == "pool" -> node.parentId?.let(nodes::findByIdOrNull) ?: nodes.findDefault() ?: return null
             else -> node
         }
-        val queryHost = if (node.type == "pool") hosts.findByIdOrNull(observer.hostId) ?: return null else host
-        if (observer.isDeleted || observer.type == "pool" || eras.networkKey(node) != eras.networkKey(observer)) return null
-        val era = eras.evidence(observer)
-        if (era.freshness != "current" || era.era != "dijkstra" || era.networkKey != eras.networkKey(observer) ||
-            era.source != "host:${queryHost.id}/node:${observer.id}"
-        ) {
+        val primaryHost = if (node.type == "pool") hosts.findByIdOrNull(primaryObserver.hostId) ?: return null else host
+
+        fun validCurrentEvidence(
+            candidate: Node,
+            candidateHost: Host,
+        ): CardanoRepository.EraEvidence? {
+            if (candidate.isDeleted || candidate.type == "pool" || eras.networkKey(candidate) != nodeNetwork) return null
+            val evidence = eras.evidence(candidate)
+            return evidence.takeIf {
+                it.freshness == "current" &&
+                    it.networkKey == nodeNetwork &&
+                    it.source == "host:${candidateHost.id}/node:${candidate.id}"
+            }
+        }
+
+        var observer = primaryObserver
+        var queryHost = primaryHost
+        var era = validCurrentEvidence(primaryObserver, primaryHost)
+        if (era == null) {
+            val defaultObserver =
+                nodes
+                    .findDefault()
+                    ?.takeIf { !it.isDeleted && it.type != "pool" && it.id != primaryObserver.id && eras.networkKey(it) == nodeNetwork }
+            val defaultHost = defaultObserver?.let { hosts.findByIdOrNull(it.hostId) }
+            val defaultEvidence = if (defaultObserver != null && defaultHost != null) validCurrentEvidence(defaultObserver, defaultHost) else null
+            if (defaultObserver != null && defaultHost != null && defaultEvidence != null) {
+                observer = defaultObserver
+                queryHost = defaultHost
+                era = defaultEvidence
+            } else if (!primaryObserver.isDeleted && primaryObserver.type != "pool" && eras.networkKey(primaryObserver) == nodeNetwork) {
+                try {
+                    eras.reestablishTarget(primaryHost, primaryObserver)
+                } catch (_: Exception) {
+                }
+                era = validCurrentEvidence(primaryObserver, primaryHost)
+            }
+        }
+        if (era == null || era.era != "dijkstra") {
             return null
         }
         val pool = requireNotNull(node.poolId)
@@ -113,7 +146,7 @@ class LeiosObservationService(
 
         fun publicKey(value: JsonNode?): ByteArray? {
             if (value == null || value.isMissingNode || value.isNull) return null
-            val key = if (value.has("blsPubKey")) value else value.path("bksKey")
+            val key = if (value.isString || value.has("blsPubKey")) value else value.path("bksKey")
             val hex = if (key.isString) key.asString() else key.path("blsPubKey").asString()
             require(hex.matches(Regex("([0-9a-fA-F]{192}|[0-9a-fA-F]{384})")))
             return hex.hexToByteArray()
@@ -134,15 +167,26 @@ class LeiosObservationService(
         require(snapshot.path("pools").isObject && snapshot.path("total").isObject) {
             "Stake snapshot unavailable"
         }
-        val committee = query("leios-committee", emptyList())
-        val setCommittee = committee.path("currentLeiosCommittee")
-        val markCommittee = committee.path("futureLeiosCommittee")
-        require(setCommittee.isArray && (markCommittee.isArray || markCommittee.isNull)) {
-            "Leios committee unavailable"
-        }
-        // The node emits seat weights and rendered verification keys, but no pool IDs.
-        // A nonempty committee cannot safely be mapped back to this pool.
-        val selected = if (setCommittee.isEmpty) false else null
+        // cardano-cli 11.8.0.0 does not expose `dijkstra query leios-committee`; treat the query as optional
+        // when unsupported so pool-state and stake-snapshot observations remain available.
+        val selected: Boolean? =
+            try {
+                val committee = query("leios-committee", emptyList())
+                val setCommittee = committee.path("currentLeiosCommittee")
+                val markCommittee = committee.path("futureLeiosCommittee")
+                require(setCommittee.isArray && (markCommittee.isArray || markCommittee.isNull)) {
+                    "Leios committee unavailable"
+                }
+                // The node emits seat weights and rendered verification keys, but no pool IDs.
+                // A nonempty committee cannot safely be mapped back to this pool.
+                if (setCommittee.isEmpty) false else null
+            } catch (e: Exception) {
+                if (isUnsupportedLeiosCommitteeError(e)) {
+                    null
+                } else {
+                    throw e
+                }
+            }
         val (endSlot, endHash) = point(query("tip", emptyList()))
         check(startSlot == endSlot && startHash.contentEquals(endHash)) {
             "Node tip changed while observing pool and stake snapshot"
@@ -166,5 +210,19 @@ class LeiosObservationService(
                 selected = selected
             )
         )
+    }
+
+    private fun isUnsupportedLeiosCommitteeError(error: Exception): Boolean {
+        if (error is IllegalArgumentException && error.message == "Leios committee unavailable") {
+            return false
+        }
+        val combined =
+            generateSequence<Throwable>(error) { it.cause }
+                .mapNotNull { it.message }
+                .joinToString(" ")
+        return combined.contains("leios-committee", ignoreCase = true) ||
+            combined.contains("Invalid argument", ignoreCase = true) ||
+            combined.contains("Unknown command", ignoreCase = true) ||
+            combined.contains("Usage: cardano-cli", ignoreCase = true)
     }
 }

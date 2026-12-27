@@ -140,6 +140,8 @@ class ChainMonitor(
                         val connectionMux = Mux(socket.connection())
                         mux = connectionMux
                         connectionMux.execute(HandshakeProtocol(requireNotNull(shelley.networkMagic), handshakeVersions))
+                        // Handshake succeeded; restore full version list for future reconnects after in-place node upgrades.
+                        handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                         var executionFailure: Throwable? = null
                         try {
                             connectionMux.execute(
@@ -175,15 +177,18 @@ class ChainMonitor(
                 throw e
             } catch (e: HandshakeRefusedException) {
                 currentCoroutineContext().ensureActive()
-                if (e.refuse.isDecodeErrorForVersion16 && handshakeVersions != MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS) {
-                    log.warn { "Peer refused NodeToNodeV_16 decode for header sync on $key; retrying with v13..v15" }
-                    handshakeVersions = MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS
+                val steppedDown = e.refuse.stepDownVersions(handshakeVersions)
+                if (steppedDown != null) {
+                    log.warn { "Peer refused NodeToNodeV_${e.refuse.failedVersion} decode for header sync on $key; retrying with $steppedDown" }
+                    handshakeVersions = steppedDown
                     retryImmediately = true
                 } else {
+                    handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                     log.warn(e) { "Header sync handshake failed for network $key" }
                 }
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
+                handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                 log.warn(e) { "Header sync observer failed for network $key" }
             } finally {
                 try {
@@ -259,12 +264,14 @@ class ChainMonitor(
                         val connectionMux = Mux(socket.connection())
                         mux = connectionMux
                         connectionMux.execute(HandshakeProtocol(requireNotNull(shelley.networkMagic), handshakeVersions))
+                        // Handshake succeeded; restore full version list for future reconnects after in-place node upgrades.
+                        handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                         coroutineScope {
                             var executionFailure: Throwable? = null
                             try {
                                 cardanoRepository.reestablishTarget(host, node)
                                 val active = requireNotNull(session)
-                                val leios = LeiosFetchProtocol(isCurrent = { generation -> generation == active.generation })
+                                val leios = LeiosFetchProtocol(isCurrent = active::isCurrentGeneration)
                                 connectionMux.execute(
                                     KeepAliveProtocol(),
                                     ChainSyncProtocol(
@@ -304,11 +311,13 @@ class ChainMonitor(
                 throw e
             } catch (e: HandshakeRefusedException) {
                 currentCoroutineContext().ensureActive()
-                if (e.refuse.isDecodeErrorForVersion16 && handshakeVersions != MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS) {
-                    log.warn { "Peer refused NodeToNodeV_16 decode for network $key; retrying with v13..v15" }
-                    handshakeVersions = MsgProposeVersions.LEGACY_SUPPORTED_VERSIONS
+                val steppedDown = e.refuse.stepDownVersions(handshakeVersions)
+                if (steppedDown != null) {
+                    log.warn { "Peer refused NodeToNodeV_${e.refuse.failedVersion} decode for network $key; retrying with $steppedDown" }
+                    handshakeVersions = steppedDown
                     retryImmediately = true
                 } else {
+                    handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                     log.warn(e) { "Chain observer failed for network $key" }
                     try {
                         session?.let { coordinator.boundaryFailure(key, e.message ?: "Chain connection failed", it.generation) }
@@ -319,6 +328,7 @@ class ChainMonitor(
                 }
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
+                handshakeVersions = MsgProposeVersions.SUPPORTED_VERSIONS
                 log.warn(e) { "Chain observer failed for network $key" }
                 try {
                     session?.let { coordinator.boundaryFailure(key, e.message ?: "Chain connection failed", it.generation) }

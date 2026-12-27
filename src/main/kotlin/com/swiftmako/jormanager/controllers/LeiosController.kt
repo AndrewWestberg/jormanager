@@ -144,7 +144,10 @@ class LeiosController(
                     KeyView(key.id, key.publicKey.toHexString(), key.proof.toHexString(), true, null, null, null)
                 )
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            SocketResponse.findInvalidSpendingPassword(e)?.let {
+                return SocketResponse.Error(responseType, SocketResponse.invalidSpendingPasswordFailure(responseType, request.requestId))
+            }
             failure(responseType, request.requestId, "Key operation failed; check the target and authorization")
         }
 
@@ -162,6 +165,9 @@ class LeiosController(
         try {
             SocketResponse.Success("leios_key_installation", installationService.install(request))
         } catch (error: Exception) {
+            SocketResponse.findInvalidSpendingPassword(error)?.let {
+                return SocketResponse.Error("leios_key_installation", SocketResponse.invalidSpendingPasswordFailure("leios_key_installation", request.requestId))
+            }
             val safeReasons = setOf(
                 "Authorization required",
                 "Invalid signing key",

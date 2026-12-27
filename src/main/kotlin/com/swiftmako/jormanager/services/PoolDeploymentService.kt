@@ -89,7 +89,7 @@ class PoolDeploymentService(
 
     internal fun isValidBlsSigningEnvelope(node: JsonNode): Boolean =
         node.isObject &&
-            node.path("type").asString() == BLS_SIGNING_KEY_TYPE &&
+            node.path("type").asString() in BLS_SIGNING_KEY_TYPES &&
             node.path("cborHex").asString().matches(BLS_SIGNING_KEY_CBOR_HEX_REGEX)
 
     internal fun validateBulkCredentials(node: JsonNode): ArrayNode {
@@ -228,7 +228,15 @@ class PoolDeploymentService(
                                 Regex("--shelley-bls-key\\s+([^\\s\\\\]+)").find(startupContent)
                                     ?: error("Cannot identify parent BLS key")
                             val parentBls = json.readTree(connection.commandReadFile(safe(match.groupValues[1])))
-                            require(isValidBlsSigningEnvelope(parentBls)) { "Invalid BLS envelope in existing bulk credentials" }
+                            val envelopes =
+                                when {
+                                    parentBls.isObject -> listOf(parentBls)
+                                    parentBls.isArray && !parentBls.isEmpty -> parentBls.toList()
+                                    else -> throw IllegalArgumentException("Invalid BLS envelope in existing bulk credentials")
+                                }
+                            require(envelopes.all(::isValidBlsSigningEnvelope)) {
+                                "Invalid BLS envelope in existing bulk credentials"
+                            }
                             parentEntry.add(parentBls)
                         }
                         validateBulkCredentials(json.createArrayNode().add(parentEntry))
@@ -569,6 +577,8 @@ class PoolDeploymentService(
 
     companion object {
         internal const val BLS_SIGNING_KEY_TYPE = "BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size"
+        internal const val BLS_SIGNING_KEY_TYPE_UPSTREAM_TYPO = "BlsSigningKey_bls12-381-BLS-Signature-Mininimal-Signature-Size"
+        internal val BLS_SIGNING_KEY_TYPES = setOf(BLS_SIGNING_KEY_TYPE, BLS_SIGNING_KEY_TYPE_UPSTREAM_TYPO)
         internal val BLS_SIGNING_KEY_CBOR_HEX_REGEX = Regex("5820[0-9a-fA-F]{64}")
         private val STANDALONE_SHELLEY_FLAG_LINE =
             Regex("(?m)^[ \\t]*--shelley-(?:kes-key|vrf-key|operational-certificate|bls-key)[ \\t]+[^\\s\\\\]+[ \\t]*\\\\?[ \\t]*\\r?\\n?")

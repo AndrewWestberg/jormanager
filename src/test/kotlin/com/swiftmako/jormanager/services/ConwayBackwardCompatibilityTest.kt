@@ -549,7 +549,7 @@ class ConwayBackwardCompatibilityTest {
             coordinator.adopt(network, gen, 6, block2, ChainPoint("200000", block2Hash.joinToString("") { "%02x".format(it) }))
 
             // Keep minRetainedInclusions = 1 directly via repository to verify block 1 archival history is pruned while block 2 & live UTxO survive.
-            val spentDeleted = LedgerRepository.pruneSpentUtxos(network, BigDecimal.valueOf(190_000L))
+            val spentDeleted = LedgerRepository.pruneSpentUtxos(network, BigDecimal.valueOf(190_000L), minRetainedInclusions = 1)
             assertThat(spentDeleted).isEqualTo(1L)
 
             val archivalPruned = LedgerRepository.pruneArchivalHistory(network, BigDecimal.valueOf(100_000L), minRetainedInclusions = 1)

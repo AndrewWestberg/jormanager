@@ -97,9 +97,9 @@ export interface Node {
   registrationFeesAccountId?: number | null
   ownerStakingAccountId?: number | null
   rewardsStakingAccountId?: number | null
-  poolPledge?: number | null
-  poolCost?: number | null
-  poolMargin?: number | null
+  poolPledge?: number | string | null
+  poolCost?: number | string | null
+  poolMargin?: number | string | null
   relays?: NodeRelay[]
   [key: string]: unknown
 }

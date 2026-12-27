@@ -161,4 +161,56 @@ describe('Blocks.vue leader logs authorization', () => {
 
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
   })
+
+  it('builds network-aware Cardanoscan block URLs for mainnet, preview, and preprod, and omits links for private networks', async () => {
+    const cases: Array<{ networkKey: string; expectedHref: string | null }> = [
+      { networkKey: '764824073:2017:abc:RequiresNoMagic:-:b:s', expectedHref: 'https://cardanoscan.io/block/abcdef1234567890' },
+      { networkKey: '2:2022:abc:RequiresMagic:-:b:s', expectedHref: 'https://preview.cardanoscan.io/block/abcdef1234567890' },
+      { networkKey: '1:2022:abc:RequiresMagic:-:b:s', expectedHref: 'https://preprod.cardanoscan.io/block/abcdef1234567890' },
+      { networkKey: '164:2026:abc:RequiresMagic:-:b:s', expectedHref: null }
+    ]
+
+    for (const testCase of cases) {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const store = useJorManagerStore()
+      store.connected = true
+      store.epoch = 512
+      store.walletNetworkKey = testCase.networkKey
+      store.blocks = [
+        {
+          id: 1,
+          at: '2026-12-06T00:00:00Z',
+          epoch: 512,
+          slotInEpoch: 1200,
+          slot: 10001200,
+          pool: 'TICKR',
+          status: 'forged',
+          hash: 'abcdef1234567890'
+        }
+      ] as unknown as typeof store.blocks
+      vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+      const wrapper = mount(Blocks, {
+        attachTo: document.body,
+        global: {
+          plugins: [pinia, createBootstrap()],
+          stubs: { 'font-awesome-icon': true },
+          directives: { 'b-tooltip': vBTooltip }
+        }
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+
+      const link = wrapper.find('tbody a.jm-addr-chip')
+      if (testCase.expectedHref) {
+        expect(link.exists()).toBe(true)
+        expect(link.attributes('href')).toBe(testCase.expectedHref)
+      } else {
+        expect(link.exists()).toBe(false)
+        expect(wrapper.find('tbody span.jm-addr-chip').text()).toContain('abcdef12…')
+      }
+      wrapper.unmount()
+    }
+  })
 })

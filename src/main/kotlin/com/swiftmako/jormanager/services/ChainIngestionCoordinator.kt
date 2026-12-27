@@ -314,76 +314,93 @@ class ChainIngestionCoordinator(
         point: ChainPoint?,
         expectedGeneration: Long
     ): Long {
-        val outcome = transaction {
-            val state = lock(networkKey)
-            if (state[SyncStatesTable.generation] != expectedGeneration) {
-                throw StaleGenerationException("Discarded stale session rollback")
-            }
-            val next = Math.addExact(state[SyncStatesTable.generation], 1)
-            val target = point?.let { p ->
-                ChainInclusionsTable
-                    .select(ChainInclusionsTable.id)
-                    .where {
-                        (ChainInclusionsTable.network eq networkKey) and
-                            (ChainInclusionsTable.hash eq p.hash.hexToByteArray()) and
-                            (ChainInclusionsTable.slot eq p.slot.toBigDecimal()) and
-                            ChainInclusionsTable.adopted
-                    }.singleOrNull()
-            }
-            if (point != null && target == null) {
-                SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
-                    it[SyncStatesTable.generation] = next
-                    it[status] = "unavailable"
-                    it[reason] = "Rollback point outside retained history; verified replay required"
-                }
-                return@transaction next to true
-            }
-            var current = state[SyncStatesTable.completeInclusion]?.let { id ->
-                ChainInclusionsTable
-                    .select(ChainInclusionsTable.id, ChainInclusionsTable.previousHash)
-                    .where { ChainInclusionsTable.id eq id }
-                    .single()
-            }
-            val targetId = target?.get(ChainInclusionsTable.id)?.value
-            while (current != null && current[ChainInclusionsTable.id].value != targetId) {
-                val id = current[ChainInclusionsTable.id].value
-                LedgerRepository.rollbackProjection(networkKey, id)
-                ReversibleChangesTable.selectAll().where { ReversibleChangesTable.inclusion eq id }.orderBy(ReversibleChangesTable.sequence, SortOrder.DESC).forEach { change ->
-                    val family = change[ReversibleChangesTable.family]
-                    val key = change[ReversibleChangesTable.key]
-                    DerivedAccountGovernanceStatesTable.deleteWhere { (network eq networkKey) and (DerivedAccountGovernanceStatesTable.family eq family) and (DerivedAccountGovernanceStatesTable.key eq key) }
-                    change[ReversibleChangesTable.priorValue]?.let { value ->
-                        DerivedAccountGovernanceStatesTable.insert {
-                            it[network] = networkKey
-                            it[DerivedAccountGovernanceStatesTable.family] = family
-                            it[DerivedAccountGovernanceStatesTable.key] = key
-                            it[DerivedAccountGovernanceStatesTable.value] = value
-                            it[inclusion] = requireNotNull(change[ReversibleChangesTable.priorInclusion])
-                            it[member] = change[ReversibleChangesTable.priorMember]
+        val outcome =
+            try {
+                transaction {
+                    val state = lock(networkKey)
+                    if (state[SyncStatesTable.generation] != expectedGeneration) {
+                        throw StaleGenerationException("Discarded stale session rollback")
+                    }
+                    val next = Math.addExact(state[SyncStatesTable.generation], 1)
+                    val target = point?.let { p ->
+                        ChainInclusionsTable
+                            .select(ChainInclusionsTable.id)
+                            .where {
+                                (ChainInclusionsTable.network eq networkKey) and
+                                    (ChainInclusionsTable.hash eq p.hash.hexToByteArray()) and
+                                    (ChainInclusionsTable.slot eq p.slot.toBigDecimal()) and
+                                    ChainInclusionsTable.adopted
+                            }.singleOrNull()
+                    }
+                    if (point != null && target == null) {
+                        SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
+                            it[SyncStatesTable.generation] = next
+                            it[status] = "unavailable"
+                            it[reason] = "Rollback point outside retained history; verified replay required"
+                        }
+                        return@transaction next to true
+                    }
+                    var current = state[SyncStatesTable.completeInclusion]?.let { id ->
+                        ChainInclusionsTable
+                            .select(ChainInclusionsTable.id, ChainInclusionsTable.previousHash)
+                            .where { ChainInclusionsTable.id eq id }
+                            .single()
+                    }
+                    val targetId = target?.get(ChainInclusionsTable.id)?.value
+                    while (current != null && current[ChainInclusionsTable.id].value != targetId) {
+                        val id = current[ChainInclusionsTable.id].value
+                        LedgerRepository.rollbackProjection(networkKey, id)
+                        ReversibleChangesTable.selectAll().where { ReversibleChangesTable.inclusion eq id }.orderBy(ReversibleChangesTable.sequence, SortOrder.DESC).forEach { change ->
+                            val family = change[ReversibleChangesTable.family]
+                            val key = change[ReversibleChangesTable.key]
+                            DerivedAccountGovernanceStatesTable.deleteWhere { (network eq networkKey) and (DerivedAccountGovernanceStatesTable.family eq family) and (DerivedAccountGovernanceStatesTable.key eq key) }
+                            change[ReversibleChangesTable.priorValue]?.let { value ->
+                                DerivedAccountGovernanceStatesTable.insert {
+                                    it[network] = networkKey
+                                    it[DerivedAccountGovernanceStatesTable.family] = family
+                                    it[DerivedAccountGovernanceStatesTable.key] = key
+                                    it[DerivedAccountGovernanceStatesTable.value] = value
+                                    it[inclusion] = requireNotNull(change[ReversibleChangesTable.priorInclusion])
+                                    it[member] = change[ReversibleChangesTable.priorMember]
+                                }
+                            }
+                        }
+                        ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) {
+                            it[complete] = false
+                            it[adopted] = false
+                        }
+                        val previous = current[ChainInclusionsTable.previousHash]
+                        current = previous?.let { hash ->
+                            ChainInclusionsTable
+                                .select(ChainInclusionsTable.id, ChainInclusionsTable.previousHash)
+                                .where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) and ChainInclusionsTable.adopted }
+                                .singleOrNull()
                         }
                     }
+                    check(targetId == null || current != null) { "Rollback ancestry is incomplete" }
+                    SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
+                        it[SyncStatesTable.generation] = next
+                        it[completeInclusion] = targetId
+                        it[status] = "syncing"
+                        it[reason] = "Rolled back; awaiting adopted continuation"
+                    }
+                    next to false
                 }
-                ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) {
-                    it[complete] = false
-                    it[adopted] = false
-                }
-                val previous = current[ChainInclusionsTable.previousHash]
-                current = previous?.let { hash ->
-                    ChainInclusionsTable
-                        .select(ChainInclusionsTable.id, ChainInclusionsTable.previousHash)
-                        .where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) and ChainInclusionsTable.adopted }
-                        .singleOrNull()
+            } catch (_: LedgerRepository.PrunedRollbackHistoryException) {
+                transaction {
+                    val state = lock(networkKey)
+                    if (state[SyncStatesTable.generation] != expectedGeneration) {
+                        throw StaleGenerationException("Discarded stale session rollback")
+                    }
+                    val next = Math.addExact(state[SyncStatesTable.generation], 1)
+                    SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
+                        it[SyncStatesTable.generation] = next
+                        it[status] = "unavailable"
+                        it[reason] = "Rollback crossed pruned spent-UTxO history; verified replay required"
+                    }
+                    next to true
                 }
             }
-            check(targetId == null || current != null) { "Rollback ancestry is incomplete" }
-            SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
-                it[SyncStatesTable.generation] = next
-                it[completeInclusion] = targetId
-                it[status] = "syncing"
-                it[reason] = "Rolled back; awaiting adopted continuation"
-            }
-            next to false
-        }
         liveWalletGenerations.remove(networkKey, expectedGeneration)
         refreshWallet()
         publish(networkKey, force = true)

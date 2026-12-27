@@ -392,6 +392,7 @@ class LedgerProjectionAndThrottleTest {
                             }
                         }
                 }
+                normalized.contains("FROM input_occurrences", ignoreCase = true) -> listOf(listOf(0L))
                 normalized.contains("FROM output_occurrences", ignoreCase = true) ||
                     normalized.contains("FROM reversible_changes", ignoreCase = true) ||
                     normalized.contains("FROM leios_announcements", ignoreCase = true) -> emptyList()

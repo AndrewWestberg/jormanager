@@ -441,4 +441,25 @@ class LeiosInstallationServiceTest {
             unmockkConstructor(HostConnection::class)
         }
     }
+
+    @Test
+    fun acceptsUpstreamMininimalBlsEnvelopeTypeAndDefaultRelayEraEvidenceFallback() {
+        val typoSecret = """{"type":"BlsSigningKey_bls12-381-BLS-Signature-Mininimal-Signature-Size","cborHex":"5820${"01".repeat(32)}"}"""
+        val defaultRelay = node.copy(id = 99, type = "relay", name = "relay1", poolId = null, isDefault = true)
+        setup()
+        every { files.findById(8) } returns Optional.of(File(8, "key", typoSecret))
+        every { wallet.getSKeyContent(any(), "password") } returns typoSecret
+        every { eras.evidence(node) } returns CardanoRepository.EraEvidence("network")
+        every { nodes.findDefault() } returns defaultRelay
+        every { eras.networkKey(defaultRelay) } returns "network"
+        every { eras.evidence(defaultRelay) } returns CardanoRepository.EraEvidence("network", "dijkstra", "current", "host:1/node:99")
+
+        try {
+            val result = service.install(request)
+            assertThat(result.state).isEqualTo("installed")
+            assertThat(remote["/nodes/core/leios-7.skey"]).isEqualTo(typoSecret)
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
 }

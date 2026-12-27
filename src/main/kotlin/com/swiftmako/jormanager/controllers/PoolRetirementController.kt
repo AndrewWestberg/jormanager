@@ -1,5 +1,6 @@
 package com.swiftmako.jormanager.controllers
 
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.repositories.CardanoRepository
@@ -55,7 +56,9 @@ class PoolRetirementController(
     )
 
     fun execute(input: SubmitRequest): Result {
-        require(walletUtils.isValidSpendingPassword(input.spendingPassword)) { "Invalid spending password" }
+        if (!walletUtils.isValidSpendingPassword(input.spendingPassword)) {
+            throw InvalidSpendingPasswordException()
+        }
         UUID.fromString(input.requestId)
         require(input.retireEpoch.matches(Regex("0|[1-9][0-9]*"))) { "Invalid retirement epoch" }
         val epoch = input.retireEpoch.toLong()
@@ -141,6 +144,9 @@ class PoolRetirementController(
         try {
             SocketResponse.Success("pool_retirement_submit", execute(input))
         } catch (e: Exception) {
+            SocketResponse.findInvalidSpendingPassword(e)?.let {
+                return SocketResponse.Error("pool_retirement_submit", SocketResponse.invalidSpendingPasswordFailure("pool_retirement_submit", input.requestId))
+            }
             SocketResponse.Error(
                 "pool_retirement_submit",
                 SocketResponse.PublicFailure(

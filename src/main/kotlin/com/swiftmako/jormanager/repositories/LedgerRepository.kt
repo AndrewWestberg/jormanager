@@ -24,6 +24,7 @@ object LedgerRepository {
     const val DEFAULT_PRUNE_BATCH_SIZE = 1_000
     const val DEFAULT_ARCHIVAL_PRUNE_BATCH_SIZE = 50
     const val DEFAULT_MIN_RETAINED_INCLUSIONS = 64
+    private const val MAX_IN_LIST_PARAMS = 10_000
 
     data class PruningStats(
         val spentUtxosDeleted: Long,
@@ -67,46 +68,55 @@ object LedgerRepository {
         internal val pendingData = ArrayList<PendingData>()
     }
 
+    class PrunedRollbackHistoryException(
+        message: String,
+    ) : IllegalStateException(message)
+
     fun queryUtxos(
         network: String,
         addresses: Set<String>
     ): Map<String, List<Utxo>> {
         if (addresses.isEmpty()) return emptyMap()
         return transaction {
-            val utxoRows = (LedgerUtxosTable innerJoin LedgerTable)
-                .select(
-                    LedgerUtxosTable.id,
-                    LedgerTable.address,
-                    LedgerUtxosTable.txId,
-                    LedgerUtxosTable.txIx,
-                    LedgerUtxosTable.lovelace,
-                ).where {
-                    (LedgerUtxosTable.networkKey eq network) and (LedgerTable.address inList addresses) and
-                        LedgerUtxosTable.spendingInclusionId.isNull()
-                }.toList()
+            val utxoRows =
+                addresses.chunked(MAX_IN_LIST_PARAMS).flatMap { chunk ->
+                    (LedgerUtxosTable innerJoin LedgerTable)
+                        .select(
+                            LedgerUtxosTable.id,
+                            LedgerTable.address,
+                            LedgerUtxosTable.txId,
+                            LedgerUtxosTable.txIx,
+                            LedgerUtxosTable.lovelace,
+                        ).where {
+                            (LedgerUtxosTable.networkKey eq network) and (LedgerTable.address inList chunk) and
+                                LedgerUtxosTable.spendingInclusionId.isNull()
+                        }.toList()
+                }
             if (utxoRows.isEmpty()) return@transaction emptyMap()
             val utxoIds = utxoRows.map { it[LedgerUtxosTable.id].value }
             val assetsByUtxoId = HashMap<Long, MutableList<NativeAsset>>(utxoIds.size)
-            (LedgerUtxoAssetsTable innerJoin LedgerAssetsTable)
-                .select(
-                    LedgerUtxoAssetsTable.ledgerUtxoId,
-                    LedgerAssetsTable.name,
-                    LedgerAssetsTable.policy,
-                    LedgerUtxoAssetsTable.amount,
-                ).where {
-                    LedgerUtxoAssetsTable.ledgerUtxoId inList utxoIds
-                }.orderBy(LedgerUtxoAssetsTable.id to SortOrder.ASC)
-                .forEach { asset ->
-                    assetsByUtxoId
-                        .getOrPut(asset[LedgerUtxoAssetsTable.ledgerUtxoId]) { ArrayList() }
-                        .add(
-                            NativeAsset(
-                                asset[LedgerAssetsTable.name],
-                                asset[LedgerAssetsTable.policy],
-                                BigInteger(asset[LedgerUtxoAssetsTable.amount]),
-                            ),
-                        )
-                }
+            utxoIds.chunked(MAX_IN_LIST_PARAMS).forEach { chunk ->
+                (LedgerUtxoAssetsTable innerJoin LedgerAssetsTable)
+                    .select(
+                        LedgerUtxoAssetsTable.ledgerUtxoId,
+                        LedgerAssetsTable.name,
+                        LedgerAssetsTable.policy,
+                        LedgerUtxoAssetsTable.amount,
+                    ).where {
+                        LedgerUtxoAssetsTable.ledgerUtxoId inList chunk
+                    }.orderBy(LedgerUtxoAssetsTable.id to SortOrder.ASC)
+                    .forEach { asset ->
+                        assetsByUtxoId
+                            .getOrPut(asset[LedgerUtxoAssetsTable.ledgerUtxoId]) { ArrayList() }
+                            .add(
+                                NativeAsset(
+                                    asset[LedgerAssetsTable.name],
+                                    asset[LedgerAssetsTable.policy],
+                                    BigInteger(asset[LedgerUtxoAssetsTable.amount]),
+                                ),
+                            )
+                    }
+            }
             utxoRows.groupBy(
                 keySelector = { it[LedgerTable.address] },
                 valueTransform = { row ->
@@ -285,11 +295,13 @@ object LedgerRepository {
     fun pruneSpentUtxos(
         network: String,
         beforeSlot: BigDecimal,
+        minRetainedInclusions: Int = DEFAULT_MIN_RETAINED_INCLUSIONS,
         batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
         cancellation: PruneCancellation = PruneCancellation(),
         onBatchCompleted: () -> Unit = {},
     ): Long {
         require(network.isNotBlank()) { "network must not be blank" }
+        require(minRetainedInclusions >= 1) { "minRetainedInclusions ($minRetainedInclusions) must be at least 1" }
         require(batchSize > 0) { "batchSize ($batchSize) must be positive" }
         if (beforeSlot <= BigDecimal.ZERO) return 0L
 
@@ -298,23 +310,43 @@ object LedgerRepository {
             cancellation.checkCancelled()
             val (candidateCount, deletedCount) = transaction {
                 val connection = TransactionManager.current().connection.connection as Connection
+                connection
+                    .prepareStatement("SELECT 1 FROM sync_states WHERE network_key = ? FOR UPDATE")
+                    .use { stmt ->
+                        stmt.setString(1, network)
+                        cancellation.withCancellableStatement(stmt) { it.executeQuery() }.use { rs ->
+                            while (rs.next()) {
+                                // Serialize spent-UTxO pruning against live ChainIngestionCoordinator adopt/rollback.
+                            }
+                        }
+                    }
                 val candidateIds = ArrayList<Long>(batchSize)
                 connection
                     .prepareStatement(
                         """
+                        WITH protected AS (
+                            SELECT id
+                            FROM chain_inclusions
+                            WHERE network_key = ? AND adopted = true AND complete = true
+                            ORDER BY slot DESC, id DESC
+                            LIMIT ?
+                        )
                         SELECT u.id
                         FROM ledger_utxos u
                         WHERE u.slot_spent < ?
                           AND u.network_key = ?
                           AND u.spending_inclusion_id IS NOT NULL
+                          AND u.spending_inclusion_id NOT IN (SELECT id FROM protected)
                         ORDER BY u.slot_spent ASC
                         LIMIT ?
                         FOR UPDATE OF u SKIP LOCKED
                         """.trimIndent(),
                     ).use { statement ->
-                        statement.setBigDecimal(1, beforeSlot)
-                        statement.setString(2, network)
-                        statement.setInt(3, batchSize)
+                        statement.setString(1, network)
+                        statement.setInt(2, minRetainedInclusions)
+                        statement.setBigDecimal(3, beforeSlot)
+                        statement.setString(4, network)
+                        statement.setInt(5, batchSize)
                         cancellation.withCancellableStatement(statement) { it.executeQuery() }.use { rs ->
                             while (rs.next()) {
                                 candidateIds.add(rs.getLong(1))
@@ -837,16 +869,29 @@ object LedgerRepository {
         network: String,
         inclusion: Long
     ) {
-        LedgerUtxosTable.update({ (LedgerUtxosTable.networkKey eq network) and (LedgerUtxosTable.spendingInclusionId eq inclusion) }) {
-            it[spendingInclusionId] = null
-            it[blockSpent] = null
-            it[slotSpent] = null
+        val expectedRestored =
+            (InputOccurrencesTable innerJoin TransactionMembersTable innerJoin TransactionBatchesTable)
+                .select(InputOccurrencesTable.id)
+                .where { (TransactionBatchesTable.inclusion eq inclusion) and (InputOccurrencesTable.effective eq true) }
+                .count()
+        val restored =
+            LedgerUtxosTable.update({ (LedgerUtxosTable.networkKey eq network) and (LedgerUtxosTable.spendingInclusionId eq inclusion) }) {
+                it[spendingInclusionId] = null
+                it[blockSpent] = null
+                it[slotSpent] = null
+            }
+        if (restored.toLong() < expectedRestored) {
+            throw PrunedRollbackHistoryException(
+                "Rollback at inclusion $inclusion crossed pruned spent-UTxO history ($restored of $expectedRestored restored)",
+            )
         }
         val outputs = (OutputOccurrencesTable innerJoin TransactionMembersTable innerJoin TransactionBatchesTable)
             .select(OutputOccurrencesTable.id)
             .where { TransactionBatchesTable.inclusion eq inclusion }
             .map { it[OutputOccurrencesTable.id].value }
-        if (outputs.isNotEmpty()) LedgerUtxosTable.deleteWhere { (networkKey eq network) and (outputOccurrenceId inList outputs) }
+        outputs.chunked(MAX_IN_LIST_PARAMS).forEach { chunk ->
+            LedgerUtxosTable.deleteWhere { (networkKey eq network) and (outputOccurrenceId inList chunk) }
+        }
     }
 
     internal fun addressText(address: ByteArray): String {

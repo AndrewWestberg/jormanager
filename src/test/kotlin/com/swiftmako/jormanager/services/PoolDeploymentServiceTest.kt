@@ -497,4 +497,52 @@ class PoolDeploymentServiceTest {
             unmockkConstructor(HostConnection::class)
         }
     }
+
+    @Test
+    fun `migrating singleton core with rotated JSON-array BLS key and Mininimal envelope type succeeds`() {
+        val remote = mutableMapOf<String, String>()
+        val commands = mutableListOf<List<String>>()
+        setupHostMocks(remote, commands)
+        try {
+            val rotatedArray =
+                """[{"type":"BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size","cborHex":"5820${"11".repeat(32)}"},{"type":"BlsSigningKey_bls12-381-BLS-Signature-Mininimal-Signature-Size","cborHex":"5820${"22".repeat(32)}"}]"""
+            val childTypoBls =
+                """{"type":"BlsSigningKey_bls12-381-BLS-Signature-Mininimal-Signature-Size","cborHex":"5820${"33".repeat(32)}"}"""
+            defaultAssets.forEach { (name, bytes) -> remote["/nodes/parent/$name"] = bytes.toString(Charsets.UTF_8) }
+            remote["/etc/systemd/system/parent-node.service"] =
+                "User=operator\n--config \${CONFIG} --shelley-kes-key /nodes/parent/parent.kes.skey --shelley-vrf-key /nodes/parent/parent.vrf.skey --shelley-bls-key /nodes/parent/leios-2.skey --shelley-operational-certificate /nodes/parent/parent.node.opcert"
+            remote["/nodes/parent/parent.kes.skey"] = """{"cborHex":"parent-kes"}"""
+            remote["/nodes/parent/parent.vrf.skey"] = """{"cborHex":"parent-vrf"}"""
+            remote["/nodes/parent/parent.node.opcert"] = """{"cert":"parent"}"""
+            remote["/nodes/parent/leios-2.skey"] = rotatedArray
+            remote["/nodes/parent/env"] = "CONFIG=/nodes/parent/config.json"
+            every { files.findById(16L) } returns Optional.of(File(16L, "parent.kes.skey", """{"cborHex":"parent-kes"}"""))
+            every { files.findById(14L) } returns Optional.of(File(14L, "parent.vrf.skey", """{"cborHex":"parent-vrf"}"""))
+            every { files.findById(18L) } returns Optional.of(File(18L, "parent.node.opcert", """{"cert":"parent"}"""))
+            every { wallet.getSKeyContent(any(), "password") } answers { firstArg<File>().content }
+
+            service.deploy(
+                spec = poolSpec(),
+                credentials =
+                    PoolDeploymentService.CredentialMaterial(
+                        kesSKey = """{"cborHex":"child-kes"}""",
+                        vrfSKey = """{"cborHex":"child-vrf"}""",
+                        opcert = """{"cert":"child"}""",
+                        blsSKey = childTypoBls,
+                        blsPublicKey = ByteArray(96) { 3 },
+                    ),
+                spendingPassword = "password",
+                sudoPassword = "sudo",
+            )
+
+            val bulk = json.readTree(remote.getValue("/nodes/parent/credentials.json"))
+            assertThat(bulk.size()).isEqualTo(2)
+            assertThat(bulk[0][3].isArray).isTrue()
+            assertThat(bulk[0][3].size()).isEqualTo(2)
+            assertThat(bulk[1][3].path("type").asString())
+                .isEqualTo("BlsSigningKey_bls12-381-BLS-Signature-Mininimal-Signature-Size")
+        } finally {
+            unmockkConstructor(HostConnection::class)
+        }
+    }
 }

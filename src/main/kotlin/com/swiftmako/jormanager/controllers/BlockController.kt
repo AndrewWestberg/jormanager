@@ -3,6 +3,7 @@ package com.swiftmako.jormanager.controllers
 import com.muquit.libsodiumjna.SodiumLibrary
 import com.swiftmako.jormanager.controllers.utils.BlockUtils
 import com.swiftmako.jormanager.controllers.utils.HostConnection
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Block
 import com.swiftmako.jormanager.entities.SocketResponse
@@ -194,7 +195,7 @@ class BlockController
             launch(Dispatchers.IO) {
                 try {
                     if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
-                        throw IllegalArgumentException("Invalid spending password!")
+                        throw InvalidSpendingPasswordException()
                     }
 
                     nodeRepository.findDefault()?.let { defaultNode ->
@@ -261,8 +262,15 @@ class BlockController
                                             .getOrNull()
                                             ?: throw IOException("Unable to parse stakeSnapshot json!")
                                     poolIds.forEach { poolId ->
-                                        val snapshot = stakeSnapshot.pools[poolId]
-                                            ?: throw IOException("No stake snapshot found for poolId $poolId")
+                                        val normalizedPoolId =
+                                            runCatching {
+                                                com.swiftmako.jormanager.services.PoolStateParser
+                                                    .normalizePoolHash(poolId)
+                                            }.getOrDefault(poolId)
+                                        val snapshot =
+                                            stakeSnapshot.pools[poolId]
+                                                ?: stakeSnapshot.pools[normalizedPoolId]
+                                                ?: throw IOException("No stake snapshot found for poolId $poolId")
                                         poolIdToSigma[poolId] = StakeFraction(snapshot.stakeSet, stakeSnapshot.total.stakeSet)
                                         futurePoolIdToSigma[poolId] = StakeFraction(snapshot.stakeMark, stakeSnapshot.total.stakeMark)
                                     }

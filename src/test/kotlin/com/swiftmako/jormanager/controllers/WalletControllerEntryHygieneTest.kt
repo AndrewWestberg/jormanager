@@ -147,10 +147,20 @@ class WalletControllerEntryHygieneTest {
             every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
                 val args = firstArg<List<String>>()
                 commandArgsCalls += args
-                if (args.firstOrNull() == "rm") {
-                    args.drop(2).forEach(remoteFiles::remove)
+                when {
+                    args.firstOrNull() == "rm" -> {
+                        args.drop(2).forEach(remoteFiles::remove)
+                        ""
+                    }
+                    "registration-certificate" in args -> {
+                        val outIdx = args.indexOf("--out-file")
+                        remoteFiles[args[outIdx + 1]] = "regcert-content"
+                        ""
+                    }
+                    "stake-address" in args && "build" in args -> "stake_test1_built"
+                    "address" in args && "build" in args -> "addr_test1_built"
+                    else -> ""
                 }
-                ""
             }
 
             val controller =
@@ -195,11 +205,13 @@ class WalletControllerEntryHygieneTest {
                 UUID.fromString(uuidPart)
             }
 
-            val regCertCmd = commands.single { "registration-certificate" in it }
+            val regCertArgs = commandArgsCalls.single { "registration-certificate" in it }
+            assertThat(regCertArgs).contains("--stake-verification-key-file")
+            assertThat(regCertArgs).doesNotContain("--staking-verification-key-file")
             if (expectsDepositArg) {
-                assertThat(regCertCmd).contains("--key-reg-deposit-amt 2000000")
+                assertThat(regCertArgs).containsAtLeast("--key-reg-deposit-amt", "2000000").inOrder()
             } else {
-                assertThat(regCertCmd).doesNotContain("--key-reg-deposit-amt")
+                assertThat(regCertArgs).doesNotContain("--key-reg-deposit-amt")
             }
 
             assertThat(remoteFiles).isEmpty()
@@ -291,10 +303,20 @@ class WalletControllerEntryHygieneTest {
             every { anyConstructed<HostConnection>().commandArgs(any()) } answers {
                 val args = firstArg<List<String>>()
                 commandArgsCalls += args
-                if (args.firstOrNull() == "rm") {
-                    args.drop(2).forEach(remoteFiles::remove)
+                when {
+                    args.firstOrNull() == "rm" -> {
+                        args.drop(2).forEach(remoteFiles::remove)
+                        ""
+                    }
+                    "registration-certificate" in args -> {
+                        val outIdx = args.indexOf("--out-file")
+                        remoteFiles[args[outIdx + 1]] = "regcert-content"
+                        ""
+                    }
+                    "stake-address" in args && "build" in args -> "stake_test1_built"
+                    "address" in args && "build" in args -> "addr_test1_built"
+                    else -> ""
                 }
-                ""
             }
 
             val controller =

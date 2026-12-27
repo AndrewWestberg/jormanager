@@ -117,6 +117,7 @@ class LedgerPruningIntegrationTest {
         dataSource: DataSource,
         batchSize: Int = 250,
         vacuumEnabled: Boolean = true,
+        minRetainedInclusions: Int = 1,
     ): LedgerPruningService {
         val nodeRepository = mockk<NodeRepository>()
         every { nodeRepository.findAll() } returns emptyList()
@@ -129,6 +130,7 @@ class LedgerPruningIntegrationTest {
             inactivityMinutes = 30L,
             batchSize = batchSize,
             vacuumEnabled = vacuumEnabled,
+            minRetainedInclusions = minRetainedInclusions,
         )
     }
 
@@ -865,7 +867,7 @@ class LedgerPruningIntegrationTest {
             }
 
             // Prune spent UTxOs from block 1 first so block 1 is no longer referenced by spending_inclusion_id
-            val spentDeleted = LedgerRepository.pruneSpentUtxos(network, BigDecimal.valueOf(190_000L))
+            val spentDeleted = LedgerRepository.pruneSpentUtxos(network, BigDecimal.valueOf(190_000L), minRetainedInclusions = 1)
             assertThat(spentDeleted).isEqualTo(3L)
 
             // Archival pruning must delete child and parent transaction_members without violating transaction_members_check or uq_batch_parent

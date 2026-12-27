@@ -5,6 +5,7 @@ import tools.jackson.databind.SerializationFeature
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.databind.node.ObjectNode
 import com.swiftmako.jormanager.controllers.utils.HostConnection
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
@@ -205,7 +206,9 @@ class NodeController
             try {
                 UUID.fromString(input.requestId)
                 require(input.type == NODE_TYPE_RELAY) { "Producer creation uses pool setup" }
-                require(walletUtils.isValidSpendingPassword(input.spendingPassword)) { "Invalid spending password!" }
+                if (!walletUtils.isValidSpendingPassword(input.spendingPassword)) {
+                    throw InvalidSpendingPasswordException()
+                }
                 require(input.enableTracingListener) { "Tracing listener must be enabled!" }
                 require(input.name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]*"))) { "Invalid node name" }
                 require(input.processorThreads > 0 && input.port in 1..65535) { "Invalid threads or port" }
@@ -345,7 +348,7 @@ class NodeController
         fun rotateKes(request: RotateKesRequest) {
             try {
                 if (!walletUtils.isValidSpendingPassword(request.spendingPassword)) {
-                    throw IllegalArgumentException("Invalid spending password!")
+                    throw InvalidSpendingPasswordException()
                 }
                 val node = nodeRepository.findByIdOrNull(request.id) ?: throw IOException("Invalid node id: ${request.id}")
                 require(!node.isDeleted && node.type in setOf(NODE_TYPE_CORE, NODE_TYPE_POOL)) {
@@ -754,7 +757,9 @@ class NodeController
             targetNodeForItnConnection: Node? = null,
             observerEvidence: CardanoRepository.EraEvidence? = null,
         ): PreparedPoolMetadata {
-            require(walletUtils.isValidSpendingPassword(spendingPassword)) { "Invalid spending password" }
+            if (!walletUtils.isValidSpendingPassword(spendingPassword)) {
+                throw InvalidSpendingPasswordException()
+            }
             val name = requireNotNull(metadata.name)
             val description = requireNotNull(metadata.description)
             val ticker = requireNotNull(metadata.ticker)
@@ -1200,7 +1205,7 @@ class NodeController
                         keys.forEach { key ->
                             require(
                                 key.isObject &&
-                                    key.path("type").asString() == "BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size" &&
+                                    key.path("type").asString() in com.swiftmako.jormanager.services.PoolDeploymentService.BLS_SIGNING_KEY_TYPES &&
                                     key.path("cborHex").asString().matches(Regex("5820[0-9a-fA-F]{64}"))
                             ) {
                                 "Invalid BLS envelope in existing bulk credentials"
@@ -1378,7 +1383,7 @@ class NodeController
         private fun isPortUsed(
             hostConnection: HostConnection,
             port: Int
-        ): Boolean = hostConnection.command("ss -tulw").trim().contains(":$port")
+        ): Boolean = Regex("[:.]$port(?:\\s|$)").containsMatchIn(hostConnection.commandArgs(listOf("ss", "-tulw")))
 
         internal fun allocateTracingPort(
             promPort: Int,

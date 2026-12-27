@@ -6,7 +6,8 @@
       :title="formHost.id != null ? 'Host Details & Edit' : 'Add Host'"
       size="lg"
       :no-close-on-backdrop="true"
-      ok-title="Validate & Save"
+      :ok-title="isSaving ? 'Validating…' : 'Validate & Save'"
+      :ok-disabled="!store.connected || isSaving"
       @ok="handleSubmitAddHost"
     >
       <BForm
@@ -431,6 +432,7 @@ const defaultFormHost: HostForm = {
 }
 
 const formHost = ref<HostForm>({ ...defaultFormHost })
+const isSaving = ref(false)
 
 const isFormRemote = computed(() => formHost.value.type === 'remote')
 const userFormLabel = computed(() => isFormRemote.value ? 'SSH User' : 'Runtime User')
@@ -450,6 +452,7 @@ const activeMismatchFingerprint = computed(
 
 function clearFormHost() {
   formHost.value = { ...defaultFormHost }
+  isSaving.value = false
   showManualFingerprint.value = false
   manualFingerprint.value = ''
   copied.value = false
@@ -592,6 +595,10 @@ function handleValidateAndSave(event?: Event) {
     }
     return
   }
+  if (isSaving.value || !store.connected) {
+    return
+  }
+  isSaving.value = true
   store.addHost({
     ...formHost.value,
     sshPort: isFormRemote.value ? Number(formHost.value.sshPort) || 22 : 22
@@ -620,9 +627,22 @@ watch(localUser, () => {
 
 watch(toastSuccess, (toast) => {
   if (toast?.title === 'Host Saved') {
+    isSaving.value = false
     isVisible.value = false
     clearFormHost()
     store.requestHosts()
+  }
+})
+
+watch(() => store.toastError, () => {
+  if (isSaving.value) {
+    isSaving.value = false
+  }
+})
+
+watch(() => store.connected, (connected) => {
+  if (!connected && isSaving.value) {
+    isSaving.value = false
   }
 })
 

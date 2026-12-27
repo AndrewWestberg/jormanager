@@ -1,6 +1,5 @@
 package com.swiftmako.jormanager.nodeclient.protocols.chainsync
 
-import com.muquit.libsodiumjna.SodiumLibrary
 import com.swiftmako.jormanager.ktx.elementToByteArray
 import com.swiftmako.jormanager.ktx.elementToHexString
 import com.swiftmako.jormanager.ktx.elementToLong
@@ -87,7 +86,7 @@ object MsgRollForwardAdapter {
             }
 
             // calculate the block hash
-            val hash = SodiumLibrary.cryptoBlake2bHash(wrappedBlockHeaderBytes, null).toHexString()
+            val hash = Blake2b.hash256(wrappedBlockHeaderBytes).toHexString()
 
             // unwrap the inner block header
             val blockHeaderCborArray =

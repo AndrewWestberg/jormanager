@@ -42,6 +42,8 @@ class LedgerPruningService(
     private val archivalRetentionMinutes: Long = DEFAULT_ARCHIVAL_RETENTION_MINUTES,
     @param:Value("\${jormanager.ledger.prune.legacy-enabled:false}")
     private val legacyPruningEnabled: Boolean = false,
+    @param:Value("\${jormanager.ledger.prune.min-retained-inclusions:${LedgerRepository.DEFAULT_MIN_RETAINED_INCLUSIONS}}")
+    private val minRetainedInclusions: Int = LedgerRepository.DEFAULT_MIN_RETAINED_INCLUSIONS,
 ) {
     private val log = KotlinLogging.logger("LedgerPruningService")
     private val running = AtomicBoolean(false)
@@ -69,6 +71,9 @@ class LedgerPruningService(
         }
         require(archivalBatchSize > 0) {
             "archivalBatchSize ($archivalBatchSize) must be positive"
+        }
+        require(minRetainedInclusions >= 1) {
+            "minRetainedInclusions ($minRetainedInclusions) must be at least 1"
         }
     }
 
@@ -107,6 +112,7 @@ class LedgerPruningService(
                     spentDeleted += LedgerRepository.pruneSpentUtxos(
                         network = network,
                         beforeSlot = beforeSlot,
+                        minRetainedInclusions = minRetainedInclusions,
                         batchSize = batchSize,
                         onBatchCompleted = checkpoint,
                         cancellation = cancellation,
@@ -118,6 +124,7 @@ class LedgerPruningService(
                         archivalPruned += LedgerRepository.pruneArchivalHistory(
                             network = network,
                             beforeSlot = archivalBeforeSlot,
+                            minRetainedInclusions = minRetainedInclusions,
                             batchSize = archivalBatchSize,
                             onBatchCompleted = checkpoint,
                             cancellation = cancellation,
@@ -140,17 +147,27 @@ class LedgerPruningService(
                 onBatchCompleted = checkpoint,
                 cancellation = cancellation,
             )
-            val shouldVacuum = vacuumEnabled && (spentDeleted > 0L || orphansDeleted > 0L || legacyDeleted > 0L)
-            val vacuumed = if (shouldVacuum) {
+            val shouldVacuumLedger = vacuumEnabled && (spentDeleted > 0L || orphansDeleted > 0L || legacyDeleted > 0L)
+            val ledgerVacuumed = if (shouldVacuumLedger) {
                 checkpoint()
                 vacuumLedgerTables(cancellation)
             } else {
                 false
             }
-            if (vacuumEnabled && archivalPruned > 0L) {
+            val shouldVacuumArchival = vacuumEnabled && archivalPruned > 0L
+            val archivalVacuumed = if (shouldVacuumArchival) {
                 checkpoint()
                 vacuumArchivalTables(cancellation)
+            } else {
+                false
             }
+            val vacuumed =
+                when {
+                    shouldVacuumLedger && shouldVacuumArchival -> ledgerVacuumed && archivalVacuumed
+                    shouldVacuumLedger -> ledgerVacuumed
+                    shouldVacuumArchival -> archivalVacuumed
+                    else -> false
+                }
             val elapsedMillis = (System.nanoTime() - startedNanos) / 1_000_000L
             if (spentDeleted > 0L || orphansDeleted > 0L || archivalPruned > 0L || legacyDeleted > 0L) {
                 log.info {
@@ -283,6 +300,9 @@ class LedgerPruningService(
                             "account_effects",
                             "certificate_governance_effects",
                             "reversible_changes",
+                            "leios_content_references",
+                            "leios_certifications",
+                            "leios_announcements",
                             "transaction_members",
                             "transaction_batches",
                             "chain_inclusions",
