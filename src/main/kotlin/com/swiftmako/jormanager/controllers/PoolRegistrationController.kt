@@ -371,11 +371,7 @@ class PoolRegistrationController(
         try {
             SocketResponse.Success("leios_registration_submitted", execute(input))
         } catch (e: Exception) {
-            SocketResponse.findInvalidSpendingPassword(e)?.let {
-                return SocketResponse.Error("leios_registration_submitted", SocketResponse.invalidSpendingPasswordFailure("leios_registration_submitted", input.requestId))
-            }
-            SocketResponse.Error(
-                "leios_registration_submitted",
+            SocketResponse.errorOrInvalidPassword("leios_registration_submitted", e, input.requestId) {
                 SocketResponse.PublicFailure(
                     e.javaClass.simpleName,
                     "Pool registration submission failed; inspect protected server diagnostics.",
@@ -383,6 +379,6 @@ class PoolRegistrationController(
                     "retry",
                     input.requestId
                 )
-            )
+            }
         }
 }

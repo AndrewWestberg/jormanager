@@ -31,6 +31,7 @@ import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.services.LeaderLogCalculator
+import com.swiftmako.jormanager.services.PoolStateParser
 import java.io.IOException
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -263,10 +264,7 @@ class BlockController
                                             ?: throw IOException("Unable to parse stakeSnapshot json!")
                                     poolIds.forEach { poolId ->
                                         val normalizedPoolId =
-                                            runCatching {
-                                                com.swiftmako.jormanager.services.PoolStateParser
-                                                    .normalizePoolHash(poolId)
-                                            }.getOrDefault(poolId)
+                                            runCatching { PoolStateParser.normalizePoolHash(poolId) }.getOrDefault(poolId)
                                         val snapshot =
                                             stakeSnapshot.pools[poolId]
                                                 ?: stakeSnapshot.pools[normalizedPoolId]

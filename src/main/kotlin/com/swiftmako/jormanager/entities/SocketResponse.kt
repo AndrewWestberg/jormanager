@@ -15,9 +15,9 @@ sealed class SocketResponse<out T : Any> {
     ) : SocketResponse<Nothing>() {
         constructor(type: String, exception: Throwable) : this(
             type,
-            findInvalidSpendingPassword(exception)?.let {
+            findCause<InvalidSpendingPasswordException>(exception)?.let {
                 invalidSpendingPasswordFailure(type)
-            } ?: findHostKeyMismatch(exception)?.let { mismatch ->
+            } ?: findCause<HostKeyMismatchException>(exception)?.let { mismatch ->
                 PublicFailure(
                     code = "HOST_KEY_MISMATCH",
                     message = mismatch.message ?: HostKeyMismatchException.buildMessage(
@@ -60,11 +60,11 @@ sealed class SocketResponse<out T : Any> {
                 requestId = requestId,
             )
 
-        fun findInvalidSpendingPassword(error: Throwable?): InvalidSpendingPasswordException? {
+        inline fun <reified T : Throwable> findCause(error: Throwable?): T? {
             var current = error
             val visited = HashSet<Throwable>()
             while (current != null && visited.add(current)) {
-                if (current is InvalidSpendingPasswordException) {
+                if (current is T) {
                     return current
                 }
                 current = current.cause
@@ -72,16 +72,17 @@ sealed class SocketResponse<out T : Any> {
             return null
         }
 
-        private fun findHostKeyMismatch(error: Throwable?): HostKeyMismatchException? {
-            var current = error
-            val visited = HashSet<Throwable>()
-            while (current != null && visited.add(current)) {
-                if (current is HostKeyMismatchException) {
-                    return current
-                }
-                current = current.cause
-            }
-            return null
-        }
+        fun errorOrInvalidPassword(
+            type: String,
+            error: Throwable,
+            requestId: String? = null,
+            fallback: () -> PublicFailure,
+        ): Error =
+            Error(
+                type,
+                findCause<InvalidSpendingPasswordException>(error)?.let {
+                    invalidSpendingPasswordFailure(type, requestId)
+                } ?: fallback(),
+            )
     }
 }

@@ -145,4 +145,80 @@ class SpendingPasswordAuthorizationResponseTest {
             leiosController.install(LeiosInstallRequest(requestId, target, 7L, "wrong")) as SocketResponse.Error
         assertThat(installResponse.exception.code).isEqualTo("INVALID_PASSWORD")
     }
+
+    @Test
+    fun relayNodeCreationWrongPasswordSurfacesInvalidPassword() {
+        val walletUtils = mockk<WalletUtils>()
+        every { walletUtils.isValidSpendingPassword("wrong") } returns false
+        val messages = mockk<org.springframework.messaging.simp.SimpMessagingTemplate>()
+        val captured = io.mockk.slot<SocketResponse<Any>>()
+        every { messages.convertAndSend("/topic/messages", capture(captured)) } returns Unit
+
+        val nodeController =
+            NodeController(
+                nodeRepository = mockk(relaxed = true),
+                hostRepository = mockk(relaxed = true),
+                fileRepository = mockk(relaxed = true),
+                walletUtils = walletUtils,
+                webSocketTemplate = messages,
+                nodesChannel = mockk(relaxed = true),
+                metadataService = mockk(relaxed = true),
+                restClientBuilder = org.springframework.web.client.RestClient
+                    .builder(),
+                jsonMapper = com.swiftmako.jormanager.jackson.JorManagerJackson
+                    .createJsonMapper(),
+                cardanoRepository = mockk(relaxed = true),
+                nodeConfigurationFiles = mockk(relaxed = true),
+                relayRepository = mockk(relaxed = true),
+            )
+        val requestId = UUID.randomUUID().toString()
+        val request =
+            com.swiftmako.jormanager.model.CreateNodeRequest(
+                requestId = requestId,
+                spendingPassword = "wrong",
+                color = "#000000",
+                hostId = 1L,
+                parentId = null,
+                name = "relay1",
+                isDefault = false,
+                type = "relay",
+                processorThreads = 2,
+                listen = "0.0.0.0",
+                port = 3001,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 5L,
+                topologyFileId = 6L,
+                generateColdKeys = false,
+                coldSKey = null,
+                coldVKey = null,
+                coldCounter = null,
+                generateVRFKeys = false,
+                vrfSKey = null,
+                vrfVKey = null,
+                generateKESKeys = false,
+                kesSKey = null,
+                kesVKey = null,
+                registrationFeesAccount = null,
+                ownerStakingAccount = null,
+                rewardsStakingAccount = null,
+                poolPledge = null,
+                poolCost = null,
+                poolMargin = "0",
+                relays = null,
+                metadata = null,
+                sudoPassword = "",
+            )
+
+        org.junit.jupiter.api.assertThrows<RuntimeException> {
+            nodeController.createNode(request)
+        }
+        val error = captured.captured as SocketResponse.Error
+        assertThat(error.type).isEqualTo("createnode")
+        assertThat(error.exception.code).isEqualTo("INVALID_PASSWORD")
+        assertThat(error.exception.message).isEqualTo("Invalid spending password!")
+        assertThat(error.exception.requestId).isEqualTo(requestId)
+    }
 }

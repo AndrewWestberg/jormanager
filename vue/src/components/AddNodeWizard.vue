@@ -1388,7 +1388,7 @@ const selectedFiles = computed(() => [
   label: String(label), name: store.files.find(file => file.value === id)?.text ?? (id == null ? 'None' : `File ${id}`)
 })))
 
-const nameError = ref('Name must be 1-6 characters, letters and numbers only')
+const nameError = ref('Name must be 1-6 characters. Use letters, numbers, - or _. Start with a letter or a number.')
 
 // Validation computed properties
 const hostState = computed(() => formNode.value.host != null)

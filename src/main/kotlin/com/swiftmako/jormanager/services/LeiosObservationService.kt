@@ -40,42 +40,18 @@ class LeiosObservationService(
             else -> node
         }
         val primaryHost = if (node.type == "pool") hosts.findByIdOrNull(primaryObserver.hostId) ?: return null else host
-
-        fun validCurrentEvidence(
-            candidate: Node,
-            candidateHost: Host,
-        ): CardanoRepository.EraEvidence? {
-            if (candidate.isDeleted || candidate.type == "pool" || eras.networkKey(candidate) != nodeNetwork) return null
-            val evidence = eras.evidence(candidate)
-            return evidence.takeIf {
-                it.freshness == "current" &&
-                    it.networkKey == nodeNetwork &&
-                    it.source == "host:${candidateHost.id}/node:${candidate.id}"
-            }
-        }
-
-        var observer = primaryObserver
-        var queryHost = primaryHost
-        var era = validCurrentEvidence(primaryObserver, primaryHost)
-        if (era == null) {
-            val defaultObserver =
-                nodes
-                    .findDefault()
-                    ?.takeIf { !it.isDeleted && it.type != "pool" && it.id != primaryObserver.id && eras.networkKey(it) == nodeNetwork }
-            val defaultHost = defaultObserver?.let { hosts.findByIdOrNull(it.hostId) }
-            val defaultEvidence = if (defaultObserver != null && defaultHost != null) validCurrentEvidence(defaultObserver, defaultHost) else null
-            if (defaultObserver != null && defaultHost != null && defaultEvidence != null) {
-                observer = defaultObserver
-                queryHost = defaultHost
-                era = defaultEvidence
-            } else if (!primaryObserver.isDeleted && primaryObserver.type != "pool" && eras.networkKey(primaryObserver) == nodeNetwork) {
-                try {
-                    eras.reestablishTarget(primaryHost, primaryObserver)
-                } catch (_: Exception) {
-                }
-                era = validCurrentEvidence(primaryObserver, primaryHost)
-            }
-        }
+        val resolved =
+            LeiosObserverResolver.resolve(
+                primaryObserver = primaryObserver,
+                primaryHost = primaryHost,
+                network = nodeNetwork,
+                nodes = nodes,
+                hosts = hosts,
+                eras = eras,
+            )
+        val observer = resolved.observer
+        val queryHost = resolved.host
+        val era = resolved.evidence
         if (era == null || era.era != "dijkstra") {
             return null
         }
@@ -220,8 +196,7 @@ class LeiosObservationService(
             generateSequence<Throwable>(error) { it.cause }
                 .mapNotNull { it.message }
                 .joinToString(" ")
-        return combined.contains("leios-committee", ignoreCase = true) ||
-            combined.contains("Invalid argument", ignoreCase = true) ||
+        return combined.contains("Invalid argument", ignoreCase = true) ||
             combined.contains("Unknown command", ignoreCase = true) ||
             combined.contains("Usage: cardano-cli", ignoreCase = true)
     }

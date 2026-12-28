@@ -93,11 +93,7 @@ class GovernanceController(
         try {
             SocketResponse.Success("governancesubmit", execute(input))
         } catch (e: Exception) {
-            SocketResponse.findInvalidSpendingPassword(e)?.let {
-                return SocketResponse.Error("governancesubmit", SocketResponse.invalidSpendingPasswordFailure("governancesubmit", input.requestId))
-            }
-            SocketResponse.Error(
-                "governancesubmit",
+            SocketResponse.errorOrInvalidPassword("governancesubmit", e, input.requestId) {
                 SocketResponse.PublicFailure(
                     "OPERATION_UNAVAILABLE",
                     "The governance action could not be completed; the outcome may be unknown if submission was interrupted.",
@@ -105,7 +101,7 @@ class GovernanceController(
                     "retry",
                     input.requestId
                 )
-            )
+            }
         }
 
     fun execute(input: SubmitRequest): Result {

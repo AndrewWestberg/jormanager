@@ -27,5 +27,6 @@ object Versions {
     const val SPRING_DEPENDENCY = "1.1.7"
     const val SPRING_SECURITY = "7.2.0"
     const val SSHJ = "0.41.2"
+    const val TOMCAT = "11.0.29"
     const val VERSIONS = "0.67.0"
 }

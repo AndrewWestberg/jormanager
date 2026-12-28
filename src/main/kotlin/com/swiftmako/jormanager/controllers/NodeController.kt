@@ -328,8 +328,7 @@ class NodeController
                 }
                 webSocketTemplate.convertAndSend(
                     "/topic/messages",
-                    SocketResponse.Error(
-                        "createnode",
+                    SocketResponse.errorOrInvalidPassword("createnode", e, input.requestId) {
                         SocketResponse.PublicFailure(
                             "NODE_CREATION_FAILED",
                             if (writing) "Node setup failed; host changes were rolled back." else "Node setup validation failed.",
@@ -337,7 +336,7 @@ class NodeController
                             "retry",
                             input.requestId
                         )
-                    )
+                    }
                 )
                 throw RuntimeException(e)
             }
@@ -1203,11 +1202,7 @@ class NodeController
                         val bls = entry[3]
                         val keys = if (bls.isArray) bls.toList() else listOf(bls)
                         keys.forEach { key ->
-                            require(
-                                key.isObject &&
-                                    key.path("type").asString() in com.swiftmako.jormanager.services.PoolDeploymentService.BLS_SIGNING_KEY_TYPES &&
-                                    key.path("cborHex").asString().matches(Regex("5820[0-9a-fA-F]{64}"))
-                            ) {
+                            require(PoolDeploymentService.isValidBlsSigningEnvelope(key)) {
                                 "Invalid BLS envelope in existing bulk credentials"
                             }
                         }

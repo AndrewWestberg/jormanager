@@ -82,12 +82,6 @@ class LeiosInstallationService(
 
     private val safe = Regex("[A-Za-z0-9_./-]+")
     private val shelleyBlsKeyOption = Regex("--shelley-bls-key\\s+([^\\s\\\\]+)")
-    private val blsCborHex = Regex("5820[0-9a-fA-F]{64}")
-
-    private fun isValidBlsEnvelope(node: JsonNode): Boolean =
-        node.isObject &&
-            node.path("type").asString() in PoolDeploymentService.BLS_SIGNING_KEY_TYPES &&
-            node.path("cborHex").asString().matches(blsCborHex)
 
     private fun parseBlsEnvelopes(node: JsonNode): List<JsonNode> {
         val values = when {
@@ -95,7 +89,7 @@ class LeiosInstallationService(
             node.isArray && !node.isEmpty -> node.toList()
             else -> throw IllegalArgumentException("Invalid existing BLS signing key")
         }
-        require(values.all(::isValidBlsEnvelope)) { "Invalid existing BLS signing key" }
+        require(values.all(PoolDeploymentService::isValidBlsSigningEnvelope)) { "Invalid existing BLS signing key" }
         return values
     }
 
@@ -147,36 +141,17 @@ class LeiosInstallationService(
         require(target.networkKey == null || target.networkKey == network)
         val key = requireNotNull(keys.findByIdOrNull(keyId))
         require(key.networkKey == network && key.poolId == pool && key.signingFileId != null)
-        val producerEvidence = eras.evidence(producer)
-        val hasProducerEvidence =
-            producerEvidence.freshness == "current" &&
-                producerEvidence.networkKey == network &&
-                producerEvidence.source == "host:${host.id}/node:${producer.id}"
         val era =
-            if (hasProducerEvidence) {
-                producerEvidence
-            } else {
-                val defaultObserver =
-                    nodes
-                        .findDefault()
-                        ?.takeIf { !it.isDeleted && it.type != "pool" && it.id != producer.id && eras.networkKey(it) == network }
-                val defaultEvidence = defaultObserver?.let { eras.evidence(it) }
-                if (defaultObserver != null &&
-                    defaultEvidence != null &&
-                    defaultEvidence.freshness == "current" &&
-                    defaultEvidence.networkKey == network &&
-                    defaultEvidence.source == "host:${defaultObserver.hostId}/node:${defaultObserver.id}"
-                ) {
-                    defaultEvidence
-                } else {
-                    try {
-                        eras.reestablishTarget(host, producer)
-                    } catch (_: Exception) {
-                    }
-                    eras.evidence(producer)
-                }
-            }
-        require(era.freshness == "current" && era.era == "dijkstra" && era.networkKey == network)
+            LeiosObserverResolver
+                .resolve(
+                    primaryObserver = producer,
+                    primaryHost = host,
+                    network = network,
+                    nodes = nodes,
+                    hosts = hosts,
+                    eras = eras,
+                ).evidence
+        require(era != null && era.freshness == "current" && era.era == "dijkstra" && era.networkKey == network)
         checkedPath(host.cardanoCliPath)
         val connection = HostConnection(host, producer)
         val folder = checkedPath("${host.nodeHomePath}/${producer.name}")
@@ -271,7 +246,7 @@ class LeiosInstallationService(
         val c = context(request.target, request.keyId)
         val secret = walletUtils.getSKeyContent(requireNotNull(files.findByIdOrNull(requireNotNull(c.key.signingFileId))), request.spendingPassword)
         val envelope = json.readTree(secret)
-        require(isValidBlsEnvelope(envelope)) { "Invalid signing key" }
+        require(PoolDeploymentService.isValidBlsSigningEnvelope(envelope)) { "Invalid signing key" }
         val id = UUID.randomUUID().toString()
         val intent = "direct:" + json.writeValueAsString(listOf(request.target.poolId, request.target.networkKey, c.target.poolId, c.target.networkKey))
         val inserted = jdbc.update(
@@ -312,7 +287,7 @@ class LeiosInstallationService(
                     require(item.isArray && item.size() in 3..4 && item[1].path("cborHex").asString().isNotBlank())
                     if (item.size() == 4 && !item[3].isNull) {
                         val values = if (item[3].isArray) item[3].toList() else listOf(item[3])
-                        require(values.all(::isValidBlsEnvelope))
+                        require(values.all(PoolDeploymentService::isValidBlsSigningEnvelope))
                     }
                 }
                 val vrfSecret = walletUtils.getSKeyContent(requireNotNull(files.findByIdOrNull(c.node.vrfSKeyId)), request.spendingPassword)

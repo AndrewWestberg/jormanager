@@ -87,10 +87,7 @@ class PoolDeploymentService(
             "absent"
         }
 
-    internal fun isValidBlsSigningEnvelope(node: JsonNode): Boolean =
-        node.isObject &&
-            node.path("type").asString() in BLS_SIGNING_KEY_TYPES &&
-            node.path("cborHex").asString().matches(BLS_SIGNING_KEY_CBOR_HEX_REGEX)
+    internal fun isValidBlsSigningEnvelope(node: JsonNode): Boolean = Companion.isValidBlsSigningEnvelope(node)
 
     internal fun validateBulkCredentials(node: JsonNode): ArrayNode {
         require(node is ArrayNode) { "Invalid existing bulk credentials" }
@@ -580,6 +577,12 @@ class PoolDeploymentService(
         internal const val BLS_SIGNING_KEY_TYPE_UPSTREAM_TYPO = "BlsSigningKey_bls12-381-BLS-Signature-Mininimal-Signature-Size"
         internal val BLS_SIGNING_KEY_TYPES = setOf(BLS_SIGNING_KEY_TYPE, BLS_SIGNING_KEY_TYPE_UPSTREAM_TYPO)
         internal val BLS_SIGNING_KEY_CBOR_HEX_REGEX = Regex("5820[0-9a-fA-F]{64}")
+
+        fun isValidBlsSigningEnvelope(node: JsonNode): Boolean =
+            node.isObject &&
+                node.path("type").asString() in BLS_SIGNING_KEY_TYPES &&
+                node.path("cborHex").asString().matches(BLS_SIGNING_KEY_CBOR_HEX_REGEX)
+
         private val STANDALONE_SHELLEY_FLAG_LINE =
             Regex("(?m)^[ \\t]*--shelley-(?:kes-key|vrf-key|operational-certificate|bls-key)[ \\t]+[^\\s\\\\]+[ \\t]*\\\\?[ \\t]*\\r?\\n?")
         private val INLINE_SHELLEY_FLAG =

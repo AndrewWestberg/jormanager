@@ -107,6 +107,7 @@ class LedgerProjectionAndThrottleTest {
         val historyRows = mutableListOf<HistoryRow>()
         val utxoRows = mutableListOf<UtxoRow>()
         val utxoAssetRows = mutableListOf<UtxoAssetRow>()
+        val effectiveInputCountsByInclusion = linkedMapOf<Long, Long>()
         var nextInclusionId = 100L
 
         fun clearSql() {
@@ -392,7 +393,13 @@ class LedgerProjectionAndThrottleTest {
                             }
                         }
                 }
-                normalized.contains("FROM input_occurrences", ignoreCase = true) -> listOf(listOf(0L))
+                normalized.contains("FROM input_occurrences", ignoreCase = true) -> {
+                    val inclusionId = params.values
+                        .filterIsInstance<Number>()
+                        .firstOrNull()
+                        ?.toLong()
+                    listOf(listOf(effectiveInputCountsByInclusion[inclusionId] ?: 0L))
+                }
                 normalized.contains("FROM output_occurrences", ignoreCase = true) ||
                     normalized.contains("FROM reversible_changes", ignoreCase = true) ||
                     normalized.contains("FROM leios_announcements", ignoreCase = true) -> emptyList()
@@ -491,8 +498,23 @@ class LedgerProjectionAndThrottleTest {
                     }
                     1
                 }
-                normalized.startsWith("UPDATE ledger_utxos", ignoreCase = true) ||
-                    normalized.startsWith("DELETE FROM reversible_changes", ignoreCase = true) -> 0
+                normalized.startsWith("UPDATE ledger_utxos", ignoreCase = true) -> {
+                    val network = params.values.filterIsInstance<String>().firstOrNull()
+                    val inclusionId = params.values
+                        .filterIsInstance<Number>()
+                        .lastOrNull()
+                        ?.toLong()
+                    var updated = 0
+                    for (idx in utxoRows.indices) {
+                        val row = utxoRows[idx]
+                        if ((network == null || row.network == network) && row.spendingInclusionId == inclusionId) {
+                            utxoRows[idx] = row.copy(spendingInclusionId = null)
+                            updated++
+                        }
+                    }
+                    updated
+                }
+                normalized.startsWith("DELETE FROM reversible_changes", ignoreCase = true) -> 0
                 else -> error("Unhandled mutation in FakeLedgerStore: $sql")
             }
         }
@@ -949,5 +971,37 @@ class LedgerProjectionAndThrottleTest {
                 val assetKeys = utxos.toNativeAssetMap().keys.toList()
                 assertEquals(assetKeys.sorted(), assetKeys)
             }
+        }
+
+    @Test
+    fun `rollback crossing pruned spent-UTxO history raises ReplayRequiredException and marks network unavailable`() =
+        withFakeDatabase { store, coordinator, _, _ ->
+            val network = "pruned-rollback-net"
+            val hash1 = ByteArray(32) { 0x11 }
+            val hash2 = ByteArray(32) { 0x22 }
+            store.inclusions[10L] = InclusionRow(10L, network, hash1, BigDecimal.valueOf(10), BigDecimal.valueOf(1), null, 7, ByteArray(32), ByteArray(32), adopted = true, complete = true)
+            store.inclusions[11L] = InclusionRow(11L, network, hash2, BigDecimal.valueOf(20), BigDecimal.valueOf(2), hash1, 7, ByteArray(32), ByteArray(32), adopted = true, complete = true)
+            store.syncStates[network] = SyncRow(network, 5L, BigDecimal.valueOf(20), hash2, 11L, "complete", null)
+
+            // Inclusion 11 had 2 effective spent inputs, but only 1 spent UTxO row remains (the other was pruned).
+            store.effectiveInputCountsByInclusion[11L] = 2L
+            store.utxoRows += UtxoRow(
+                id = 1L,
+                network = network,
+                txId = "aa".repeat(32),
+                txIx = 0,
+                address = "addr_test1qqqq",
+                lovelace = "5000000",
+                spendingInclusionId = 11L,
+            )
+
+            assertThrows(ChainIngestionCoordinator.ReplayRequiredException::class.java) {
+                coordinator.rollback(network, ChainPoint("10", hash1.toHexString()), 5L)
+            }
+
+            val state = store.syncStates.getValue(network)
+            assertEquals(6L, state.generation)
+            assertEquals("unavailable", state.status)
+            assertEquals("Rollback crossed pruned spent-UTxO history; verified replay required", state.reason)
         }
 }
