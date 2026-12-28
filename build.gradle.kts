@@ -20,7 +20,7 @@ plugins {
 }
 
 group = "com.swiftmako"
-version = "11.4.0"
+version = "12.0.0"
 java.sourceCompatibility = JavaVersion.VERSION_21
 java.targetCompatibility = JavaVersion.VERSION_21
 
