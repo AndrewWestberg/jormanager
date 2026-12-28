@@ -144,11 +144,7 @@ class PoolRetirementController(
         try {
             SocketResponse.Success("pool_retirement_submit", execute(input))
         } catch (e: Exception) {
-            SocketResponse.findInvalidSpendingPassword(e)?.let {
-                return SocketResponse.Error("pool_retirement_submit", SocketResponse.invalidSpendingPasswordFailure("pool_retirement_submit", input.requestId))
-            }
-            SocketResponse.Error(
-                "pool_retirement_submit",
+            SocketResponse.errorOrInvalidPassword("pool_retirement_submit", e, input.requestId) {
                 SocketResponse.PublicFailure(
                     e.javaClass.simpleName,
                     "Retirement submission failed; the outcome may be unknown if submission was interrupted.",
@@ -156,6 +152,6 @@ class PoolRetirementController(
                     "retry",
                     input.requestId
                 )
-            )
+            }
         }
 }

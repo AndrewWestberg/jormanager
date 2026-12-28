@@ -260,4 +260,36 @@ class LeiosObservationServiceTest {
         assertThat(observed.selected).isNull()
         assertThat(commands.all { "/relays/relay1/db/socket" in it }).isTrue()
     }
+
+    @Test
+    fun `refresh rethrows transport error on leios-committee instead of saving observation`() {
+        every { anyConstructed<HostConnection>().command(any<List<String>>()) } answers {
+            val args = firstArg<List<String>>()
+            commands += args
+            when {
+                args.contains("tip") -> """{"slot":1234,"hash":"$tipHashHex"}"""
+                args.contains("pool-state") ->
+                    """
+                    {
+                      "${coreNode.poolId}": {
+                        "blsKey": {"bksKey": "$currentBlsHex", "bksRegisteredIn": 14},
+                        "retiring": null,
+                        "futureStakePoolParams": null
+                      }
+                    }
+                    """.trimIndent()
+                args.contains("stake-snapshot") -> """{"pools":{},"total":{"stakeMark":1,"stakeSet":1,"stakeGo":1}}"""
+                args.contains("leios-committee") ->
+                    throw IllegalStateException(
+                        "Command failed: /bin/cardano-cli dijkstra query leios-committee --testnet-magic 42 --socket-path /nodes/core/db/socket --output-json: Network.Socket.connect: does not exist",
+                    )
+                else -> error("Unexpected command $args")
+            }
+        }
+
+        org.junit.jupiter.api.assertThrows<IllegalStateException> {
+            service.refresh(coreHost, coreNode)
+        }
+        io.mockk.verify(exactly = 0) { observations.save(any()) }
+    }
 }

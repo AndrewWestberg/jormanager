@@ -89,21 +89,17 @@ class PoolCreationController(
                 ),
             )
         } catch (e: Exception) {
-            val passwordFailure = SocketResponse.findInvalidSpendingPassword(e)
             messages.convertAndSend(
                 "/topic/messages",
-                SocketResponse.Error(
-                    "createnode",
-                    passwordFailure?.let {
-                        SocketResponse.invalidSpendingPasswordFailure("createnode", request.requestId)
-                    } ?: SocketResponse.PublicFailure(
+                SocketResponse.errorOrInvalidPassword("createnode", e, request.requestId) {
+                    SocketResponse.PublicFailure(
                         "PoolCreationFailed",
                         "Pool setup failed; inspect protected server diagnostics.",
                         "createnode",
                         "retry",
                         request.requestId,
-                    ),
-                ),
+                    )
+                },
             )
         }
     }

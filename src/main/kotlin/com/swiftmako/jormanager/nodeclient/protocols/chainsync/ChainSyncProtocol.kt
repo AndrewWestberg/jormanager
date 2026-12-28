@@ -10,6 +10,7 @@ import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.ChainPoint
+import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.model.pooltool.Data
 import com.swiftmako.jormanager.model.pooltool.PooltoolStats
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
@@ -220,11 +221,7 @@ class ChainSyncProtocol(
                     try {
                         cardanoRepository.observeBlockEra(host, node, era)
                         val evidence = cardanoRepository.evidence(node)
-                        if (evidence.freshness == "current" &&
-                            com.swiftmako.jormanager.model
-                                .QueryTip(evidence.era.orEmpty())
-                                .eraNumber == era
-                        ) {
+                        if (evidence.freshness == "current" && QueryTip(evidence.era.orEmpty()).eraNumber >= era) {
                             confirmedObservedEra = era
                             nextEraRefreshRetryNanos = 0L
                         } else {

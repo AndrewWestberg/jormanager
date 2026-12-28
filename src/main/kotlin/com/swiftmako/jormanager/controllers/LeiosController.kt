@@ -5,6 +5,7 @@ import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.LeiosKeyRequest
 import com.swiftmako.jormanager.services.LeiosKeyService
 import com.swiftmako.jormanager.services.LeiosObservationService
+import com.swiftmako.jormanager.services.LeiosObserverResolver
 import com.swiftmako.jormanager.model.LeiosInstallRequest
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import com.swiftmako.jormanager.services.LeiosInstallationService
@@ -145,10 +146,15 @@ class LeiosController(
                 )
             )
         } catch (e: Exception) {
-            SocketResponse.findInvalidSpendingPassword(e)?.let {
-                return SocketResponse.Error(responseType, SocketResponse.invalidSpendingPasswordFailure(responseType, request.requestId))
+            SocketResponse.errorOrInvalidPassword(responseType, e, request.requestId) {
+                SocketResponse.PublicFailure(
+                    code = "LeiosOperationFailed",
+                    message = "Key operation failed; check the target and authorization",
+                    operation = responseType,
+                    retryDisposition = "retry",
+                    requestId = request.requestId,
+                )
             }
-            failure(responseType, request.requestId, "Key operation failed; check the target and authorization")
         }
 
     @MessageMapping("/leios/key/prepare")
@@ -165,30 +171,30 @@ class LeiosController(
         try {
             SocketResponse.Success("leios_key_installation", installationService.install(request))
         } catch (error: Exception) {
-            SocketResponse.findInvalidSpendingPassword(error)?.let {
-                return SocketResponse.Error("leios_key_installation", SocketResponse.invalidSpendingPasswordFailure("leios_key_installation", request.requestId))
+            SocketResponse.errorOrInvalidPassword("leios_key_installation", error, request.requestId) {
+                val safeReasons = setOf(
+                    "Authorization required",
+                    "Invalid signing key",
+                    "Installation request ID belongs to another action",
+                    "Installation request ID belongs to another target",
+                    "Installation target has changed",
+                    "Producer service user differs from the credential owner",
+                    "Unsupported producer startup configuration",
+                    "Pool child requires bulk credentials"
+                )
+                val message = if (error is LeiosInstallationService.InstallationFailure) {
+                    error.message
+                } else {
+                    error.message?.takeIf { it in safeReasons }
+                }
+                SocketResponse.PublicFailure(
+                    code = "LeiosOperationFailed",
+                    message = message ?: "Installation target or authorization is invalid",
+                    operation = "leios_key_installation",
+                    retryDisposition = (error as? LeiosInstallationService.InstallationFailure)?.disposition ?: "retry",
+                    requestId = request.requestId,
+                )
             }
-            val safeReasons = setOf(
-                "Authorization required",
-                "Invalid signing key",
-                "Installation request ID belongs to another action",
-                "Installation request ID belongs to another target",
-                "Installation target has changed",
-                "Producer service user differs from the credential owner",
-                "Unsupported producer startup configuration",
-                "Pool child requires bulk credentials"
-            )
-            val message = if (error is LeiosInstallationService.InstallationFailure) {
-                error.message
-            } else {
-                error.message?.takeIf { it in safeReasons }
-            }
-            failure(
-                "leios_key_installation",
-                request.requestId,
-                message ?: "Installation target or authorization is invalid",
-                (error as? LeiosInstallationService.InstallationFailure)?.disposition ?: "retry"
-            )
         }
 
     @MessageMapping("/leios/status")
@@ -205,32 +211,29 @@ class LeiosController(
             require(request.target.networkKey == null || request.target.networkKey == network)
             val target = Target(request.target.hostId, request.target.nodeId, pool, network)
             val era = try {
-                fun currentEraFor(candidate: com.swiftmako.jormanager.entities.Node?): String? =
-                    candidate?.takeIf { !it.isDeleted && it.type != "pool" && eras.networkKey(it) == network }?.let {
-                        val evidence = eras.evidence(it)
-                        evidence.era.takeIf { _ ->
-                            evidence.freshness == "current" && evidence.networkKey == network &&
-                                evidence.source == "host:${it.hostId}/node:${it.id}"
-                        }
-                    }
                 val primaryObserver = when {
                     node.type == "pool" -> node.parentId?.let(nodes::findByIdOrNull) ?: nodes.findDefault()
                     else -> node
                 }
-                currentEraFor(primaryObserver)
-                    ?: currentEraFor(nodes.findDefault())
-                    ?: run {
-                        val queryNode =
-                            nodes.findDefault()?.takeIf { !it.isDeleted && it.type != "pool" && eras.networkKey(it) == network }
-                                ?: primaryObserver?.takeIf { !it.isDeleted && it.type != "pool" && eras.networkKey(it) == network }
-                        val queryHost = queryNode?.let { hosts.findByIdOrNull(it.hostId) }
-                        if (queryNode != null && queryHost != null) {
-                            eras.reestablishTarget(queryHost, queryNode)
-                            currentEraFor(queryNode)
-                        } else {
-                            null
-                        }
+                val primaryHost =
+                    primaryObserver?.let {
+                        if (it.hostId == host.id) host else hosts.findByIdOrNull(it.hostId)
                     }
+                if (primaryObserver != null && primaryHost != null) {
+                    LeiosObserverResolver
+                        .resolve(
+                            primaryObserver = primaryObserver,
+                            primaryHost = primaryHost,
+                            network = network,
+                            nodes = nodes,
+                            hosts = hosts,
+                            eras = eras,
+                            reestablishPreferDefault = true,
+                        ).evidence
+                        ?.era
+                } else {
+                    null
+                }
             } catch (_: Exception) {
                 null
             }

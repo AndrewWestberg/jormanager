@@ -103,49 +103,22 @@ class LeiosKeyService(
             else -> node
         }
         val primaryObserverHost = if (primaryObserver.id != node.id) requireNotNull(hosts.findByIdOrNull(primaryObserver.hostId)) else host
-        val (observer, observerHost, initialEvidence) =
+        val resolvedObserver =
             if (request.observerNodeId != null) {
-                Triple(primaryObserver, primaryObserverHost, null)
+                LeiosObserverResolver.ResolvedObserver(primaryObserver, primaryObserverHost, null)
             } else {
-                val primaryEvidence =
-                    if (!primaryObserver.isDeleted && primaryObserver.type != "pool" && eras.networkKey(primaryObserver) == network) {
-                        eras.evidence(primaryObserver)
-                    } else {
-                        null
-                    }
-                val hasPrimary =
-                    primaryEvidence != null &&
-                        primaryEvidence.freshness == "current" &&
-                        primaryEvidence.source == "host:${primaryObserverHost.id}/node:${primaryObserver.id}" &&
-                        primaryEvidence.networkKey == network
-                if (hasPrimary) {
-                    Triple(primaryObserver, primaryObserverHost, primaryEvidence)
-                } else {
-                    val defaultObserver =
-                        nodes
-                            .findDefault()
-                            ?.takeIf { !it.isDeleted && it.type != "pool" && it.id != primaryObserver.id && eras.networkKey(it) == network }
-                    val defaultHost = defaultObserver?.let { hosts.findByIdOrNull(it.hostId) }
-                    val defaultEvidence = defaultObserver?.let { eras.evidence(it) }
-                    if (defaultObserver != null &&
-                        defaultHost != null &&
-                        defaultEvidence != null &&
-                        defaultEvidence.freshness == "current" &&
-                        defaultEvidence.source == "host:${defaultHost.id}/node:${defaultObserver.id}" &&
-                        defaultEvidence.networkKey == network
-                    ) {
-                        Triple(defaultObserver, defaultHost, defaultEvidence)
-                    } else {
-                        if (!primaryObserver.isDeleted && primaryObserver.type != "pool" && eras.networkKey(primaryObserver) == network) {
-                            try {
-                                eras.reestablishTarget(primaryObserverHost, primaryObserver)
-                            } catch (_: Exception) {
-                            }
-                        }
-                        Triple(primaryObserver, primaryObserverHost, null)
-                    }
-                }
+                LeiosObserverResolver.resolve(
+                    primaryObserver = primaryObserver,
+                    primaryHost = primaryObserverHost,
+                    network = network,
+                    nodes = nodes,
+                    hosts = hosts,
+                    eras = eras,
+                )
             }
+        val observer = resolvedObserver.observer
+        val observerHost = resolvedObserver.host
+        val initialEvidence = resolvedObserver.evidence
 
         fun validateTarget(preloadedEvidence: CardanoRepository.EraEvidence? = null): CardanoRepository.EraEvidence {
             check(!observer.isDeleted && eras.networkKey(observer) == network)

@@ -2,6 +2,7 @@ package com.swiftmako.jormanager.nodeclient.protocols
 
 import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.entities.Host
+import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.ChainPoint
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LeiosFetchProtocol
@@ -9,6 +10,7 @@ import com.swiftmako.jormanager.nodeclient.protocols.chainsync.ChainSyncProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.fixtures.CatchupFixtures as F
 import com.swiftmako.jormanager.nodeclient.protocols.mux.Mux
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
+import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import com.swiftmako.jormanager.services.PooltoolService
@@ -31,14 +33,17 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito
 import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
 
@@ -1518,6 +1523,171 @@ class ChainSyncResponsivenessTest {
             }
         }
     }
+
+    @Test
+    fun historicalConwaySyncStopsEraQueriesWhenNodeTipIsAlreadyDijkstra() =
+        runBlocking {
+            withTimeout(10_000L) {
+                val coordinator = mock(ChainIngestionCoordinator::class.java)
+                val host = mock(Host::class.java)
+                val node = mock(Node::class.java)
+                val cardanoRepository = mock(CardanoRepository::class.java)
+                val calls = AtomicInteger(0)
+                val firstCallDone = CountDownLatch(1)
+                doAnswer {
+                    calls.incrementAndGet()
+                    firstCallDone.countDown()
+                    null
+                }.`when`(cardanoRepository).observeBlockEra(host, node, 6)
+                Mockito
+                    .`when`(cardanoRepository.evidence(node))
+                    .thenReturn(CardanoRepository.EraEvidence("net", "dijkstra", "current", "host:1/node:1", generation = 1L))
+
+                val session = NetworkChainSession("net", coordinator, false, 1L, 21600L)
+                val sync =
+                    ChainSyncProtocol(
+                        host = host,
+                        shelleyGenesisHash = ByteArray(32),
+                        chainBlocks = emptyList(),
+                        chainRepository = mock(ChainRepository::class.java),
+                        isPooltool = false,
+                        pooltoolService = mock(PooltoolService::class.java),
+                        pooltoolApiKey = "",
+                        poolId = "",
+                        session = session,
+                        node = node,
+                        cardanoRepository = cardanoRepository,
+                        eraRefreshRetryBackoffNanos = 0L,
+                    )
+                try {
+                    send(sync)
+                    sync.receiveData(ByteBuffer.wrap(intersection))
+                    send(sync)
+
+                    var prevHash: ByteArray? = null
+                    val conwayBlocks =
+                        (1L..5L).map { slot ->
+                            val blk = F.block(6, slot, prevHash, emptyList())
+                            prevHash = F.blockHash(blk)
+                            blk
+                        }
+                    val tipHash = F.blockHash(conwayBlocks.last())
+
+                    // First Conway header triggers one era observation; Dijkstra tip (>= 6) confirms era 6 immediately.
+                    sync.receiveData(ByteBuffer.wrap(F.rollForward(6, conwayBlocks[0], 5L, tipHash, 5L)))
+                    send(sync)
+                    assertThat(withContext(Dispatchers.IO) { firstCallDone.await(2, TimeUnit.SECONDS) }).isTrue()
+                    // Give the era coroutine a brief moment to commit confirmedObservedEra = 6.
+                    delay(50)
+
+                    // Subsequent Conway headers must not trigger additional era queries.
+                    for (idx in 1 until conwayBlocks.size) {
+                        sync.receiveData(ByteBuffer.wrap(F.rollForward(6, conwayBlocks[idx], 5L, tipHash, 5L)))
+                        send(sync)
+                    }
+                    delay(100)
+                    assertThat(calls.get()).isEqualTo(1)
+                } finally {
+                    sync.shutdown()
+                    session.close()
+                }
+            }
+        }
+
+    @Test
+    fun transientEraRefreshFailureRetriesUntilConfirmedThenStops() =
+        runBlocking {
+            withTimeout(10_000L) {
+                val coordinator = mock(ChainIngestionCoordinator::class.java)
+                val host = mock(Host::class.java)
+                val node = mock(Node::class.java)
+                val cardanoRepository = mock(CardanoRepository::class.java)
+                val calls = AtomicInteger(0)
+                val attempt1Done = CountDownLatch(1)
+                val attempt2Done = CountDownLatch(1)
+                val attempt3Done = CountDownLatch(1)
+                var currentEvidence = CardanoRepository.EraEvidence("net", null, "unavailable", null, generation = 0L)
+
+                doAnswer {
+                    when (calls.incrementAndGet()) {
+                        1 -> {
+                            currentEvidence = CardanoRepository.EraEvidence("net", null, "unavailable", null, generation = 0L)
+                            attempt1Done.countDown()
+                            throw IllegalStateException("transient ssh error")
+                        }
+                        2 -> {
+                            currentEvidence = CardanoRepository.EraEvidence("net", "conway", "current", "host:1/node:1", generation = 1L)
+                            attempt2Done.countDown()
+                        }
+                        else -> {
+                            currentEvidence = CardanoRepository.EraEvidence("net", "dijkstra", "current", "host:1/node:1", generation = 2L)
+                            attempt3Done.countDown()
+                        }
+                    }
+                    null
+                }.`when`(cardanoRepository).observeBlockEra(host, node, 7)
+                doAnswer { currentEvidence }.`when`(cardanoRepository).evidence(node)
+
+                val session = NetworkChainSession("net", coordinator, false, 1L, 21600L)
+                val sync =
+                    ChainSyncProtocol(
+                        host = host,
+                        shelleyGenesisHash = ByteArray(32),
+                        chainBlocks = emptyList(),
+                        chainRepository = mock(ChainRepository::class.java),
+                        isPooltool = false,
+                        pooltoolService = mock(PooltoolService::class.java),
+                        pooltoolApiKey = "",
+                        poolId = "",
+                        session = session,
+                        node = node,
+                        cardanoRepository = cardanoRepository,
+                        eraRefreshRetryBackoffNanos = 0L,
+                    )
+                try {
+                    send(sync)
+                    sync.receiveData(ByteBuffer.wrap(intersection))
+                    send(sync)
+
+                    var prevHash: ByteArray? = null
+                    val dijkstraBlocks =
+                        (1L..4L).map { slot ->
+                            val blk = F.block(7, slot, prevHash, emptyList())
+                            prevHash = F.blockHash(blk)
+                            blk
+                        }
+                    val tipHash = F.blockHash(dijkstraBlocks.last())
+
+                    // Header 1: transient failure -> not confirmed
+                    sync.receiveData(ByteBuffer.wrap(F.rollForward(7, dijkstraBlocks[0], 4L, tipHash, 4L)))
+                    send(sync)
+                    assertThat(withContext(Dispatchers.IO) { attempt1Done.await(2, TimeUnit.SECONDS) }).isTrue()
+                    delay(50)
+
+                    // Header 2: node still lagging in Conway (6 < 7) -> retries again
+                    sync.receiveData(ByteBuffer.wrap(F.rollForward(7, dijkstraBlocks[1], 4L, tipHash, 4L)))
+                    send(sync)
+                    assertThat(withContext(Dispatchers.IO) { attempt2Done.await(2, TimeUnit.SECONDS) }).isTrue()
+                    delay(50)
+
+                    // Header 3: node reports Dijkstra (7 >= 7) -> confirmed
+                    sync.receiveData(ByteBuffer.wrap(F.rollForward(7, dijkstraBlocks[2], 4L, tipHash, 4L)))
+                    send(sync)
+                    assertThat(withContext(Dispatchers.IO) { attempt3Done.await(2, TimeUnit.SECONDS) }).isTrue()
+                    delay(50)
+
+                    // Header 4: already confirmed -> must NOT invoke observeBlockEra again
+                    sync.receiveData(ByteBuffer.wrap(F.rollForward(7, dijkstraBlocks[3], 4L, tipHash, 4L)))
+                    send(sync)
+                    delay(100)
+
+                    assertThat(calls.get()).isEqualTo(3)
+                } finally {
+                    sync.shutdown()
+                    session.close()
+                }
+            }
+        }
 
     @org.springframework.context.annotation.Configuration
     @org.springframework.transaction.annotation.EnableTransactionManagement

@@ -48,6 +48,10 @@ configurations.configureEach {
             useVersion(Versions.BOUNCY_CASTLE)
             because("Keep Bouncy Castle jdk18on modules aligned and remediate CVE-2026-103605..CVE-2026-103617")
         }
+        if (requested.group == "org.apache.tomcat.embed") {
+            useVersion(Versions.TOMCAT)
+            because("Keep Tomcat embed modules aligned and remediate GHSA-hjgg-fgrg-v37h")
+        }
     }
 }
 
