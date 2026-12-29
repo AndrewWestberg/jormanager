@@ -367,4 +367,42 @@ class WalletUtilsTest {
             }
             Unit
         }
+
+    @Test
+    fun `getWalletItems with allowCliFallback false skips CLI queries during sync and returns saved metadata`() =
+        runBlocking {
+            val f = Fixture()
+            val stakeEntry =
+                WalletEntry(
+                    id = 202,
+                    name = "pool-owner",
+                    type = "stake",
+                    paymentAddr = "addr_test1q_owner",
+                    paymentSkey = File(name = "owner.skey", content = "encrypted"),
+                    stakingAddr = "stake_test1u_owner",
+                )
+            every { f.wallets.findAllNotDeleted() } returns listOf(f.entries.single(), stakeEntry)
+            val connection = mockk<HostConnection>()
+
+            val items =
+                f.utils.getWalletItems(
+                    magicString = "--testnet-magic 1",
+                    era = "conway",
+                    node = f.node,
+                    host = f.host,
+                    connection = connection,
+                    allowCliFallback = false,
+                )
+
+            assertEquals(2, items.size)
+            assertEquals("funds", items[0].name)
+            assertEquals(null, items[0].paymentAddrLovelace)
+            assertEquals(null, items[0].paymentAddrUtxoCount)
+            assertEquals(null, items[0].nativeAssetMap)
+            assertEquals("pool-owner", items[1].name)
+            assertEquals("stake_test1u_owner", items[1].stakingAddr)
+            assertEquals(null, items[1].stakingAddrRegistered)
+            assertEquals(null, items[1].stakingAddrLovelace)
+            verify(exactly = 0) { connection.commandArgs(any()) }
+        }
 }

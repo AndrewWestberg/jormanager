@@ -91,6 +91,38 @@ class WalletController
             }
         }
 
+        data class QueryWalletEntriesRequest(
+            val requestId: String,
+            val walletIds: List<Long>,
+        )
+
+        private fun publishDefaultChainStatus(defaultNode: com.swiftmako.jormanager.entities.Node) {
+            val chainState = runCatching { walletUtils.walletChainReadState(defaultNode) }.getOrNull() ?: return
+            try {
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(
+                        type = "chainstatus",
+                        data =
+                            mapOf(
+                                "networkKey" to chainState.networkKey,
+                                "status" to chainState.status,
+                                "reason" to chainState.reason,
+                                "observedTip" to chainState.observedTip,
+                                "lastCompletePoint" to chainState.lastCompletePoint,
+                                "walletReady" to chainState.walletReady,
+                                "generation" to chainState.generation,
+                                "syncedBlockHeight" to chainState.syncedBlockHeight,
+                                "observedTipHeight" to chainState.observedTipHeight,
+                                "defaultNetwork" to true,
+                            ),
+                    ),
+                )
+            } catch (_: Throwable) {
+                // Ignore best-effort chain status notification errors
+            }
+        }
+
         @MessageMapping("/wallet")
         @SendTo("/topic/messages")
         fun getWalletEntries(): SocketResponse<List<WalletItem>> =
@@ -109,7 +141,18 @@ class WalletController
                                 ?: throw IOException("Host not found for default node!")
                         val socketPath = "--socket-path ${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
                         val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
-                        val result = runBlocking { walletUtils.getWalletItems(magicString, era, defaultNode, defaultHost) }
+                        publishDefaultChainStatus(defaultNode)
+                        val result =
+                            runBlocking {
+                                walletUtils.getWalletItems(
+                                    magicString = magicString,
+                                    era = era,
+                                    node = defaultNode,
+                                    host = defaultHost,
+                                    entries = walletRepository.findAllNotDeleted(),
+                                    allowCliFallback = false,
+                                )
+                            }
                         SocketResponse.Success(
                             type = "wallet",
                             data = result
@@ -120,6 +163,67 @@ class WalletController
                 val error = "Fatal error getting wallet entries!"
                 log.error(e) { error }
                 SocketResponse.Error(type = "wallet", exception = e)
+            }
+
+        @MessageMapping("/wallet/query")
+        @SendTo("/topic/messages")
+        fun queryWalletEntriesViaCli(request: QueryWalletEntriesRequest): SocketResponse<Any> =
+            try {
+                require(request.requestId.isNotBlank() && request.requestId.length <= 128) { "Invalid request ID" }
+                val requestedIds = request.walletIds.distinct()
+                require(requestedIds.isNotEmpty() && requestedIds.size <= 100) { "Select between 1 and 100 wallets to query" }
+                val defaultNode = nodeRepository.findDefault() ?: throw IOException("Error finding default node!")
+                val genesisFile =
+                    fileRepository.findByIdOrNull(defaultNode.genesisShelleyFileId)
+                        ?: throw IOException("Error finding shelley genesis file!")
+                val genesis = requireNotNull(json.readValue(genesisFile.content, GenesisShelley::class.java))
+                val magicString =
+                    if (genesis.networkId.equals("testnet", ignoreCase = true)) {
+                        "--testnet-magic ${genesis.networkMagic}"
+                    } else {
+                        "--mainnet"
+                    }
+                val defaultHost =
+                    hostRepository.findByIdOrNull(defaultNode.hostId)
+                        ?: throw IOException("Host not found for default node!")
+                val socketPath = "--socket-path ${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
+                val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
+                val entries = walletRepository.findAllNotDeleted().filter { it.id in requestedIds }
+                val connection = HostConnection(defaultHost, defaultNode, localCommandTimeoutSecs = 90L)
+                val items =
+                    if (entries.isEmpty()) {
+                        emptyList()
+                    } else {
+                        runBlocking {
+                            walletUtils.getWalletItems(
+                                magicString = magicString,
+                                era = era,
+                                node = defaultNode,
+                                host = defaultHost,
+                                connection = connection,
+                                entries = entries,
+                                allowCliFallback = true,
+                            )
+                        }
+                    }
+                SocketResponse.Success(
+                    type = "wallet_query",
+                    data = mapOf("requestId" to request.requestId, "items" to items),
+                )
+            } catch (e: Throwable) {
+                log.warn(e) { "Manual CLI wallet query failed for requestId=${request.requestId}" }
+                SocketResponse.Error(
+                    type = "wallet_query",
+                    exception =
+                        SocketResponse.PublicFailure(
+                            code = "WALLET_CLI_QUERY_FAILED",
+                            message = e.cause?.message ?: e.message ?: "Unable to query wallet balance from node.",
+                            operation = "wallet_query",
+                            retryDisposition = "retry",
+                            requestId = request.requestId,
+                            target = null,
+                        ),
+                )
             }
 
         @MessageMapping("/calculatefee")

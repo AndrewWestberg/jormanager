@@ -52,6 +52,8 @@ class TransactionController(
                 "lastCompletePoint" to status.lastCompletePoint,
                 "walletReady" to status.walletReady,
                 "generation" to status.generation,
+                "syncedBlockHeight" to status.syncedBlockHeight,
+                "observedTipHeight" to status.observedTipHeight,
                 "replay" to coverage
             )
         }

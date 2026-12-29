@@ -172,6 +172,8 @@ export interface ChainReadState {
   reason: string | null
   observedTip: ChainPoint | null
   lastCompletePoint: ChainPoint | null
+  syncedBlockHeight?: number | null
+  observedTipHeight?: number | null
 }
 
 export interface LedgerReplayCoverage {

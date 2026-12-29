@@ -681,6 +681,8 @@ class LedgerProjectionAndThrottleTest {
                     lastCompletePoint = ChainPoint("250", completeHash.toHexString()),
                     walletReady = false,
                     generation = "3",
+                    syncedBlockHeight = 25L,
+                    observedTipHeight = 25L,
                 ),
                 response["readState"],
             )

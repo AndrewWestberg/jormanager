@@ -86,6 +86,8 @@ class WalletUtils
             return getWalletItems(magicString, era, node, host, entries = entries)
         }
 
+        fun walletChainReadState(node: Node) = chainIngestionCoordinator.walletIndexState(cardanoRepository.networkKey(node)).readState
+
         suspend fun getWalletItems(
             magicString: String,
             era: String,
@@ -93,12 +95,13 @@ class WalletUtils
             host: Host,
             connection: HostConnection = HostConnection(host, node),
             entries: List<WalletEntry> = walletRepository.findAllNotDeleted(),
+            allowCliFallback: Boolean = true,
         ): List<WalletItem> {
             if (entries.isEmpty()) return emptyList()
             val socket = "--socket-path ${host.nodeHomePath}/${node.name}/db/socket"
             val network = cardanoRepository.networkKey(node)
             val utxosByAddress =
-                getUtxosByAddress(
+                getUtxosByAddressOrNull(
                     host = host,
                     hostConnection = connection,
                     magicString = magicString,
@@ -107,7 +110,8 @@ class WalletUtils
                     paymentAddresses = entries.map { it.paymentAddr },
                     node = node,
                     networkKey = network,
-                )
+                    allowCliFallback = allowCliFallback,
+                ) ?: return entries.map(::buildUnsyncedWalletItem)
             val stakeAddresses =
                 entries
                     .filter { it.type == "stake" || it.type == "pledge" }
@@ -166,6 +170,21 @@ class WalletUtils
                 }
             return buildWalletItem(walletEntry, utxos, stakingInfo)
         }
+
+        private fun buildUnsyncedWalletItem(walletEntry: WalletEntry): WalletItem =
+            WalletItem(
+                id = walletEntry.id!!,
+                name = walletEntry.name,
+                type = walletEntry.type,
+                paymentAddr = walletEntry.paymentAddr,
+                hasPaymentKeys = walletEntry.paymentSkey != null,
+                paymentAddrUtxoCount = null,
+                paymentAddrLovelace = null,
+                stakingAddr = walletEntry.stakingAddr,
+                stakingAddrRegistered = null,
+                stakingAddrLovelace = null,
+                nativeAssetMap = null,
+            )
 
         private fun buildWalletItem(
             walletEntry: WalletEntry,
@@ -339,7 +358,32 @@ class WalletUtils
             paymentAddresses: Collection<String>,
             node: Node? = null,
             networkKey: String? = null,
-        ): Map<String, List<Utxo>> {
+        ): Map<String, List<Utxo>> =
+            requireNotNull(
+                getUtxosByAddressOrNull(
+                    host = host,
+                    hostConnection = hostConnection,
+                    magicString = magicString,
+                    socketPath = socketPath,
+                    era = era,
+                    paymentAddresses = paymentAddresses,
+                    node = node,
+                    networkKey = networkKey,
+                    allowCliFallback = true,
+                )
+            )
+
+        private fun getUtxosByAddressOrNull(
+            host: Host,
+            hostConnection: HostConnection,
+            magicString: String,
+            socketPath: String,
+            era: String,
+            paymentAddresses: Collection<String>,
+            node: Node? = null,
+            networkKey: String? = null,
+            allowCliFallback: Boolean = true,
+        ): Map<String, List<Utxo>>? {
             if (paymentAddresses.isEmpty()) return emptyMap()
             val targetNode = node ?: (nodeRepository.findDefault() ?: throw IOException("No default node"))
             require(
@@ -365,6 +409,9 @@ class WalletUtils
                         ledgerDao.liveUtxos(network, normAddr, indexed[normAddr].orEmpty())
                     }
                 return normalizedByRaw.mapValues { (_, normAddr) -> liveByNormalized[normAddr].orEmpty() }
+            }
+            if (!allowCliFallback) {
+                return null
             }
             val addressArgs = uniqueNormalized.flatMap { listOf("--address", it) }
             val args = listOf(host.cardanoCliPath, era, "query", "utxo") +

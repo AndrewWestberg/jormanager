@@ -47,6 +47,7 @@ const READ_QUERY_ENDPOINTS = new Set([
   '/jormanager/blocks',
   '/jormanager/file_options',
   '/jormanager/wallet',
+  '/jormanager/wallet/query',
   '/jormanager/getmetadata',
   '/jormanager/chainstatus',
   '/jormanager/node/chainstatus',
@@ -283,6 +284,13 @@ interface JorManagerState {
   walletLoading: boolean
   walletSubmitting: boolean
   stakingSubmitting: boolean
+  walletCliQueryingIds: number[]
+  walletCliFetchedIds: number[]
+  walletCliBatchActive: boolean
+  walletCliBatchCompleted: number
+  walletCliBatchTotal: number
+  walletCliBatchCurrentName: string | null
+  walletCliBatchCancelRequested: boolean
   leiosStatus: unknown | null
   leiosStatusError: string | null
   leiosStatusRequest: { requestId: string; nodeId: number; hostId: number; networkKey: string | null; invalidated?: boolean } | null
@@ -365,6 +373,13 @@ export const useJorManagerStore = defineStore('jormanager', {
     walletLoading: false,
     walletSubmitting: false,
     stakingSubmitting: false,
+    walletCliQueryingIds: [],
+    walletCliFetchedIds: [],
+    walletCliBatchActive: false,
+    walletCliBatchCompleted: 0,
+    walletCliBatchTotal: 0,
+    walletCliBatchCurrentName: null,
+    walletCliBatchCancelRequested: false,
     leiosStatus: null,
     leiosStatusError: null,
     leiosStatusRequest: null,
@@ -761,7 +776,28 @@ export const useJorManagerStore = defineStore('jormanager', {
         case 'leios_key_prepared':
         case 'leios_key_imported':
         case 'leios_key_installation':
-        case 'leios_registration_submitted': {
+        case 'leios_registration_submitted':
+        case 'wallet_query': {
+          if (message.type === 'wallet_query') {
+            const queryResult = message.data as { requestId: string; items?: WalletItem[] } | undefined
+            if (queryResult && Array.isArray(queryResult.items)) {
+              const normalized = queryResult.items.map(item => ({
+                ...item,
+                paymentAddrLovelace: item.paymentAddrLovelace == null ? null : String(item.paymentAddrLovelace),
+                stakingAddrLovelace: item.stakingAddrLovelace == null ? null : String(item.stakingAddrLovelace),
+                nativeAssetMap: item.nativeAssetMap == null
+                  ? null
+                  : Object.fromEntries(Object.entries(item.nativeAssetMap).map(([key, value]) => [key, String(value)]))
+              }))
+              const updatedById = new Map(normalized.map(item => [item.id, item]))
+              this.walletItems = this.walletItems.map(item => updatedById.get(item.id) ?? item)
+              const fetchedSet = new Set(this.walletCliFetchedIds)
+              normalized.forEach(item => {
+                if (item.paymentAddrLovelace !== null) fetchedSet.add(item.id)
+              })
+              this.walletCliFetchedIds = Array.from(fetchedSet)
+            }
+          }
           if (message.type.startsWith('leios_registration_') || message.type.startsWith('leios_key_')) {
             this.leiosResponses = { ...this.leiosResponses, [message.type]: { data: message.data, exception: message.exception } }
           }
@@ -1036,12 +1072,37 @@ export const useJorManagerStore = defineStore('jormanager', {
             this.toastError = { title: 'Wallet unavailable', message: message.exception?.message || 'Could not load wallet' }
             break
           }
-          this.walletItems = (message.data as WalletItem[]).map(item => ({
+          const incoming = (message.data as WalletItem[]).map(item => ({
             ...item,
             paymentAddrLovelace: item.paymentAddrLovelace == null ? null : String(item.paymentAddrLovelace),
             stakingAddrLovelace: item.stakingAddrLovelace == null ? null : String(item.stakingAddrLovelace),
             nativeAssetMap: item.nativeAssetMap == null ? null : Object.fromEntries(Object.entries(item.nativeAssetMap).map(([key, value]) => [key, String(value)]))
           }))
+          const hasRealBalances = incoming.some(item => item.paymentAddrLovelace !== null)
+          if (hasRealBalances) {
+            this.walletCliFetchedIds = []
+            this.walletCliBatchCancelRequested = true
+            this.walletItems = incoming
+          } else if (this.walletCliFetchedIds.length > 0) {
+            const existingById = new Map(this.walletItems.map(item => [item.id, item]))
+            const fetchedSet = new Set(this.walletCliFetchedIds)
+            this.walletItems = incoming.map(item => {
+              const existing = existingById.get(item.id)
+              if (existing && fetchedSet.has(item.id) && existing.paymentAddrLovelace !== null) {
+                return {
+                  ...existing,
+                  name: item.name,
+                  type: item.type,
+                  paymentAddr: item.paymentAddr,
+                  hasPaymentKeys: item.hasPaymentKeys,
+                  stakingAddr: item.stakingAddr
+                }
+              }
+              return item
+            })
+          } else {
+            this.walletItems = incoming
+          }
           break
         }
         case 'submittransaction':
@@ -1062,7 +1123,10 @@ export const useJorManagerStore = defineStore('jormanager', {
           break
         }
         case 'chainstatus': {
-          const data = message.data as (ChainReadState & { requestId?: string }) | undefined
+          const data = message.data as (ChainReadState & { requestId?: string; defaultNetwork?: boolean }) | undefined
+          if (data?.defaultNetwork === true && data.networkKey) {
+            this.walletNetworkKey = data.networkKey
+          }
           const accepted = !!data && (!data.requestId ||
             (data.requestId === this.chainStatusRequestId && data.networkKey === this.walletNetworkKey))
           if (data && accepted && data.networkKey) {
@@ -1482,7 +1546,12 @@ export const useJorManagerStore = defineStore('jormanager', {
       this.sendMessage('/jormanager/chainstatus', { requestId: this.chainStatusRequestId, networkKey })
     },
 
-    socketRequest<T>(destination: string, responseType: string, payload: Record<string, unknown>): Promise<T> {
+    socketRequest<T>(
+      destination: string,
+      responseType: string,
+      payload: Record<string, unknown>,
+      timeoutMs = 60000
+    ): Promise<T> {
       if (!this.stompClient?.connected) return Promise.reject(new Error('Not connected to the server'))
       const requestId = payload.requestId === undefined ? generateUUID() : payload.requestId
       if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)) {
@@ -1493,7 +1562,7 @@ export const useJorManagerStore = defineStore('jormanager', {
         const timer = window.setTimeout(() => {
           pendingRequests.delete(requestId)
           reject(new Error('No response received; the operation outcome may be uncertain'))
-        }, 60000)
+        }, timeoutMs)
         const networkKey = responseType === 'governancesubmit' ? this.walletNetworkKey : null
         const target = payload.target && typeof payload.target === 'object'
           ? Object.fromEntries(Object.entries(payload.target).filter(([key]) => ['nodeId', 'hostId', 'networkKey', 'poolId'].includes(key)))
@@ -1719,6 +1788,80 @@ export const useJorManagerStore = defineStore('jormanager', {
         this.walletLoading = true
       }
       this.sendMessage('/jormanager/wallet')
+    },
+
+    async queryWalletEntryViaCli(
+      walletId: number,
+      options: { silentError?: boolean } = {}
+    ): Promise<WalletItem | null> {
+      if (!this.connected || this.walletCliQueryingIds.includes(walletId)) return null
+      this.walletCliQueryingIds = [...this.walletCliQueryingIds, walletId]
+      try {
+        const response = await this.socketRequest<{ requestId: string; items: WalletItem[] }>(
+          '/jormanager/wallet/query',
+          'wallet_query',
+          { walletIds: [walletId] },
+          95000
+        )
+        return response.items?.[0] ?? null
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to query wallet balance from node.'
+        if (!options.silentError) {
+          this.toastError = { title: 'CLI Balance Query Error', message }
+        }
+        throw err
+      } finally {
+        this.walletCliQueryingIds = this.walletCliQueryingIds.filter(id => id !== walletId)
+      }
+    },
+
+    stopWalletCliBatch() {
+      this.walletCliBatchCancelRequested = true
+    },
+
+    async queryAllWalletsViaCli() {
+      if (!this.connected || this.walletCliBatchActive) return
+      const pendingIds = this.walletItems
+        .filter(item => item.paymentAddrLovelace === null)
+        .map(item => item.id)
+      if (pendingIds.length === 0) return
+
+      this.walletCliBatchActive = true
+      this.walletCliBatchCancelRequested = false
+      this.walletCliBatchCompleted = 0
+      this.walletCliBatchTotal = pendingIds.length
+      this.walletCliBatchCurrentName = null
+      let failedCount = 0
+
+      try {
+        for (const walletId of pendingIds) {
+          if (this.walletCliBatchCancelRequested || !this.connected || this.chainReadState?.walletReady) {
+            break
+          }
+          const current = this.walletItems.find(item => item.id === walletId)
+          if (!current || current.paymentAddrLovelace !== null) {
+            this.walletCliBatchCompleted += 1
+            continue
+          }
+          this.walletCliBatchCurrentName = current.name
+          try {
+            await this.queryWalletEntryViaCli(walletId, { silentError: true })
+          } catch {
+            failedCount += 1
+          }
+          this.walletCliBatchCompleted += 1
+        }
+        if (failedCount > 0 && !this.walletCliBatchCancelRequested) {
+          this.toastWarn = {
+            title: 'CLI Balance Query',
+            message: `${failedCount} wallet${failedCount === 1 ? '' : 's'} failed to query via node CLI.`
+          }
+        }
+      } finally {
+        this.walletCliBatchActive = false
+        this.walletCliBatchCurrentName = null
+        this.walletCliBatchCancelRequested = false
+      }
     },
 
 
