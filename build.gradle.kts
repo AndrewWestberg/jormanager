@@ -19,6 +19,10 @@ plugins {
     kotlin("plugin.jpa") version Versions.KOTLIN
 }
 
+noArg {
+    invokeInitializers = true
+}
+
 group = "com.swiftmako"
 version = "12.0.0"
 java.sourceCompatibility = JavaVersion.VERSION_21
