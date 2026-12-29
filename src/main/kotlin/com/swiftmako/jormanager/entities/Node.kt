@@ -114,6 +114,15 @@ data class Node(
     @Transient
     @get:JsonProperty("topologyPendingReload")
     val topologyPendingReload: Boolean = false,
+    @Transient
+    @get:JsonProperty("leiosPendingRestart")
+    val leiosPendingRestart: Boolean = false,
+    @Transient
+    @get:JsonProperty("leiosKeyStatus")
+    val leiosKeyStatus: String? = null,
+    @Transient
+    @get:JsonProperty("scheduledRetirementEpoch")
+    val scheduledRetirementEpoch: Long? = null,
 ) {
     init {
         ensureTransientDefaults()

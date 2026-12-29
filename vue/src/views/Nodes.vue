@@ -214,28 +214,49 @@
 
             <template #cell(kesExpireTimeSec)="{ item, value }">
               <div
-                v-if="(value as number) > -1"
+                v-if="(value as number) > -1 || leiosExceptionPill(item) || item.scheduledRetirementEpoch != null"
                 class="d-inline-flex align-items-center gap-2 flex-wrap"
               >
+                <template v-if="(value as number) > -1">
+                  <span
+                    v-if="kesExceptionClass(value as number, item)"
+                    class="jm-pill jm-mono"
+                    :class="kesExceptionClass(value as number, item)"
+                  >
+                    {{ formatKesExpiry(value as number) }}
+                  </span>
+                  <span
+                    v-else
+                    class="jm-mono small text-secondary"
+                  >
+                    {{ formatKesExpiry(value as number) }}
+                  </span>
+                </template>
                 <span
-                  v-if="kesExceptionClass(value as number, item)"
-                  class="jm-pill jm-mono"
-                  :class="kesExceptionClass(value as number, item)"
-                >
-                  {{ formatKesExpiry(value as number) }}
-                </span>
-                <span
-                  v-else
-                  class="jm-mono small text-secondary"
-                >
-                  {{ formatKesExpiry(value as number) }}
-                </span>
-                <span
-                  v-if="isKesPendingRestart(item)"
+                  v-if="isNodePendingRestart(item)"
                   class="jm-pill jm-pill-amber"
+                  :data-testid="`pending-restart-pill-${item.id}`"
                 >
                   Pending Restart
                 </span>
+                <button
+                  v-if="leiosExceptionPill(item)"
+                  type="button"
+                  class="jm-pill jm-pill-amber jm-pill-btn"
+                  :data-testid="`leios-status-pill-${item.id}`"
+                  @click="leiosNodeId = item.id"
+                >
+                  {{ leiosExceptionPill(item) }}
+                </button>
+                <button
+                  v-if="item.scheduledRetirementEpoch != null"
+                  type="button"
+                  class="jm-pill jm-pill-rose jm-pill-btn"
+                  :data-testid="`retiring-pill-${item.id}`"
+                  @click="openCancelRetirementModal(item.id)"
+                >
+                  Retiring Ep <span class="jm-mono">{{ item.scheduledRetirementEpoch }}</span>
+                </button>
               </div>
               <span
                 v-else
@@ -348,6 +369,16 @@
                       aria-hidden="true"
                     />
                     Retire stake pool
+                  </BDropdownItem>
+                  <BDropdownItem
+                    :data-testid="`cancel-retirement-menu-item-${item.id}`"
+                    @click="openCancelRetirementModal(item.id)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'ban']"
+                      aria-hidden="true"
+                    />
+                    Cancel pool retirement
                   </BDropdownItem>
                 </BDropdown>
               </div>
@@ -1072,6 +1103,92 @@
       />
     </BModal>
 
+    <!-- Cancel Pool Retirement Modal -->
+    <BModal
+      v-model="showCancelRetireModal"
+      :title="cancelRetireStep === 1 ? 'Cancel pool retirement' : 'Authorize retirement cancellation'"
+      :no-close-on-backdrop="true"
+      no-footer
+      :no-close-on-esc="cancelRetirementBusy"
+      :no-header-close="cancelRetirementBusy"
+      @hidden="resetCancelRetireAuth"
+    >
+      <template v-if="cancelRetireStep === 1">
+        <p class="mb-3">
+          Target stake pool: <strong class="jm-mono">{{ nodes.find(node => node.id === cancelRetireForm.id)?.name }}</strong>
+          <span
+            v-if="nodes.find(node => node.id === cancelRetireForm.id)?.scheduledRetirementEpoch != null"
+            class="jm-pill jm-pill-rose ms-2"
+          >
+            Retiring Ep <span class="jm-mono">{{ nodes.find(node => node.id === cancelRetireForm.id)?.scheduledRetirementEpoch }}</span>
+          </span>
+        </p>
+        <BFormGroup
+          label="Fees account"
+          label-cols-md="4"
+          class="mb-3"
+        >
+          <BFormSelect
+            v-model="cancelRetireForm.feesAccount"
+            :options="retireFeeAccountOptions"
+            :state="cancelRetireForm.feesAccount !== null"
+            data-testid="cancel-retire-fee-select"
+          >
+            <template #first>
+              <BFormSelectOption
+                :value="null"
+                disabled
+              >
+                -- Please select --
+              </BFormSelectOption>
+            </template>
+          </BFormSelect>
+        </BFormGroup>
+        <p
+          v-if="cancelRetirementError"
+          class="jm-text-rose small mb-3"
+        >
+          {{ cancelRetirementError }}
+        </p>
+        <div class="d-flex justify-content-end gap-2">
+          <BButton
+            variant="secondary"
+            :disabled="cancelRetirementBusy"
+            @click="showCancelRetireModal = false"
+          >
+            Close
+          </BButton>
+          <BButton
+            variant="primary"
+            :disabled="cancelRetirementBusy || cancelRetireForm.feesAccount === null"
+            data-testid="cancel-retire-continue-btn"
+            @click="beginInlineCancelRetirement"
+          >
+            Cancel pool retirement
+          </BButton>
+        </div>
+      </template>
+
+      <SpendingPasswordStep
+        v-else-if="pendingCancelRetirement"
+        ref="cancelRetireAuthStepRef"
+        action-label="Cancel pool retirement"
+        :target-label="formatNodeTarget(pendingCancelRetirement.nodeId)"
+        summary-label="Retirement"
+        :summary-value="pendingCancelRetirementSummary"
+        summary-tone="amber"
+        :busy="cancelRetirementBusy"
+        :error-message="cancelRetireAuthError"
+        :error-kind="cancelRetireAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlineCancelRetirement"
+        @cancel="cancelRetireStep = 1; resetCancelRetireAuthOnly()"
+        @clear-validation-error="clearCancelRetireAuthValidationError"
+      />
+    </BModal>
+
     <!-- Governance Vote Modal -->
     <GovernanceVoteModal v-model="showGovernanceVoteModal" />
   </div>
@@ -1139,6 +1256,22 @@ const showPoolConfigModal = ref(false)
 const showMetadataModal = ref(false)
 const showRelaysModal = ref(false)
 const showRetireModal = ref(false)
+const showCancelRetireModal = ref(false)
+const cancelRetireStep = ref<1 | 2>(1)
+const cancelRetireAuthStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
+const cancelRetireForm = ref({
+  id: -1,
+  feesAccount: null as number | null
+})
+const cancelRetirementBusy = ref(false)
+const cancelRetirementError = ref('')
+type CancelRetirementRequest = { requestId: string; nodeId: number; feePayerAccountId: number; keyId: null; action: 'cancel' }
+const pendingCancelRetirement = ref<CancelRetirementRequest | null>(null)
+const pendingCancelRetirementSummary = ref('')
+const cancelRetireAuthError = ref<string | null>(null)
+const cancelRetireAuthErrorKind = ref<SpendingPasswordErrorKind | null>(null)
+let cancelRetirementRequestId = generateUUID()
+watch(cancelRetireForm, () => { cancelRetirementRequestId = generateUUID() }, { deep: true, flush: 'sync' })
 const showGovernanceVoteModal = ref(false)
 
 const poolConfigStep = ref<1 | 2 | 3>(1)
@@ -1481,6 +1614,35 @@ function isKesPendingRestart(item: DisplayNode): boolean {
   return false
 }
 
+function isLeiosPendingRestart(item: DisplayNode): boolean {
+  const rawNode = nodes.value.find((n) => n.id === item.id)
+  if (item.leiosPendingRestart === true || rawNode?.leiosPendingRestart === true) {
+    return true
+  }
+  if (rawNode?.type === 'core') {
+    return nodes.value.some(
+      n => !n.isDeleted && n.parentId === rawNode.id && n.leiosPendingRestart === true
+    )
+  }
+  return false
+}
+
+function isNodePendingRestart(item: DisplayNode): boolean {
+  return isKesPendingRestart(item) || isLeiosPendingRestart(item)
+}
+
+function leiosExceptionPill(item: DisplayNode): string | null {
+  const rawNode = nodes.value.find((n) => n.id === item.id)
+  const status = item.leiosKeyStatus ?? rawNode?.leiosKeyStatus
+  switch (status) {
+    case 'missing': return 'Leios: Setup needed'
+    case 'prepared': return 'Leios: Install key'
+    case 'unregistered': return 'Leios: Register key'
+    case 'rotation_pending': return 'Leios: Rotating'
+    default: return null
+  }
+}
+
 /**
  * Exception-only KES badge class: returns null when healthy (> 20d and no pending restart).
  */
@@ -1741,6 +1903,104 @@ function openRetireModal(nodeId: number) {
   showRetireModal.value = true
 }
 
+function resetCancelRetireAuthOnly() {
+  cancelRetireAuthError.value = null
+  cancelRetireAuthErrorKind.value = null
+}
+
+function resetCancelRetireAuth() {
+  resetCancelRetireAuthOnly()
+  pendingCancelRetirement.value = null
+  pendingCancelRetirementSummary.value = ''
+  cancelRetireStep.value = 1
+}
+
+function clearCancelRetireAuthValidationError() {
+  if (cancelRetireAuthErrorKind.value === 'validation') {
+    cancelRetireAuthError.value = null
+    cancelRetireAuthErrorKind.value = null
+  }
+}
+
+function openCancelRetirementModal(nodeId: number) {
+  cancelRetirementError.value = ''
+  resetCancelRetireAuth()
+  cancelRetireForm.value = {
+    id: nodeId,
+    feesAccount: null
+  }
+  showCancelRetireModal.value = true
+}
+
+function beginInlineCancelRetirement() {
+  const { id: nodeId, feesAccount: feePayerAccountId } = cancelRetireForm.value
+  if (cancelRetirementBusy.value) return
+  if (feePayerAccountId === null) {
+    cancelRetirementError.value = 'Select a fee account.'
+    return
+  }
+  cancelRetirementError.value = ''
+  const payerText = feePayerLabel(feePayerAccountId, retireFeeAccountOptions.value)
+  pendingCancelRetirement.value = {
+    requestId: cancelRetirementRequestId,
+    nodeId,
+    feePayerAccountId,
+    keyId: null,
+    action: 'cancel'
+  }
+  pendingCancelRetirementSummary.value = `Cancel scheduled retirement, fee payer ${payerText}`
+  cancelRetireAuthError.value = null
+  cancelRetireAuthErrorKind.value = null
+  cancelRetireStep.value = 2
+}
+
+async function submitInlineCancelRetirement(rawPassword: string) {
+  if (!pendingCancelRetirement.value || cancelRetirementBusy.value) return
+  if (rawPassword.trim().length === 0) {
+    cancelRetireAuthErrorKind.value = 'validation'
+    cancelRetireAuthError.value = 'Enter your spending password to continue.'
+    cancelRetireAuthStepRef.value?.focusInput()
+    return
+  }
+  const request = pendingCancelRetirement.value
+  if (!showCancelRetireModal.value || request.requestId !== cancelRetirementRequestId) {
+    cancelRetireAuthErrorKind.value = 'server'
+    cancelRetireAuthError.value = 'Retirement cancellation state changed; go back to review and submit again.'
+    return
+  }
+  cancelRetirementBusy.value = true
+  cancelRetirementError.value = ''
+  cancelRetireAuthError.value = null
+  cancelRetireAuthErrorKind.value = null
+  try {
+    const result = await store.socketRequest<PoolRegistrationResult>(
+      '/jormanager/leios/registration/submit',
+      'leios_registration_submitted',
+      { ...request, spendingPassword: rawPassword }
+    )
+    if (result.requestId !== request.requestId || result.nodeId !== request.nodeId || result.action !== 'cancel') {
+      throw new Error('Submission target does not match')
+    }
+    if (!['submitted', 'confirmed'].includes(result.state)) {
+      throw new Error(`Transaction outcome: ${result.state}`)
+    }
+    if (cancelRetirementRequestId === request.requestId) {
+      showCancelRetireModal.value = false
+      resetCancelRetireAuth()
+      cancelRetirementRequestId = generateUUID()
+    }
+    store.toastSuccess = { title: 'Pool retirement canceled', message: result.txId }
+  } catch (error) {
+    const classified = classifyAuthorizationError(error, '')
+    cancelRetireAuthErrorKind.value = classified.kind
+    cancelRetireAuthError.value = classified.message
+    cancelRetirementError.value = error instanceof Error ? error.message : String(error)
+    cancelRetireAuthStepRef.value?.focusInput()
+  } finally {
+    cancelRetirementBusy.value = false
+  }
+}
+
 function beginInlineRetirement() {
   const { id: nodeId, retireFeesAccount: feePayerAccountId, retireEpoch } = retirePoolForm.value
   const trimmedEpoch = String(retireEpoch).trim()
@@ -1949,5 +2209,10 @@ onUnmounted(() => {
   width: 56px;
   height: 38px;
   padding: 2px;
+}
+
+.jm-pill-btn {
+  border: 0;
+  cursor: pointer;
 }
 </style>

@@ -285,7 +285,7 @@ interface JorManagerState {
   stakingSubmitting: boolean
   leiosStatus: unknown | null
   leiosStatusError: string | null
-  leiosStatusRequest: { requestId: string; nodeId: number; hostId: number; networkKey: string | null } | null
+  leiosStatusRequest: { requestId: string; nodeId: number; hostId: number; networkKey: string | null; invalidated?: boolean } | null
   leiosResponses: Record<string, { data?: unknown; exception?: { message: string; requestId?: string } }>
   walletNetworkKey: string | null
   chainReadState: ChainReadState | null
@@ -521,6 +521,15 @@ export const useJorManagerStore = defineStore('jormanager', {
         }
         if (node.kesPendingRestart !== undefined) {
           displayNode.kesPendingRestart = node.kesPendingRestart
+        }
+        if (node.leiosPendingRestart !== undefined) {
+          displayNode.leiosPendingRestart = node.leiosPendingRestart
+        }
+        if (node.leiosKeyStatus !== undefined) {
+          displayNode.leiosKeyStatus = node.leiosKeyStatus
+        }
+        if (node.scheduledRetirementEpoch !== undefined) {
+          displayNode.scheduledRetirementEpoch = node.scheduledRetirementEpoch
         }
         return displayNode
       })
@@ -1006,7 +1015,8 @@ export const useJorManagerStore = defineStore('jormanager', {
           if (data && data.target?.nodeId === pending.nodeId && data.target.hostId === pending.hostId &&
               (!pending.networkKey || data.target.networkKey === pending.networkKey) && data.readState) {
             const current = data.target.networkKey ? this.networkReadStates[data.target.networkKey] : null
-            this.leiosStatus = current && current.status !== 'complete' ? staleLeios(data) : data
+            const shouldMarkStale = pending.invalidated === true || (current != null && current.status !== 'complete')
+            this.leiosStatus = shouldMarkStale ? staleLeios(data) : data
             this.leiosStatusError = null
           } else {
             const previous = this.leiosStatus as LeiosStatusValue | null
@@ -1436,7 +1446,9 @@ export const useJorManagerStore = defineStore('jormanager', {
       const leios = this.leiosStatus as LeiosStatusValue | null
       if (leios?.target?.networkKey === networkKey && leios.readState) this.leiosStatus = staleLeios(leios)
       const pending = this.leiosStatusRequest
-      if (pending && (!pending.networkKey || pending.networkKey === networkKey)) this.leiosStatusRequest = null
+      if (pending && (!pending.networkKey || pending.networkKey === networkKey)) {
+        this.leiosStatusRequest = { ...pending, invalidated: true }
+      }
     },
     invalidateAllNetworkObservations() {
       const networks = new Set(Object.keys(this.networkReadStates))
@@ -1458,7 +1470,7 @@ export const useJorManagerStore = defineStore('jormanager', {
       const requestId = generateUUID()
       const old = this.leiosStatus as LeiosStatusValue | null
       const networkKey = target.networkKey ?? this.nodeIndexStatus[target.nodeId]?.readState?.networkKey ?? null
-      this.leiosStatusRequest = { requestId, nodeId: target.nodeId, hostId: target.hostId, networkKey }
+      this.leiosStatusRequest = { requestId, nodeId: target.nodeId, hostId: target.hostId, networkKey, invalidated: false }
       if (old?.target?.nodeId === target.nodeId && old.readState) this.leiosStatus = staleLeios(old)
       this.leiosStatusError = null
       this.sendMessage('/jormanager/leios/status', { requestId, target })

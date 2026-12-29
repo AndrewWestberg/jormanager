@@ -899,6 +899,37 @@ describe('Conway compatibility & defensive websocket handling', () => {
     expect(status?.readState?.status).toBe('stale')
   })
 
+  it('retains and marks stale an in-flight leios_status response instead of dropping it after network invalidation', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    store.requestLeiosStatus({ nodeId: 1, hostId: 2, networkKey: 'preview' })
+    const requestId = store.leiosStatusRequest?.requestId
+    expect(requestId).toBeTruthy()
+
+    store.invalidateNetworkObservations('preview')
+    expect(store.leiosStatusRequest?.invalidated).toBe(true)
+
+    store.handleMessage({
+      type: 'leios_status',
+      data: {
+        requestId,
+        target: { nodeId: 1, hostId: 2, networkKey: 'preview' },
+        era: 'dijkstra',
+        readState: { status: 'complete', reasonCode: 'POOL_OBSERVATION_CURRENT', affectedData: [] },
+        keys: [{ keyId: 2, publicKeyHex: 'aabb', proofValidated: true }]
+      }
+    })
+
+    expect(store.leiosStatusRequest).toBeNull()
+    const status = store.leiosStatus as { era?: string | null; readState?: { status?: string }; keys?: unknown[] } | null
+    expect(status?.era).toBe('dijkstra')
+    expect(status?.keys).toHaveLength(1)
+    expect(status?.readState?.status).toBe('stale')
+  })
+
   it('ignores malformed or error frames without corrupting existing store collections', () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()

@@ -17,6 +17,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
@@ -27,15 +28,18 @@ class HostConnection(
     private val log by lazy { LoggerFactory.getLogger("HostConnection") }
     private var injectedPool: ObjectPool<SSHClient>? = null
     private var sudoBinary: String = "sudo"
+    private var localCommandTimeoutSecs: Long = 60L
 
     internal constructor(
         host: Host,
         defaultNode: Node? = null,
         clientPool: ObjectPool<SSHClient>? = null,
-        localSudoBinary: String = "sudo"
+        localSudoBinary: String = "sudo",
+        localCommandTimeoutSecs: Long = 60L,
     ) : this(host, defaultNode) {
         this.injectedPool = clientPool
         this.sudoBinary = localSudoBinary
+        this.localCommandTimeoutSecs = localCommandTimeoutSecs
     }
 
     private val sshClientPool: ObjectPool<SSHClient> by lazy {
@@ -89,12 +93,57 @@ class HostConnection(
             localBashCommand(command, timeoutSecs)
         }
 
+    private fun awaitProcessOutput(
+        process: Process,
+        command: String,
+        timeoutSecs: Long,
+        readStdout: Boolean = true,
+    ): Pair<String, String> {
+        val stdoutRef = AtomicReference("")
+        val stderrRef = AtomicReference("")
+        val stdoutThread =
+            if (readStdout) {
+                Thread.ofVirtual().start {
+                    stdoutRef.set(
+                        runCatching {
+                            process.inputStream
+                                .source()
+                                .buffer()
+                                .use { it.readUtf8() }
+                        }.getOrDefault(""),
+                    )
+                }
+            } else {
+                null
+            }
+        val stderrThread =
+            Thread.ofVirtual().start {
+                stderrRef.set(
+                    runCatching {
+                        process.errorStream
+                            .source()
+                            .buffer()
+                            .use { it.readUtf8() }
+                    }.getOrDefault(""),
+                )
+            }
+        val finished = process.waitFor(timeoutSecs, TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            process.waitFor(2, TimeUnit.SECONDS)
+            stdoutThread?.join(1_000)
+            stderrThread.join(1_000)
+            throw RuntimeException("Command '$command' timed out after ${timeoutSecs}s")
+        }
+        stdoutThread?.join(5_000)
+        stderrThread.join(5_000)
+        return stdoutRef.get() to stderrRef.get()
+    }
+
     private fun localBashCommand(
         command: String,
         timeoutSecs: Long
     ): String {
-        lateinit var output: String
-        lateinit var errorOutput: String
         try {
             val process =
                 ProcessBuilder(
@@ -102,24 +151,14 @@ class HostConnection(
                     "-c",
                     command
                 ).start()
-            output =
-                process.inputStream
-                    .source()
-                    .buffer()
-                    .use { it.readUtf8() }
-            errorOutput =
-                process.errorStream
-                    .source()
-                    .buffer()
-                    .use { it.readUtf8() }
-            process.waitFor(timeoutSecs, TimeUnit.SECONDS)
+            val (output, errorOutput) = awaitProcessOutput(process, command, timeoutSecs)
             if (process.exitValue() != 0) {
                 throw RuntimeException("Command '$command' exited with code ${process.exitValue()}: $errorOutput")
             }
+            return output
         } catch (e: Throwable) {
             throw RuntimeException("Local command failed!", e)
         }
-        return output
     }
 
     private fun remoteBashCommand(
@@ -293,8 +332,6 @@ class HostConnection(
     }
 
     private fun localCommand(c: List<String>): String {
-        lateinit var output: String
-        lateinit var errorOutput: String
         lateinit var commandList: List<String>
         val command = c.joinToString(" ").trim()
         val redirectIndex = c.lastIndexOf(">>")
@@ -314,36 +351,26 @@ class HostConnection(
                             it.redirectOutput(ProcessBuilder.Redirect.appendTo(File(redirectAppendFile)))
                         }
                     }.start()
-            output =
-                process.inputStream
-                    .source()
-                    .buffer()
-                    .use { it.readUtf8() }
-            errorOutput =
-                process.errorStream
-                    .source()
-                    .buffer()
-                    .use { it.readUtf8() }
-            val finished = process.waitFor(10, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                throw RuntimeException("Command '$command' timed out")
-            }
+            val (output, errorOutput) =
+                awaitProcessOutput(
+                    process = process,
+                    command = command,
+                    timeoutSecs = localCommandTimeoutSecs,
+                    readStdout = redirectAppendFile.isBlank(),
+                )
             if (process.exitValue() != 0) {
                 throw RuntimeException("Command '$command' exited with code ${process.exitValue()}: $errorOutput")
             }
+            return output
         } catch (e: Throwable) {
             throw RuntimeException("Local command failed!", e)
         }
-        return output
     }
 
     private fun localSudoCommand(
         c: List<String>,
         sudoPassword: String?
     ): String {
-        lateinit var output: String
-        lateinit var errorOutput: String
         val rawArgs: List<String>
         val command = c.joinToString(" ").trim()
         val redirectIndex = c.lastIndexOf(">>")
@@ -382,30 +409,22 @@ class HostConnection(
                 ignoreExceptions { process.outputStream.close() }
             }
 
-            output =
-                process.inputStream
-                    .source()
-                    .buffer()
-                    .use { it.readUtf8() }
-            errorOutput =
-                process.errorStream
-                    .source()
-                    .buffer()
-                    .use { it.readUtf8() }
-            val finished = process.waitFor(10, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                throw RuntimeException("Command '$command' timed out")
-            }
+            val (output, errorOutput) =
+                awaitProcessOutput(
+                    process = process,
+                    command = command,
+                    timeoutSecs = minOf(localCommandTimeoutSecs, 30L),
+                    readStdout = redirectAppendFile.isBlank(),
+                )
             if (process.exitValue() != 0) {
                 val safeError = redactSecret(errorOutput, sudoPassword)
                 throw RuntimeException("Command '$command' exited with code ${process.exitValue()}: $safeError")
             }
+            return output
         } catch (e: Throwable) {
             val safeMessage = redactSecret(e.message.orEmpty(), sudoPassword)
             throw RuntimeException("Local sudo command failed: $safeMessage")
         }
-        return output
     }
 
     fun commandGetFileBufferedSource(fileName: String): BufferedSource =

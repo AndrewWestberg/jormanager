@@ -19,7 +19,11 @@ function mountPanel() {
     target: { nodeId: 1, hostId: 2, networkKey: 'test' },
     era: 'dijkstra',
     readState: { status: 'complete' },
-    keys: [{ keyId: 9, publicKeyHex: 'key', proofValidated: true }]
+    keys: [{ keyId: 9, publicKeyHex: 'key', proofValidated: true }],
+    producerNodeId: 1,
+    producerNodeName: 'pool',
+    usesBulkCredentials: false,
+    pendingRestart: false
   }
   vi.spyOn(store, 'requestLeiosStatus').mockImplementation(() => {})
   const wrapper = mount(LeiosKeyPanel, {
@@ -43,19 +47,32 @@ async function submitInlinePassword(wrapper: ReturnType<typeof mount>, password:
 }
 
 type PanelVm = {
-  registrationAction: 'register' | 'rotate' | 'cancel'
   registrationPayer: number
   registrationKeyId: number
   requestRegistration: () => void
 }
 
 describe('direct key registration', () => {
-  it('authorizes rotation inline without nesting modals and retains the request id after a lost response', async () => {
+  it('auto-selects rotate when an active key exists, authorizes inline, and retains request id across lost responses', async () => {
     const { store, modalStore, wrapper } = mountPanel()
+    store.leiosStatus = {
+      target: { nodeId: 1, hostId: 2, networkKey: 'test' },
+      era: 'dijkstra',
+      readState: { status: 'complete' },
+      keys: [
+        { keyId: 8, publicKeyHex: 'old-active-key', proofValidated: true, registration: { current: true, future: false, effectiveEpoch: '510' }, installation: { state: 'installed' } },
+        { keyId: 9, publicKeyHex: 'new-key', proofValidated: true, installation: { state: 'installed' } }
+      ],
+      producerNodeId: 1,
+      producerNodeName: 'pool',
+      usesBulkCredentials: true,
+      pendingRestart: false
+    }
+    await flushPromises()
+
     const state = wrapper.vm as unknown as PanelVm
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('connection lost'))
 
-    state.registrationAction = 'rotate'
     state.registrationPayer = 3
     state.registrationKeyId = 9
     await flushPromises()
@@ -77,23 +94,25 @@ describe('direct key registration', () => {
     await submitInlinePassword(wrapper, 'secret')
     expect(socket.mock.calls[1][2].requestId).toBe(firstRequestId)
 
+    // Changing selected key produces a fresh requestId
     await wrapper.get('#modal-cancel').trigger('click')
     await flushPromises()
-    state.registrationAction = 'cancel'
+    state.registrationKeyId = 8
     await flushPromises()
     state.requestRegistration()
     await flushPromises()
     await submitInlinePassword(wrapper, 'secret')
-    expect(socket.mock.calls[2][2]).toMatchObject({ action: 'cancel', keyId: null })
     expect(socket.mock.calls[2][2].requestId).not.toBe(firstRequestId)
   })
 
-  it('dispatches registration without wallet coverage readiness', async () => {
+  it('auto-selects register on initial setup and warns without blocking if key is not yet installed', async () => {
     const { store, wrapper } = mountPanel()
     const state = wrapper.vm as unknown as PanelVm
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('Rejected'))
-    state.registrationAction = 'cancel'
+
+    expect(wrapper.find('[data-testid="leios-uninstalled-warning"]').text()).toContain('Key #9 is not installed on pool yet')
     state.registrationPayer = 3
+    state.registrationKeyId = 9
     await flushPromises()
     state.requestRegistration()
     await flushPromises()
@@ -102,13 +121,13 @@ describe('direct key registration', () => {
     expect(socket).toHaveBeenCalledWith(
       '/jormanager/leios/registration/submit',
       'leios_registration_submitted',
-      expect.objectContaining({ nodeId: 1, action: 'cancel', spendingPassword: 'secret' })
+      expect.objectContaining({ nodeId: 1, action: 'register', keyId: 9, spendingPassword: 'secret' })
     )
   })
 })
 
-describe('direct key actions', () => {
-  it('shows factual empty history without workflow guidance', async () => {
+describe('direct key actions & workflow UX', () => {
+  it('shows guided 4-step workflow, collapsible import form, and empty key history', async () => {
     const { store, wrapper } = mountPanel()
     store.leiosStatus = {
       target: { nodeId: 1, hostId: 2, networkKey: 'test' },
@@ -118,7 +137,9 @@ describe('direct key actions', () => {
     }
     await flushPromises()
     expect(wrapper.text()).toContain('No public keys returned.')
-    expect(wrapper.text()).not.toContain('Review key installation')
+    expect(wrapper.find('[data-testid="leios-lifecycle-steps"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="leios-next-step"]').text()).toContain('Step 1 — Prepare a voting key')
+    expect(wrapper.find('[data-testid="leios-import-form"]').exists()).toBe(false)
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
   })
 
@@ -149,6 +170,8 @@ describe('direct key actions', () => {
         key: { keyId: 12 }
       }) as never)
 
+    await wrapper.get('[data-testid="toggle-import-key-btn"]').trigger('click')
+    await flushPromises()
     await wrapper.get('#leios-signing-key').setValue('private envelope')
     await wrapper.findAll('button').find(button => button.text() === 'Import key')!.trigger('click')
     await flushPromises()
@@ -171,9 +194,12 @@ describe('direct key actions', () => {
     await submitInlinePassword(wrapper, 'correct-secret')
     expect(socket).toHaveBeenCalledTimes(2)
     expect(socket.mock.calls[1][2].requestId).toBe(firstReqId)
-    expect((wrapper.get('#leios-signing-key').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.find('[data-testid="leios-import-form"]').exists()).toBe(false)
 
-    // Editing form generates a fresh requestId
+    // Re-open import form and edit to generate a fresh requestId
+    await wrapper.get('[data-testid="toggle-import-key-btn"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('#leios-signing-key').element as HTMLTextAreaElement).value).toBe('')
     await wrapper.get('#leios-signing-key').setValue('second envelope')
     socket.mockImplementationOnce(async (_dest, _type, payload) => ({
       requestId: payload.requestId,
@@ -186,7 +212,7 @@ describe('direct key actions', () => {
     expect(socket.mock.calls[2][2].requestId).not.toBe(firstReqId)
   })
 
-  it('installs directly, rejects an outdated target before dispatch, and wipes sudoPassword only after install succeeds', async () => {
+  it('installs directly, hides sudo input for bulk credentials, and wipes sudoPassword on non-bulk install success', async () => {
     const { store, wrapper } = mountPanel()
     const socket = vi
       .spyOn(store, 'socketRequest')
@@ -201,7 +227,7 @@ describe('direct key actions', () => {
         reason: 'ok'
       }) as never)
 
-    await wrapper.get('input[type="password"]').setValue('sudo')
+    await wrapper.get('#leios-sudo-password').setValue('sudo')
     await wrapper.findAll('button').find(button => button.text() === 'Install key')!.trigger('click')
     await flushPromises()
     store.networkInvalidations.test = 1
@@ -210,7 +236,7 @@ describe('direct key actions', () => {
 
     await wrapper.get('#modal-cancel').trigger('click')
     await flushPromises()
-    expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('sudo')
+    expect((wrapper.get('#leios-sudo-password').element as HTMLInputElement).value).toBe('sudo')
 
     await wrapper.findAll('button').find(button => button.text() === 'Install key')!.trigger('click')
     await flushPromises()
@@ -228,11 +254,24 @@ describe('direct key actions', () => {
       sudoPassword: 'sudo',
       spendingPassword: 'secret'
     })
-    expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
-    expect(wrapper.text()).not.toContain('Review key installation')
+    expect((wrapper.get('#leios-sudo-password').element as HTMLInputElement).value).toBe('')
+
+    // Bulk-credential mode hides sudo input completely and shows pending restart action
+    store.leiosStatus = {
+      ...(store.leiosStatus as Record<string, unknown>),
+      usesBulkCredentials: true,
+      pendingRestart: true,
+      keys: [{ keyId: 9, publicKeyHex: 'key', proofValidated: true, installation: { state: 'installed' } }]
+    }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="leios-sudo-input-group"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="leios-restart-producer-btn"]').exists()).toBe(true)
+    const sendSpy = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+    await wrapper.get('[data-testid="leios-restart-producer-btn"]').trigger('click')
+    expect(sendSpy).toHaveBeenCalledWith('/jormanager/restartnode', '1')
   })
 
-  it('shows calm Conway inactive state, hides key management and rotate option, and formats structured objects cleanly', async () => {
+  it('shows calm Conway inactive state without cancel retirement or Dijkstra registration controls, and expands observation details on click', async () => {
     const { store, wrapper } = mountPanel()
     store.leiosStatus = {
       target: { nodeId: 1, hostId: 2, networkKey: 'mainnet' },
@@ -257,9 +296,15 @@ describe('direct key actions', () => {
       ]
     }
     await flushPromises()
+
+    expect(wrapper.text()).toContain('Leios voting keys require the Dijkstra era')
+    expect(wrapper.text()).toContain('Inactive (conway)')
+    expect(wrapper.find('[data-testid="leios-registration-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="leios-observation-details"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="toggle-observation-details-btn"]').trigger('click')
+    await flushPromises()
     const text = wrapper.text()
-    expect(text).toContain('Leios voting keys require the Dijkstra era')
-    expect(text).toContain('Inactive (conway)')
     expect(text).toContain('LEIOS_INACTIVE_IN_ERA')
     expect(text).toContain('slot 123456 (abcdef012345…)')
     expect(text).toContain('none (inactive in conway)')
@@ -269,21 +314,18 @@ describe('direct key actions', () => {
     expect(text).toContain('installed, installed: fp1234567890…')
     expect(text).not.toContain('[object Object]')
     expect(wrapper.findAll('button').find(b => b.text() === 'Prepare key')).toBeUndefined()
-    expect(wrapper.findAll('button').find(b => b.text() === 'Import key')).toBeUndefined()
     expect(wrapper.findAll('button').find(b => b.text() === 'Install key')).toBeUndefined()
-    const actionValues = wrapper.findAll('select option').map(o => (o.element as HTMLOptionElement).value)
-    expect(actionValues).not.toContain('rotate')
-    expect(actionValues).toContain('cancel')
   })
 
-  it('hides Dijkstra-only key preparation and sudo panels while status is loading or era is null', async () => {
+  it('shows loading skeleton while leiosStatusRequest is pending and hides Dijkstra panels when era is null', async () => {
     const { store, wrapper } = mountPanel()
     store.leiosStatus = null
+    store.leiosStatusRequest = { requestId: 'req-1', nodeId: 1, hostId: 2, networkKey: 'test', invalidated: false }
     await flushPromises()
-    expect(wrapper.find('#leios-signing-key').exists()).toBe(false)
-    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
-    expect(wrapper.findAll('button').find(b => b.text() === 'Prepare key')).toBeUndefined()
+    expect(wrapper.find('[data-testid="leios-loading-skeleton"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="leios-registration-panel"]').exists()).toBe(false)
 
+    store.leiosStatusRequest = null
     store.leiosStatus = {
       target: { nodeId: 1, hostId: 2, networkKey: 'mainnet' },
       era: null,
@@ -291,8 +333,9 @@ describe('direct key actions', () => {
       keys: []
     }
     await flushPromises()
+    expect(wrapper.find('[data-testid="leios-loading-skeleton"]').exists()).toBe(false)
     expect(wrapper.find('#leios-signing-key').exists()).toBe(false)
-    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    expect(wrapper.find('#leios-sudo-password').exists()).toBe(false)
     expect(wrapper.text()).toContain('Current chain era is unavailable from the observer node')
   })
 
@@ -308,7 +351,7 @@ describe('direct key actions', () => {
     }
     await flushPromises()
 
-    const keyOptions = wrapper.findAll('select')[1].findAll('option')
+    const keyOptions = wrapper.get('[data-testid="leios-key-select"]').findAll('option')
     expect(keyOptions).toHaveLength(2)
     expect(keyOptions[1].text()).toBe(`2 — ${fullBlsKey.slice(0, 12)}…${fullBlsKey.slice(-10)}`)
     expect(keyOptions[1].attributes('title')).toBe(fullBlsKey)

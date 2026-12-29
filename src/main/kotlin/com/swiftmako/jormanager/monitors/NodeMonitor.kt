@@ -9,8 +9,12 @@ import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
+import com.swiftmako.jormanager.repositories.KeyInstallationRepository
+import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
+import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
+import com.swiftmako.jormanager.services.LeiosNodeSummaryResolver
 import com.swiftmako.jormanager.services.PoolStateParser
 import com.swiftmako.jormanager.tracing.TracingDashboardSignalService
 import java.io.IOException
@@ -68,6 +72,10 @@ class NodeMonitor
         private val rawSnapshotMaxAge: Duration = Duration.ofSeconds(15),
         @param:Qualifier("kesPendingRestartNodeIds") private val kesPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
         private val relayRepository: RelayRepository? = null,
+        @param:Qualifier("leiosPendingRestartNodeIds") private val leiosPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        private val leiosKeyRepository: LeiosKeyRepository? = null,
+        private val keyInstallationRepository: KeyInstallationRepository? = null,
+        private val poolKeyObservationRepository: PoolKeyObservationRepository? = null,
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("NodeMonitor") }
@@ -406,15 +414,27 @@ class NodeMonitor
                 val removedAny = candidateIds.count { kesPendingRestartNodeIds.remove(it) } > 0
                 if (removedAny) {
                     val relaysByNodeId = relayRepository?.findAll()?.groupBy { it.nodeId }.orEmpty()
+                    val sortedActive = allActiveNodes.sortedBy { it.name }
+                    val leiosSummaries =
+                        LeiosNodeSummaryResolver.summarize(
+                            activeNodes = sortedActive,
+                            cardanoRepository = cardanoRepository,
+                            leiosPendingRestartNodeIds = leiosPendingRestartNodeIds,
+                            leiosKeyRepository = leiosKeyRepository,
+                            keyInstallationRepository = keyInstallationRepository,
+                            poolKeyObservationRepository = poolKeyObservationRepository,
+                        )
                     val updatedNodes =
-                        allActiveNodes
-                            .sortedBy { it.name }
-                            .map { activeNode ->
-                                activeNode.copy(
-                                    relays = activeNode.id?.let { relaysByNodeId[it] }.orEmpty(),
-                                    kesPendingRestart = activeNode.id != null && activeNode.id in kesPendingRestartNodeIds,
-                                )
-                            }
+                        sortedActive.map { activeNode ->
+                            val leiosSummary = activeNode.id?.let { leiosSummaries[it] }
+                            activeNode.copy(
+                                relays = activeNode.id?.let { relaysByNodeId[it] }.orEmpty(),
+                                kesPendingRestart = activeNode.id != null && activeNode.id in kesPendingRestartNodeIds,
+                                leiosPendingRestart = leiosSummary?.leiosPendingRestart ?: (activeNode.id != null && activeNode.id in leiosPendingRestartNodeIds),
+                                leiosKeyStatus = leiosSummary?.leiosKeyStatus ?: activeNode.leiosKeyStatus,
+                                scheduledRetirementEpoch = leiosSummary?.scheduledRetirementEpoch ?: activeNode.scheduledRetirementEpoch,
+                            )
+                        }
                     webSocketTemplate.convertAndSend(
                         "/topic/messages",
                         SocketResponse.Success(type = "nodes", data = updatedNodes),

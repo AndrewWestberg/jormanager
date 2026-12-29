@@ -33,10 +33,14 @@ import com.swiftmako.jormanager.model.metadata.pool.Social
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
+import com.swiftmako.jormanager.repositories.KeyInstallationRepository
+import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
+import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
-import com.swiftmako.jormanager.services.NodeConfigurationFiles
+import com.swiftmako.jormanager.services.LeiosNodeSummaryResolver
 import com.swiftmako.jormanager.services.MetadataService
+import com.swiftmako.jormanager.services.NodeConfigurationFiles
 import com.swiftmako.jormanager.services.PoolDeploymentService
 import com.swiftmako.jormanager.services.TopologyService
 import com.swiftmako.jormanager.spring.config.Configuration
@@ -90,6 +94,10 @@ class NodeController
         private val relayRepository: RelayRepository,
         @param:Qualifier("kesPendingRestartNodeIds") private val kesPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
         @param:Qualifier("topologyPendingReloadNodeIds") private val topologyPendingReloadNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        @param:Qualifier("leiosPendingRestartNodeIds") private val leiosPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        private val leiosKeyRepository: LeiosKeyRepository? = null,
+        private val keyInstallationRepository: KeyInstallationRepository? = null,
+        private val poolKeyObservationRepository: PoolKeyObservationRepository? = null,
         private val topologyService: TopologyService =
             TopologyService(
                 nodeRepository = nodeRepository,
@@ -132,6 +140,15 @@ class NodeController
             val nodes = nodeRepository.findAll(Sort.by(Sort.Direction.ASC, "name")).filter { !it.isDeleted }
             if (nodes.isEmpty()) return emptyList()
             val relaysByNodeId = relayRepository.findAll().groupBy { it.nodeId }
+            val leiosSummaries =
+                LeiosNodeSummaryResolver.summarize(
+                    activeNodes = nodes,
+                    cardanoRepository = cardanoRepository,
+                    leiosPendingRestartNodeIds = leiosPendingRestartNodeIds,
+                    leiosKeyRepository = leiosKeyRepository,
+                    keyInstallationRepository = keyInstallationRepository,
+                    poolKeyObservationRepository = poolKeyObservationRepository,
+                )
             return nodes.map { node ->
                 val isPending =
                     node.kesPendingRestart ||
@@ -139,10 +156,14 @@ class NodeController
                 val isTopologyDirty =
                     node.topologyPendingReload ||
                         (node.id != null && node.id in topologyPendingReloadNodeIds)
+                val leiosSummary = node.id?.let { leiosSummaries[it] }
                 node.copy(
                     relays = node.id?.let { relaysByNodeId[it] }.orEmpty(),
                     kesPendingRestart = isPending,
                     topologyPendingReload = isTopologyDirty,
+                    leiosPendingRestart = leiosSummary?.leiosPendingRestart ?: (node.leiosPendingRestart || (node.id != null && node.id in leiosPendingRestartNodeIds)),
+                    leiosKeyStatus = leiosSummary?.leiosKeyStatus ?: node.leiosKeyStatus,
+                    scheduledRetirementEpoch = leiosSummary?.scheduledRetirementEpoch ?: node.scheduledRetirementEpoch,
                 )
             }
         }
@@ -187,6 +208,21 @@ class NodeController
                     }
                 }
                 topologyPendingReloadNodeIds.remove(nodeId)
+                val clearedLeiosIds =
+                    buildList {
+                        add(nodeId)
+                        runCatching { nodeRepository.findByParentId(nodeId) }
+                            .getOrDefault(emptyList())
+                            .mapNotNull { it.id }
+                            .forEach(::add)
+                    }
+                val removedLeios = clearedLeiosIds.count { leiosPendingRestartNodeIds.remove(it) } > 0
+                if (removedLeios) {
+                    webSocketTemplate.convertAndSend(
+                        "/topic/messages",
+                        SocketResponse.Success("nodes", activeNodesWithRelays()),
+                    )
+                }
                 SocketResponse.Success(type = "restartnode", data = "triggered")
             } catch (e: Throwable) {
                 log.error("Error Restarting Node!", e)
