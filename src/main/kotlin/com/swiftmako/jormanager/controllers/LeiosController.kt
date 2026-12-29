@@ -17,9 +17,12 @@ import com.swiftmako.jormanager.services.LeiosKeyService
 import com.swiftmako.jormanager.services.LeiosObservationService
 import com.swiftmako.jormanager.services.LeiosObserverResolver
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.util.concurrent.ConcurrentHashMap
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.messaging.handler.annotation.MessageMapping
 import org.springframework.messaging.handler.annotation.SendTo
+import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Controller
 
 @Controller
@@ -34,6 +37,10 @@ class LeiosController(
     private val installationService: LeiosInstallationService,
     private val installations: KeyInstallationRepository,
     private val chainCoordinator: ChainIngestionCoordinator,
+    @param:Qualifier("leiosPendingRestartNodeIds")
+    private val leiosPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+    private val nodeController: NodeController? = null,
+    private val messages: SimpMessagingTemplate? = null,
 ) {
     private val log = KotlinLogging.logger("LeiosController")
 
@@ -105,7 +112,11 @@ class LeiosController(
         val target: Target,
         val keys: List<KeyView>,
         val readState: ReadState,
-        val era: String?
+        val era: String?,
+        val producerNodeId: Long? = null,
+        val producerNodeName: String? = null,
+        val usesBulkCredentials: Boolean? = null,
+        val pendingRestart: Boolean = false,
     )
 
     data class KeyResult(
@@ -141,6 +152,9 @@ class LeiosController(
             val host = requireNotNull(hosts.findByIdOrNull(request.target.hostId))
             val key = keyService.prepare(request, host, node)
             val target = Target(request.target.hostId, request.target.nodeId, key.poolId, key.networkKey)
+            if (nodeController != null && messages != null) {
+                messages.convertAndSend("/topic/messages", SocketResponse.Success("nodes", nodeController.activeNodesWithRelays()))
+            }
             SocketResponse.Success(
                 responseType,
                 KeyResult(
@@ -178,7 +192,11 @@ class LeiosController(
     @SendTo("/topic/messages")
     fun install(request: LeiosInstallRequest): SocketResponse<LeiosInstallationService.Result> =
         try {
-            SocketResponse.Success("leios_key_installation", installationService.install(request))
+            val result = installationService.install(request)
+            if (nodeController != null && messages != null) {
+                messages.convertAndSend("/topic/messages", SocketResponse.Success("nodes", nodeController.activeNodesWithRelays()))
+            }
+            SocketResponse.Success("leios_key_installation", result)
         } catch (error: Exception) {
             if (error !is InvalidSpendingPasswordException) {
                 log.warn(error) {
@@ -335,7 +353,35 @@ class LeiosController(
                 },
                 affected
             )
-            SocketResponse.Success("leios_status", Status(request.requestId, target, views, state, era))
+            val producerNode =
+                if (node.type == "pool") {
+                    node.parentId?.let(nodes::findByIdOrNull) ?: node
+                } else {
+                    node
+                }
+            val usesBulkCredentials =
+                if (era.equals("dijkstra", true)) {
+                    runCatching { installationService.detectBulkCredentials(host, node, producerNode) }.getOrNull()
+                } else {
+                    null
+                }
+            val pendingRestart =
+                (node.id != null && node.id in leiosPendingRestartNodeIds) ||
+                    (producerNode.id != null && producerNode.id in leiosPendingRestartNodeIds)
+            SocketResponse.Success(
+                "leios_status",
+                Status(
+                    requestId = request.requestId,
+                    target = target,
+                    keys = views,
+                    readState = state,
+                    era = era,
+                    producerNodeId = producerNode.id,
+                    producerNodeName = producerNode.name,
+                    usesBulkCredentials = usesBulkCredentials,
+                    pendingRestart = pendingRestart,
+                ),
+            )
         } catch (e: Exception) {
             log.warn(e) {
                 "Leios status failed for node=${request.target.nodeId} host=${request.target.hostId} requestId=${request.requestId}"

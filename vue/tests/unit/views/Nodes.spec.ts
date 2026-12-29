@@ -520,4 +520,82 @@ describe('KES Pending Restart indicator and row overflow menu', () => {
     expect(vm.editPoolConfigForm.ownerStakingAccount).toBeNull()
     expect(vm.editPoolConfigForm.rewardsStakingAccount).toBeNull()
   })
+
+  it('shows exception-only Leios status pills, unified Pending Restart, and Cancel pool retirement in the overflow menu', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [{ id: 1, type: 'local', hostname: 'clockwork', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', sshUser: 'westbam', sshPort: 22, sshPemPath: '', nodeHomePath: '/nodes' }]
+    store.walletItems = [
+      { id: 5, name: 'ops-wallet', type: 'payment', paymentAddr: 'addr_test1...', paymentAddress: 'addr_test1...', hasPaymentKeys: true, paymentAddrLovelace: '50000000', paymentAddrUtxoCount: 1, stakingAddr: '', stakingAddrLovelace: '0', nativeAssetMap: {} }
+    ]
+    const futureKes = Math.floor(Date.now() / 1000) + 60 * 86400
+    store.nodes = [
+      { id: 10, hostId: 1, name: 'prevp', type: 'core', color: '#10b981', poolId: 'a'.repeat(56), kesExpireTimeSec: futureKes, leiosKeyStatus: 'active', leiosPendingRestart: false },
+      { id: 11, hostId: 1, name: 'prevp1', parentId: 10, type: 'pool', color: '#38bdf8', poolId: 'b'.repeat(56), kesExpireTimeSec: futureKes, leiosKeyStatus: 'prepared', leiosPendingRestart: false, scheduledRetirementEpoch: 1540 },
+      { id: 12, hostId: 1, name: 'prevp2', type: 'core', color: '#f59e0b', poolId: 'c'.repeat(56), kesExpireTimeSec: futureKes, leiosKeyStatus: 'pending_restart', leiosPendingRestart: true }
+    ]
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Nodes, {
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': true,
+          LeiosKeyPanel: true,
+          AddNodeWizard: true,
+          GovernanceVoteModal: true
+        },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    // Active pool renders no Leios exception pill
+    expect(wrapper.find('[data-testid="leios-status-pill-10"]').exists()).toBe(false)
+    // Prepared pool renders clickable Leios: Install key pill and Retiring Ep pill
+    expect(wrapper.get('[data-testid="leios-status-pill-11"]').text()).toBe('Leios: Install key')
+    expect(wrapper.get('[data-testid="retiring-pill-11"]').text()).toContain('Retiring Ep 1540')
+    // Leios pending restart surfaces unified Pending Restart pill
+    expect(wrapper.get('[data-testid="pending-restart-pill-12"]').text()).toBe('Pending Restart')
+    expect(wrapper.find('[data-testid="leios-status-pill-12"]').exists()).toBe(false)
+
+    // Cancel pool retirement is in the overflow menu and submits action='cancel'
+    const cancelMenuItem = wrapper.get('[data-testid="cancel-retirement-menu-item-11"]')
+    expect(cancelMenuItem.text()).toContain('Cancel pool retirement')
+    await cancelMenuItem.trigger('click')
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      cancelRetireForm: { id: number; feesAccount: number | null }
+      beginInlineCancelRetirement: () => void
+      submitInlineCancelRetirement: (pw: string) => Promise<void>
+    }
+    const socketSpy = vi.spyOn(store, 'socketRequest').mockImplementation(async (_dest, _type, payload) => ({
+      requestId: payload.requestId,
+      txId: 'tx-cancel-123',
+      networkKey: 'preview',
+      era: 'dijkstra',
+      nodeId: 11,
+      fee: '170000',
+      deposit: '0',
+      refund: '0',
+      state: 'submitted',
+      action: 'cancel',
+      keyId: null
+    }) as never)
+
+    vm.cancelRetireForm.feesAccount = 5
+    vm.beginInlineCancelRetirement()
+    await flushPromises()
+    await vm.submitInlineCancelRetirement('secret')
+
+    expect(socketSpy).toHaveBeenCalledWith(
+      '/jormanager/leios/registration/submit',
+      'leios_registration_submitted',
+      expect.objectContaining({ nodeId: 11, feePayerAccountId: 5, action: 'cancel', keyId: null, spendingPassword: 'secret' })
+    )
+  })
 })

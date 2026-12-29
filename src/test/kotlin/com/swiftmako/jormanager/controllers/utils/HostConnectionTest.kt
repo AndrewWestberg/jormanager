@@ -381,6 +381,30 @@ class HostConnectionTest {
         return result
     }
 
+    @Test
+    fun localCommandAndBashCommandEnforceTimeoutWhileDrainingPipes() {
+        val localHost = Host(0, "local", "", "", "localhost", "westbam", 22, "", "/tmp")
+        val connection = HostConnection(localHost, localCommandTimeoutSecs = 1L)
+
+        val commandStart = System.nanoTime()
+        val commandFailure =
+            assertThrows(RuntimeException::class.java) {
+                connection.command(listOf("sleep", "10"))
+            }
+        val commandElapsedMs = (System.nanoTime() - commandStart) / 1_000_000L
+        assertThat(commandFailure.cause?.message).contains("timed out after 1s")
+        assertThat(commandElapsedMs).isLessThan(5_000L)
+
+        val bashStart = System.nanoTime()
+        val bashFailure =
+            assertThrows(RuntimeException::class.java) {
+                connection.bashCommand("sleep 10", timeoutSecs = 1L)
+            }
+        val bashElapsedMs = (System.nanoTime() - bashStart) / 1_000_000L
+        assertThat(bashFailure.cause?.message).contains("timed out after 1s")
+        assertThat(bashElapsedMs).isLessThan(5_000L)
+    }
+
     private fun bytesToLong(b: ByteArray): Long {
         var result: Long = 0
         for (i in 0 until Long.SIZE_BYTES) {

@@ -23,6 +23,8 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
@@ -44,6 +46,8 @@ class LeiosInstallationService(
     private val jdbc: JdbcTemplate,
     private val json: ObjectMapper,
     transactionManager: PlatformTransactionManager,
+    @param:Qualifier("leiosPendingRestartNodeIds")
+    private val leiosPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
 ) {
     private val log = KotlinLogging.logger("LeiosInstallationService")
     private val transaction = TransactionTemplate(transactionManager)
@@ -117,6 +121,24 @@ class LeiosInstallationService(
     private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
     private fun checkedPath(path: String): String = path.also { require(safe.matches(it) && !it.startsWith("-") && !it.split('/').contains("..")) }
+
+    fun detectBulkCredentials(
+        host: Host,
+        node: Node,
+        producer: Node,
+    ): Boolean? {
+        if (node.type == "pool") return true
+        val producerId = producer.id
+        if (producerId != null && nodes.findByParentId(producerId).any { !it.isDeleted }) {
+            return true
+        }
+        return runCatching {
+            val connection = HostConnection(host, producer)
+            val folder = checkedPath("${host.nodeHomePath}/${producer.name}")
+            val startup = checkedPath(if (connection.hasSystemd) "/etc/systemd/system/${producer.name}-node.service" else "$folder/startNode.sh")
+            connection.command(listOf("cat", startup)).contains("--bulk-credentials-file")
+        }.getOrNull()
+    }
 
     private fun hashFile(
         connection: HostConnection,
@@ -432,6 +454,8 @@ class LeiosInstallationService(
                 )
                 jdbc.update("UPDATE leios_install_previews SET state='installed' WHERE id=?", id)
             }
+            c.node.id?.let(leiosPendingRestartNodeIds::add)
+            c.producer.id?.let(leiosPendingRestartNodeIds::add)
             return Result(request.requestId, c.target, request.keyId, "installed", publicFingerprint, null)
         } catch (error: Exception) {
             log.warn(error) {

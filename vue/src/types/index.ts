@@ -82,6 +82,9 @@ export interface Node {
   kesExpireTimeSec?: number | null
   kesPendingRestart?: boolean
   topologyPendingReload?: boolean
+  leiosPendingRestart?: boolean
+  leiosKeyStatus?: string | null
+  scheduledRetirementEpoch?: number | null
   processorThreads?: number
   listen?: string
   port?: number
@@ -115,6 +118,9 @@ export interface DisplayNode {
   isDefault?: boolean
   kesExpireTimeSec?: number | null
   kesPendingRestart?: boolean
+  leiosPendingRestart?: boolean
+  leiosKeyStatus?: string | null
+  scheduledRetirementEpoch?: number | null
 }
 
 export interface Block {

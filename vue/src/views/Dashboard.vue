@@ -214,6 +214,14 @@
               >
                 <span class="jm-mono">{{ pendingRestartCount }}</span> Pending Restart
               </span>
+              <router-link
+                v-if="leiosIncompleteCount > 0"
+                to="/nodes"
+                class="jm-pill jm-pill-amber text-decoration-none"
+                data-testid="dashboard-leios-incomplete-pill"
+              >
+                <span class="jm-mono">{{ leiosIncompleteCount }}</span> Leios incomplete
+              </router-link>
             </div>
             <span v-if="remainingKESSeriesCategoryLabels.length">
               <span class="jm-mono">{{ remainingKESSeriesCategoryLabels.length }}</span> Block Producer{{ remainingKESSeriesCategoryLabels.length === 1 ? '' : 's' }}
@@ -485,7 +493,7 @@ const pendingRestartCount = computed(() => {
   const nowSec = Math.floor(Date.now() / 1000)
   return nodes.value.filter(n => {
     if (n.isDeleted || n.type === 'relay') return false
-    if (n.kesPendingRestart === true) return true
+    if (n.kesPendingRestart === true || n.leiosPendingRestart === true) return true
     if (typeof n.kesExpireTimeSec === 'number' && n.kesExpireTimeSec > 0) {
       const parentName = n.type === 'pool' && n.parentId != null
         ? nodes.value.find(p => p.id === n.parentId)?.name
@@ -499,6 +507,14 @@ const pendingRestartCount = computed(() => {
     return false
   }).length
 })
+
+const leiosIncompleteCount = computed(() =>
+  nodes.value.filter(n =>
+    !n.isDeleted &&
+    n.type !== 'relay' &&
+    (n.leiosKeyStatus === 'missing' || n.leiosKeyStatus === 'prepared' || n.leiosKeyStatus === 'unregistered')
+  ).length
+)
 
 const hasPeerTelemetry = computed(() =>
   [...peersSeries.value, ...incomingPeersSeries.value].some(s => {

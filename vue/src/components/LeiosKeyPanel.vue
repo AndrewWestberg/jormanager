@@ -21,6 +21,7 @@
     />
 
     <template v-else>
+      <!-- Header -->
       <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
         <div class="min-w-0">
           <p
@@ -28,8 +29,23 @@
             class="mb-0 text-break"
           >
             Stake Pool <strong class="jm-mono">{{ node.name }}</strong>
-            <span class="text-secondary small ms-2">
-              Node <span class="jm-mono">{{ nodeId }}</span>, host <span class="jm-mono">{{ node.hostId }}</span>, pool ID <span class="jm-mono">{{ node.poolId || 'unavailable' }}</span>
+            <span
+              v-if="node.poolId"
+              class="text-secondary small ms-2"
+            >
+              Pool ID <span class="jm-mono">{{ truncateMiddle(node.poolId, 12, 8) }}</span>
+              <button
+                v-b-tooltip.hover.right.body="'Copy Pool ID'"
+                type="button"
+                class="jm-icon-btn cyan jm-mini-copy ms-1"
+                aria-label="Copy Pool ID"
+                @click="copyText(node.poolId, 'Pool ID')"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'copy']"
+                  aria-hidden="true"
+                />
+              </button>
             </span>
           </p>
           <p
@@ -42,10 +58,10 @@
         <BButton
           variant="secondary"
           size="sm"
-          :disabled="!node || !store.connected"
+          :disabled="!node || !store.connected || isStatusLoading"
           @click="refresh"
         >
-          Refresh status
+          {{ isStatusLoading ? 'Refreshing…' : 'Refresh status' }}
         </BButton>
       </div>
 
@@ -64,36 +80,561 @@
         {{ store.leiosStatusError }}
       </div>
 
+      <!-- Single Layout-Matched Loading Skeleton -->
       <div
-        v-if="isNonDijkstraEra"
-        class="alert alert-info py-2 small"
-        role="status"
+        v-if="isStatusLoading && !status"
+        class="jm-sub-panel mb-3"
+        aria-busy="true"
+        aria-label="Loading Leios key status"
+        data-testid="leios-loading-skeleton"
       >
-        Leios voting keys require the Dijkstra era (current era: <strong class="jm-mono">{{ status?.era }}</strong>).
-        Stake pool registration and scheduled retirement cancellation remain available below.
+        <div
+          class="jm-skeleton-block mb-3"
+          style="height: 16px; width: 35%;"
+        />
+        <div class="row g-2 mb-3">
+          <div
+            v-for="n in 4"
+            :key="n"
+            class="col-sm-3"
+          >
+            <div
+              class="jm-skeleton-block"
+              style="height: 44px; width: 100%;"
+            />
+          </div>
+        </div>
+        <div
+          class="jm-skeleton-block mb-2"
+          style="height: 68px; width: 100%;"
+        />
+        <div
+          class="jm-skeleton-block"
+          style="height: 48px; width: 85%;"
+        />
       </div>
 
-      <template v-if="status">
-        <div class="jm-sub-panel mb-3">
-          <div class="d-flex align-items-center justify-content-between mb-2 flex-wrap gap-2">
+      <template v-else>
+        <!-- Non-Dijkstra Era Notice -->
+        <div
+          v-if="isNonDijkstraEra"
+          class="alert alert-info py-2 small mb-3"
+          role="status"
+        >
+          Leios voting keys require the Dijkstra era (current era: <strong class="jm-mono">{{ status?.era }}</strong>).
+        </div>
+
+        <p
+          v-if="status && !status.era"
+          class="jm-text-amber small mb-3"
+        >
+          Current chain era is unavailable from the observer node; Leios actions are disabled until era evidence is established.
+        </p>
+
+        <!-- Guided 4-Step Lifecycle Progress (Dijkstra Era) -->
+        <div
+          v-if="isDijkstraEra"
+          class="jm-sub-panel mb-3"
+          data-testid="leios-lifecycle-steps"
+        >
+          <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
             <h2 class="jm-sub-panel-title mb-0">
-              Observation
+              {{ hasCurrentOnChainKey ? 'Key rotation workflow' : 'Leios key setup workflow' }}
             </h2>
-            <span
-              v-if="isNonDijkstraEra || statusHistorical"
-              class="jm-pill"
-              :class="isNonDijkstraEra ? 'jm-pill-slate' : 'jm-pill-amber'"
-            >
-              {{ isNonDijkstraEra ? `Inactive (${status.era})` : 'Stale' }}
-            </span>
-            <span
-              v-else
-              class="small jm-text-emerald"
-            >
-              {{ status.readState?.status || 'Unavailable' }}
+            <span class="small text-secondary text-break min-w-0">
+              Era <span class="jm-mono text-light">{{ status?.era }}</span>, network
+              <span
+                class="jm-mono text-light"
+                :title="status?.target?.networkKey ?? undefined"
+              >{{ formatNetworkKey(status?.target?.networkKey) }}</span>
             </span>
           </div>
-          <dl class="jm-dl-grid mb-0">
+
+          <ol class="jm-leios-steps mb-2">
+            <li
+              v-for="step in lifecycleSteps"
+              :key="step.key"
+              class="jm-leios-step"
+              :class="`jm-leios-step--${step.state}`"
+            >
+              <span class="jm-leios-step-num jm-mono">{{ step.index }}</span>
+              <span class="jm-leios-step-label">{{ step.label }}</span>
+            </li>
+          </ol>
+
+          <div
+            v-if="nextStepGuidance"
+            class="jm-leios-guidance d-flex align-items-center justify-content-between flex-wrap gap-2"
+            data-testid="leios-next-step"
+          >
+            <span class="small">
+              <strong :class="nextStepGuidance.toneClass">{{ nextStepGuidance.title }}:</strong>
+              <span class="text-secondary ms-1">{{ nextStepGuidance.detail }}</span>
+            </span>
+            <BButton
+              v-if="isPendingRestart && producerNodeId != null"
+              variant="warning"
+              size="sm"
+              :disabled="restartingProducer || !store.connected"
+              data-testid="leios-restart-producer-btn"
+              @click="restartProducer"
+            >
+              {{ restartingProducer ? `Restarting ${producerName}…` : `Restart ${producerName}` }}
+            </BButton>
+          </div>
+          <p
+            v-if="restartMessage"
+            class="jm-text-emerald small mt-2 mb-0"
+          >
+            {{ restartMessage }}
+          </p>
+          <p
+            v-if="restartError"
+            class="jm-text-rose small mt-2 mb-0"
+          >
+            {{ restartError }}
+          </p>
+        </div>
+
+        <!-- Voting Keys (Prepare, Import, Install) -->
+        <div
+          v-if="isDijkstraEra || (status?.keys?.length ?? 0) > 0"
+          class="jm-sub-panel mb-3"
+        >
+          <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+            <h2 class="jm-sub-panel-title mb-0">
+              Voting keys
+            </h2>
+            <div
+              v-if="isDijkstraEra"
+              class="jm-action-group"
+            >
+              <BButton
+                :variant="validatedKeys.length === 0 ? 'primary' : 'secondary'"
+                size="sm"
+                :disabled="!canAct()"
+                @click="requestKeyAction('prepare')"
+              >
+                Prepare key
+              </BButton>
+              <BButton
+                variant="secondary"
+                size="sm"
+                :aria-expanded="showImportForm"
+                data-testid="toggle-import-key-btn"
+                @click="showImportForm = !showImportForm"
+              >
+                {{ showImportForm ? 'Hide import' : 'Import key…' }}
+              </BButton>
+            </div>
+          </div>
+
+          <!-- Target Host Readiness Strip -->
+          <div
+            v-if="isDijkstraEra && targetHost"
+            class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2 small"
+            data-testid="leios-host-preflight-readiness"
+          >
+            <span class="text-secondary">
+              Producer host: <code class="jm-mono text-light">{{ targetHost.hostname }}</code>
+              <span
+                v-if="status?.usesBulkCredentials === true"
+                class="ms-2 jm-text-emerald"
+                data-testid="leios-bulk-mode-label"
+              >
+                Bulk credentials (no sudo required)
+              </span>
+            </span>
+            <div class="d-flex align-items-center gap-3 flex-wrap">
+              <span
+                v-if="targetHost.reachable === true"
+                class="jm-text-emerald"
+              >
+                Reachable
+              </span>
+              <span
+                v-else-if="targetHost.reachable === false"
+                class="jm-pill jm-pill-rose"
+              >
+                Offline
+              </span>
+              <span
+                v-if="targetHost.systemdActive === true"
+                class="jm-text-emerald"
+              >
+                Systemd active
+              </span>
+              <span
+                v-else-if="targetHost.systemdActive === false"
+                class="jm-pill jm-pill-amber"
+              >
+                Systemd inactive
+              </span>
+              <template v-if="status?.usesBulkCredentials !== true">
+                <span
+                  v-if="targetHost.passwordlessSudo === true"
+                  class="jm-text-emerald"
+                  data-testid="leios-sudo-status-badge"
+                >
+                  Passwordless sudo
+                </span>
+                <span
+                  v-else-if="targetHost.passwordlessSudo === false"
+                  class="jm-pill jm-pill-amber"
+                  data-testid="leios-sudo-status-badge"
+                >
+                  Sudo password required
+                </span>
+                <span
+                  v-else
+                  class="text-secondary"
+                  data-testid="leios-sudo-status-badge"
+                >
+                  Sudo unverified
+                </span>
+              </template>
+            </div>
+          </div>
+
+          <!-- Inline Sudo Password Input (only when non-bulk install may require sudo) -->
+          <div
+            v-if="isDijkstraEra && showSudoInput"
+            class="mb-3"
+            data-testid="leios-sudo-input-group"
+          >
+            <label
+              for="leios-sudo-password"
+              class="form-label mb-1"
+            >Sudo password for installation (if needed)</label>
+            <input
+              id="leios-sudo-password"
+              v-model="sudoPassword"
+              class="form-control"
+              type="password"
+              :placeholder="targetHost?.passwordlessSudo === false ? 'Enter sudo password (required on this host)' : 'Optional if passwordless sudo is configured'"
+              autocomplete="off"
+            >
+          </div>
+
+          <!-- Collapsible Manual Import Form -->
+          <div
+            v-if="isDijkstraEra && showImportForm"
+            class="jm-key-entry mb-3"
+            data-testid="leios-import-form"
+          >
+            <div class="mb-2">
+              <label
+                for="leios-signing-key"
+                class="form-label"
+              >Signing key envelope for import</label>
+              <textarea
+                id="leios-signing-key"
+                v-model="signingKey"
+                class="form-control jm-mono"
+                autocomplete="off"
+                rows="3"
+              />
+            </div>
+            <div class="row g-2 mb-3">
+              <div class="col-md-6">
+                <label
+                  for="leios-public-key"
+                  class="form-label"
+                >Claimed public key (optional)</label>
+                <input
+                  id="leios-public-key"
+                  v-model="publicKeyHex"
+                  class="form-control jm-mono"
+                >
+              </div>
+              <div class="col-md-6">
+                <label
+                  for="leios-proof"
+                  class="form-label"
+                >Claimed proof (optional)</label>
+                <input
+                  id="leios-proof"
+                  v-model="proofOfPossessionHex"
+                  class="form-control jm-mono"
+                >
+              </div>
+            </div>
+            <BButton
+              variant="secondary"
+              size="sm"
+              :disabled="!canAct() || !signingKey"
+              @click="requestKeyAction('import')"
+            >
+              Import key
+            </BButton>
+          </div>
+
+          <p
+            v-if="actionError"
+            class="jm-text-rose small mb-2"
+          >
+            {{ actionError }}
+          </p>
+          <p
+            v-if="actionResult"
+            class="jm-text-emerald small mb-2"
+          >
+            {{ actionResult }}
+          </p>
+          <p
+            v-if="installResult"
+            class="small mb-2 jm-mono text-break jm-text-emerald"
+          >
+            Installed key #{{ installResult.keyId }} (fingerprint {{ truncateMiddle(installResult.installedFingerprint ?? 'unavailable', 12, 8) }}). Restart {{ producerName }} to activate.
+          </p>
+          <p
+            v-if="installError"
+            class="jm-text-rose small mb-2"
+          >
+            {{ installError }}
+          </p>
+
+          <!-- Key Cards -->
+          <p
+            v-if="!status?.keys?.length"
+            class="text-secondary small mb-0"
+          >
+            No public keys returned.
+          </p>
+          <div
+            v-for="key in status?.keys"
+            :key="key.keyId ?? key.publicKeyHex"
+            class="jm-key-entry mb-2"
+          >
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+              <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="jm-mono fw-semibold">Key {{ key.keyId ?? '—' }}</span>
+                <span
+                  v-if="key.registration?.current"
+                  class="small jm-text-emerald"
+                >
+                  Active on-chain<template v-if="key.registration.effectiveEpoch"> (Ep {{ key.registration.effectiveEpoch }})</template>
+                </span>
+                <span
+                  v-else-if="key.registration?.future"
+                  class="small jm-text-cyan"
+                >
+                  Scheduled on-chain
+                </span>
+                <span
+                  v-else-if="isDijkstraEra"
+                  class="jm-pill jm-pill-amber"
+                >
+                  Not registered
+                </span>
+                <span
+                  v-if="isKeyInstalled(key) && isPendingRestart"
+                  class="jm-pill jm-pill-amber"
+                >
+                  Restart needed
+                </span>
+                <span
+                  v-else-if="isKeyInstalled(key)"
+                  class="small jm-text-emerald"
+                >
+                  Installed
+                </span>
+                <span
+                  v-else-if="isDijkstraEra && key.keyId != null"
+                  class="jm-pill jm-pill-amber"
+                >
+                  Not installed
+                </span>
+                <span
+                  v-if="!key.proofValidated"
+                  class="jm-pill jm-pill-amber"
+                >
+                  Not verified
+                </span>
+              </div>
+              <BButton
+                v-if="isDijkstraEra"
+                :variant="!isKeyInstalled(key) ? 'primary' : 'secondary'"
+                size="sm"
+                :disabled="key.keyId == null || !targetReady() || !!pending"
+                @click="requestKeyAction('install', key.keyId!)"
+              >
+                {{ isKeyInstalled(key) ? 'Reinstall key' : 'Install key' }}
+              </BButton>
+            </div>
+
+            <dl class="jm-dl-grid mb-0">
+              <div class="jm-dl-full">
+                <dt>Public key</dt>
+                <dd class="jm-mono text-break d-flex align-items-start gap-2 flex-wrap">
+                  <span>{{ isKeyExpanded(key) ? (key.publicKeyHex || 'unavailable') : truncateMiddle(key.publicKeyHex || 'unavailable', 24, 16) }}</span>
+                  <button
+                    v-if="(key.publicKeyHex?.length ?? 0) > 44"
+                    type="button"
+                    class="btn btn-link btn-sm p-0 text-decoration-none jm-text-cyan"
+                    @click="toggleKeyExpanded(key)"
+                  >
+                    {{ isKeyExpanded(key) ? 'Hide' : 'Show full' }}
+                  </button>
+                  <button
+                    v-if="key.publicKeyHex"
+                    v-b-tooltip.hover.right.body="'Copy public key'"
+                    type="button"
+                    class="jm-icon-btn cyan jm-mini-copy"
+                    aria-label="Copy public key"
+                    @click="copyText(key.publicKeyHex, 'Public key')"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'copy']"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </dd>
+              </div>
+              <div>
+                <dt>Registration{{ statusHistorical ? ' (historical)' : '' }}</dt>
+                <dd class="jm-mono text-break">
+                  {{ formatRegistration(key.registration) }}
+                </dd>
+              </div>
+              <div>
+                <dt>Installation</dt>
+                <dd class="jm-mono text-break">
+                  {{ formatInstallation(key.installation) }}
+                </dd>
+              </div>
+              <div v-if="key.eligibility">
+                <dt>Eligibility / snapshots{{ statusHistorical ? ' (historical)' : '' }}</dt>
+                <dd class="jm-mono text-break">
+                  {{ formatEligibility(key.eligibility) }}
+                </dd>
+              </div>
+              <div v-if="key.registration?.registrationEpoch">
+                <dt>Registration epoch</dt>
+                <dd class="jm-mono">
+                  {{ key.registration.registrationEpoch }}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+
+        <!-- On-Chain Registration / Rotation (Dijkstra only) -->
+        <div
+          v-if="isDijkstraEra"
+          class="jm-sub-panel mb-3"
+          data-testid="leios-registration-panel"
+        >
+          <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+            <h2 class="jm-sub-panel-title mb-0">
+              {{ registrationMode === 'rotate' ? 'On-chain key rotation' : 'On-chain key registration' }}
+            </h2>
+            <span
+              v-if="registrationMode === 'rotate'"
+              class="small text-secondary"
+            >
+              Existing active key stays loaded in credentials until the epoch transition
+            </span>
+          </div>
+          <div class="row g-2">
+            <div class="col-md-6">
+              <label class="form-label d-block">Prepared key
+                <select
+                  v-model="registrationKeyId"
+                  class="form-select mt-1"
+                  :disabled="!!pending || registrationBusy"
+                  data-testid="leios-key-select"
+                >
+                  <option :value="null">Select a key</option>
+                  <option
+                    v-for="key in validatedKeys"
+                    :key="key.keyId!"
+                    :value="key.keyId"
+                    :title="key.publicKeyHex"
+                  >
+                    {{ formatKeyOption(key) }}
+                  </option>
+                </select>
+              </label>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label d-block">Fee payer
+                <select
+                  v-model="registrationPayer"
+                  class="form-select mt-1"
+                  :disabled="!!pending || registrationBusy"
+                  data-testid="leios-fee-payer-select"
+                >
+                  <option :value="null">Select an account</option>
+                  <option
+                    v-for="option in store.registrationFeesSelectOptions()"
+                    :key="option.value"
+                    :value="option.value"
+                  >{{ option.text }}</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <p
+            v-if="selectedKeyUninstalledWarning"
+            class="jm-text-amber small mt-2 mb-0"
+            data-testid="leios-uninstalled-warning"
+          >
+            {{ selectedKeyUninstalledWarning }}
+          </p>
+          <BButton
+            class="mt-3"
+            :variant="isReadyForOnChainRegistration ? 'primary' : 'secondary'"
+            size="sm"
+            :disabled="!canSubmitRegistration"
+            data-testid="leios-register-submit-btn"
+            @click="requestRegistration"
+          >
+            {{ registrationActionLabel(registrationMode) }}
+          </BButton>
+          <p
+            v-if="registrationError"
+            class="jm-text-rose small mt-2 mb-0"
+          >
+            {{ registrationError }}
+          </p>
+        </div>
+
+        <!-- Collapsible Observation Diagnostics -->
+        <div
+          v-if="status"
+          class="jm-sub-panel"
+        >
+          <button
+            type="button"
+            class="jm-disclosure-trigger d-flex align-items-center justify-content-between w-100"
+            :aria-expanded="showObservationDetails"
+            data-testid="toggle-observation-details-btn"
+            @click="showObservationDetails = !showObservationDetails"
+          >
+            <span class="jm-sub-panel-title mb-0">Observation details</span>
+            <span class="d-flex align-items-center gap-2">
+              <span
+                v-if="isNonDijkstraEra || statusHistorical"
+                class="jm-pill"
+                :class="isNonDijkstraEra ? 'jm-pill-slate' : 'jm-pill-amber'"
+              >
+                {{ isNonDijkstraEra ? `Inactive (${status.era})` : 'Stale' }}
+              </span>
+              <span
+                v-else
+                class="small jm-text-emerald"
+              >
+                {{ status.readState?.status || 'Unavailable' }}
+              </span>
+              <span class="small text-secondary">{{ showObservationDetails ? 'Hide' : 'Show' }}</span>
+            </span>
+          </button>
+          <dl
+            v-if="showObservationDetails"
+            class="jm-dl-grid mt-3 mb-0"
+            data-testid="leios-observation-details"
+          >
             <div>
               <dt>As of</dt>
               <dd class="jm-mono">
@@ -118,7 +659,7 @@
                 {{ isNonDijkstraEra ? 'LEIOS_INACTIVE_IN_ERA' : (status.readState?.reasonCode || 'none reported') }}
               </dd>
             </div>
-            <div>
+            <div class="jm-dl-full">
               <dt>Affected data</dt>
               <dd class="jm-mono">
                 {{ isNonDijkstraEra ? `none (inactive in ${status.era})` : formatAffectedData(status.readState?.affectedData) }}
@@ -126,354 +667,7 @@
             </div>
           </dl>
         </div>
-
-        <div
-          v-if="!isNonDijkstraEra || status.keys?.length"
-          class="jm-sub-panel mb-3"
-        >
-          <h2 class="jm-sub-panel-title">
-            Public key history
-          </h2>
-          <p
-            v-if="!status.keys?.length"
-            class="text-secondary small mb-0"
-          >
-            No public keys returned.
-          </p>
-          <div
-            v-for="key in status.keys"
-            :key="key.keyId ?? key.publicKeyHex"
-            class="jm-key-entry mb-2"
-          >
-            <dl class="jm-dl-grid mb-2">
-              <div>
-                <dt>Key ID</dt>
-                <dd class="jm-mono">
-                  {{ key.keyId }}
-                </dd>
-              </div>
-              <div>
-                <dt>Proof validated</dt>
-                <dd>
-                  <span
-                    v-if="key.proofValidated"
-                    class="small jm-text-emerald"
-                  >
-                    Verified
-                  </span>
-                  <span
-                    v-else
-                    class="jm-pill jm-pill-amber"
-                  >
-                    Not verified
-                  </span>
-                </dd>
-              </div>
-              <div class="jm-dl-full">
-                <dt>Public key</dt>
-                <dd class="jm-mono text-break">
-                  {{ key.publicKeyHex || 'unavailable' }}
-                </dd>
-              </div>
-              <div>
-                <dt>Registration{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
-                <dd class="jm-mono text-break">
-                  {{ formatRegistration(key.registration) }}
-                </dd>
-              </div>
-              <template v-if="key.registration">
-                <div>
-                  <dt>Effective epoch</dt>
-                  <dd class="jm-mono">
-                    {{ key.registration.effectiveEpoch ?? 'unavailable' }}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Registration epoch</dt>
-                  <dd class="jm-mono">
-                    {{ key.registration.registrationEpoch ?? 'unavailable' }}
-                  </dd>
-                </div>
-              </template>
-              <div>
-                <dt>Eligibility / snapshots{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
-                <dd class="jm-mono text-break">
-                  {{ formatEligibility(key.eligibility) }}
-                </dd>
-              </div>
-              <div>
-                <dt>Installation / loaded fingerprint</dt>
-                <dd class="jm-mono text-break">
-                  {{ formatInstallation(key.installation) }}
-                </dd>
-              </div>
-            </dl>
-            <BButton
-              v-if="isDijkstraEra"
-              variant="secondary"
-              size="sm"
-              :disabled="key.keyId == null || !targetReady() || !!pending"
-              @click="requestKeyAction('install', key.keyId!)"
-            >
-              Install key
-            </BButton>
-          </div>
-        </div>
       </template>
-
-      <div
-        v-if="isDijkstraEra"
-        class="jm-sub-panel mb-3"
-      >
-        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
-          <h2 class="jm-sub-panel-title mb-0">
-            Key preparation and import
-          </h2>
-          <span class="small text-secondary text-break min-w-0">
-            Era <span class="jm-mono text-light">{{ status?.era ?? 'unavailable' }}</span>, network
-            <span
-              class="jm-mono text-light"
-              :title="status?.target?.networkKey ?? undefined"
-            >{{ formatNetworkKey(status?.target?.networkKey) }}</span>
-          </span>
-        </div>
-        <div class="mb-2">
-          <label
-            for="leios-signing-key"
-            class="form-label"
-          >Signing key envelope for import</label>
-          <textarea
-            id="leios-signing-key"
-            v-model="signingKey"
-            class="form-control jm-mono"
-            autocomplete="off"
-            rows="3"
-          />
-        </div>
-        <div class="row g-2 mb-3">
-          <div class="col-md-6">
-            <label
-              for="leios-public-key"
-              class="form-label"
-            >Claimed public key (optional)</label>
-            <input
-              id="leios-public-key"
-              v-model="publicKeyHex"
-              class="form-control jm-mono"
-            >
-          </div>
-          <div class="col-md-6">
-            <label
-              for="leios-proof"
-              class="form-label"
-            >Claimed proof (optional)</label>
-            <input
-              id="leios-proof"
-              v-model="proofOfPossessionHex"
-              class="form-control jm-mono"
-            >
-          </div>
-        </div>
-        <div class="jm-action-group">
-          <BButton
-            variant="secondary"
-            size="sm"
-            :disabled="!canAct()"
-            @click="requestKeyAction('prepare')"
-          >
-            Prepare key
-          </BButton>
-          <BButton
-            variant="secondary"
-            size="sm"
-            :disabled="!canAct() || !signingKey"
-            @click="requestKeyAction('import')"
-          >
-            Import key
-          </BButton>
-        </div>
-        <p
-          v-if="actionError"
-          class="jm-text-rose small mt-2 mb-0"
-        >
-          {{ actionError }}
-        </p>
-        <p
-          v-if="actionResult"
-          class="jm-text-emerald small mt-2 mb-0"
-        >
-          {{ actionResult }}
-        </p>
-      </div>
-
-      <div
-        v-if="isDijkstraEra"
-        class="jm-sub-panel mb-3"
-      >
-        <div
-          v-if="targetHost"
-          class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2"
-          data-testid="leios-host-preflight-readiness"
-        >
-          <span class="small text-secondary">
-            Target host: <code class="jm-mono text-light">{{ targetHost.hostname }}</code>
-          </span>
-          <div class="d-flex align-items-center gap-3 flex-wrap small">
-            <span
-              v-if="targetHost.reachable === true"
-              class="jm-text-emerald"
-            >
-              Reachable
-            </span>
-            <span
-              v-else-if="targetHost.reachable === false"
-              class="jm-pill jm-pill-rose"
-            >
-              Offline
-            </span>
-            <span
-              v-if="targetHost.systemdActive === true"
-              class="jm-text-emerald"
-            >
-              Systemd active
-            </span>
-            <span
-              v-else-if="targetHost.systemdActive === false"
-              class="jm-pill jm-pill-amber"
-            >
-              Systemd inactive
-            </span>
-            <span
-              v-if="targetHost.passwordlessSudo === true"
-              class="jm-text-emerald"
-              data-testid="leios-sudo-status-badge"
-            >
-              Passwordless sudo
-            </span>
-            <span
-              v-else-if="targetHost.passwordlessSudo === false"
-              class="jm-pill jm-pill-amber"
-              data-testid="leios-sudo-status-badge"
-            >
-              Sudo password required
-            </span>
-            <span
-              v-else
-              class="text-secondary"
-              data-testid="leios-sudo-status-badge"
-            >
-              Sudo unverified
-            </span>
-          </div>
-        </div>
-        <label class="form-label d-block mb-1">
-          Sudo password for installation (if needed)
-          <input
-            v-model="sudoPassword"
-            class="form-control mt-1"
-            type="password"
-            :placeholder="targetHost?.passwordlessSudo === true ? 'Optional (passwordless sudo verified)' : (targetHost?.passwordlessSudo === false ? 'Enter sudo password (required on this host)' : '')"
-            autocomplete="off"
-          >
-        </label>
-        <p
-          v-if="installResult"
-          class="small mt-2 mb-0 jm-mono text-break"
-        >
-          Installation: {{ installResult.state }}; installed fingerprint: {{ installResult.installedFingerprint ?? 'unavailable' }}; loaded fingerprint: {{ installResult.loadedFingerprint ?? 'not observed' }}.
-        </p>
-        <p
-          v-if="installError"
-          class="jm-text-rose small mt-2 mb-0"
-        >
-          {{ installError }}
-        </p>
-      </div>
-
-      <div class="jm-sub-panel">
-        <h2 class="jm-sub-panel-title">
-          Registration, rotation and retirement cancellation
-        </h2>
-        <div class="row g-2">
-          <div class="col-md-4">
-            <label class="form-label d-block">Action
-              <select
-                v-model="registrationAction"
-                class="form-select mt-1"
-                :disabled="!!pending || registrationBusy"
-              >
-                <option value="register">Register stake pool</option>
-                <option
-                  v-if="status?.era === 'dijkstra'"
-                  value="rotate"
-                >
-                  Rotate voting key
-                </option>
-                <option value="cancel">Cancel scheduled retirement</option>
-              </select>
-            </label>
-          </div>
-          <div
-            v-if="registrationAction !== 'cancel' && status?.era === 'dijkstra'"
-            class="col-md-4"
-          >
-            <label class="form-label d-block">Prepared key
-              <select
-                v-model="registrationKeyId"
-                class="form-select mt-1"
-                :disabled="!!pending || registrationBusy"
-              >
-                <option :value="null">Select a key</option>
-                <option
-                  v-for="key in status?.keys?.filter(item => item.keyId != null && item.proofValidated)"
-                  :key="key.keyId!"
-                  :value="key.keyId"
-                  :title="key.publicKeyHex"
-                >
-                  {{ formatKeyOption(key) }}
-                </option>
-              </select>
-            </label>
-          </div>
-          <div class="col-md-4">
-            <label class="form-label d-block">Fee payer
-              <select
-                v-model="registrationPayer"
-                class="form-select mt-1"
-                :disabled="!!pending || registrationBusy"
-              >
-                <option :value="null">Select an account</option>
-                <option
-                  v-for="option in store.registrationFeesSelectOptions()"
-                  :key="option.value"
-                  :value="option.value"
-                >{{ option.text }}</option>
-              </select>
-            </label>
-          </div>
-        </div>
-        <BButton
-          class="mt-3"
-          variant="primary"
-          size="sm"
-          :disabled="!canSubmitRegistration"
-          @click="requestRegistration"
-        >
-          {{ registrationActionLabel(registrationAction) }}
-        </BButton>
-        <p
-          v-if="status && !status.era"
-          class="jm-text-amber small mt-2 mb-0"
-        >
-          Current chain era is unavailable from the observer node; registration actions are disabled until era evidence is established.
-        </p>
-        <p
-          v-if="registrationError"
-          class="jm-text-rose small mt-2 mb-0"
-        >
-          {{ registrationError }}
-        </p>
-      </div>
     </template>
   </section>
 </template>
@@ -496,7 +690,7 @@ const store = useJorManagerStore()
 const authStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
 
 const node = computed(() => store.nodes.find(item => item.id === props.nodeId) as
-  | (typeof store.nodes[number] & { hostId: number; poolId?: string | null })
+  | (typeof store.nodes[number] & { hostId: number; poolId?: string | null; parentId?: number | null })
   | undefined)
 const targetHost = computed(() =>
   (node.value?.hostId != null ? store.hosts.find(item => item.id === node.value?.hostId) : null) ??
@@ -510,22 +704,153 @@ type KeyView = {
   proofValidated?: boolean
   registration?: { current: boolean; future: boolean; registrationEpoch: string | null; effectiveEpoch: string | null; registrationEpochReason: string | null; scheduledRetirement: string | null } | null
   eligibility?: unknown
-  installation?: unknown
+  installation?: { state?: string; installedFingerprint?: string | null; loadedFingerprint?: string | null; stale?: boolean; error?: string | null } | string | null
 }
 type Status = {
   target?: { nodeId?: number; hostId?: number; networkKey?: string | null }
   era?: string | null
   keys?: KeyView[]
   readState?: { status?: string; asOf?: string; observedPoint?: unknown; lastCompletePoint?: unknown; reasonCode?: string; affectedData?: unknown }
+  producerNodeId?: number | null
+  producerNodeName?: string | null
+  usesBulkCredentials?: boolean | null
+  pendingRestart?: boolean
 }
 const status = computed(() => {
   const result = store.leiosStatus as Status | null
   return result?.target?.nodeId === props.nodeId && result.target.hostId === node.value?.hostId ? result : null
 })
+const isStatusLoading = computed(() =>
+  store.leiosStatusRequest?.nodeId === props.nodeId && store.leiosStatusRequest?.hostId === node.value?.hostId
+)
 const statusHistorical = computed(() => !store.connected || !!store.leiosStatusError ||
   !status.value?.readState || ['stale', 'unavailable'].includes(status.value.readState.status ?? 'unavailable'))
 const isDijkstraEra = computed(() => status.value?.era?.toLowerCase() === 'dijkstra')
 const isNonDijkstraEra = computed(() => !!status.value?.era && status.value.era.toLowerCase() !== 'dijkstra')
+
+const producerNodeId = computed(() => {
+  if (status.value?.producerNodeId != null) return status.value.producerNodeId
+  if (node.value?.type === 'pool' && node.value.parentId != null) return node.value.parentId
+  return node.value?.id ?? null
+})
+const producerName = computed(() => {
+  if (status.value?.producerNodeName) return status.value.producerNodeName
+  if (producerNodeId.value != null) {
+    return store.nodes.find(n => n.id === producerNodeId.value)?.name ?? node.value?.name ?? 'Block Producer'
+  }
+  return node.value?.name ?? 'Block Producer'
+})
+const isPendingRestart = computed(() =>
+  status.value?.pendingRestart === true ||
+  node.value?.leiosPendingRestart === true ||
+  (producerNodeId.value != null && store.nodes.find(n => n.id === producerNodeId.value)?.leiosPendingRestart === true)
+)
+
+const validatedKeys = computed(() => (status.value?.keys ?? []).filter(item => item.keyId != null && item.proofValidated))
+const hasCurrentOnChainKey = computed(() => (status.value?.keys ?? []).some(k => k.registration?.current === true))
+const hasRegisteredOnChainKey = computed(() => (status.value?.keys ?? []).some(k => k.registration?.current === true || k.registration?.future === true))
+
+function isKeyInstalled(key: KeyView): boolean {
+  if (!key.installation || typeof key.installation !== 'object') return false
+  return key.installation.state === 'installed'
+}
+
+const hasAnyInstalledKey = computed(() => validatedKeys.value.some(isKeyInstalled))
+const showSudoInput = computed(() =>
+  status.value?.usesBulkCredentials !== true && targetHost.value?.passwordlessSudo !== true
+)
+
+const registrationMode = computed<'register' | 'rotate'>(() => (hasCurrentOnChainKey.value ? 'rotate' : 'register'))
+
+type StepState = 'done' | 'current' | 'warning' | 'pending'
+const lifecycleSteps = computed<Array<{ key: string; index: number; label: string; state: StepState }>>(() => {
+  const prepared = validatedKeys.value.length > 0
+  const installed = hasAnyInstalledKey.value
+  const restarted = installed && !isPendingRestart.value
+  const registered = hasRegisteredOnChainKey.value && installed
+
+  return [
+    { key: 'prepare', index: 1, label: 'Prepare key', state: prepared ? 'done' : 'current' },
+    { key: 'install', index: 2, label: 'Install on producer', state: installed ? 'done' : (prepared ? 'current' : 'pending') },
+    { key: 'restart', index: 3, label: `Restart ${producerName.value}`, state: restarted ? 'done' : (isPendingRestart.value ? 'warning' : 'pending') },
+    { key: 'register', index: 4, label: registrationMode.value === 'rotate' ? 'Rotate on-chain' : 'Register on-chain', state: registered && !isPendingRestart.value ? 'done' : (restarted ? 'current' : 'pending') }
+  ]
+})
+
+const nextStepGuidance = computed<{ title: string; detail: string; toneClass: string } | null>(() => {
+  if (!isDijkstraEra.value) return null
+  if (validatedKeys.value.length === 0) {
+    return {
+      title: 'Step 1 — Prepare a voting key',
+      detail: 'Generate a new Leios BLS keypair (or import an existing envelope), then install it on the Block Producer before registering on-chain.',
+      toneClass: 'jm-text-cyan'
+    }
+  }
+  if (!hasAnyInstalledKey.value) {
+    return {
+      title: 'Step 2 — Install key on producer',
+      detail: `Install a prepared key onto ${producerName.value} so cardano-node has the signing key before voting begins.`,
+      toneClass: 'jm-text-amber'
+    }
+  }
+  if (isPendingRestart.value) {
+    return {
+      title: `Step 3 — Restart ${producerName.value}`,
+      detail: `A newly installed Leios key is on disk. Restart ${producerName.value} so cardano-node loads it.`,
+      toneClass: 'jm-text-amber'
+    }
+  }
+  if (!hasRegisteredOnChainKey.value) {
+    return {
+      title: 'Step 4 — Register key on-chain',
+      detail: 'Your voting key is installed on the Block Producer. Select it below and submit the pool registration transaction.',
+      toneClass: 'jm-text-cyan'
+    }
+  }
+  return {
+    title: 'Active',
+    detail: 'Voting key is installed and registered on-chain. To rotate later, prepare and install a new key, restart the producer, then submit a rotation.',
+    toneClass: 'jm-text-emerald'
+  }
+})
+
+const isReadyForOnChainRegistration = computed(() =>
+  hasAnyInstalledKey.value && !isPendingRestart.value && !hasRegisteredOnChainKey.value
+)
+
+const selectedKeyUninstalledWarning = computed(() => {
+  if (registrationKeyId.value == null) return ''
+  const selected = validatedKeys.value.find(k => k.keyId === registrationKeyId.value)
+  if (!selected || isKeyInstalled(selected)) return ''
+  return `Key #${selected.keyId} is not installed on ${producerName.value} yet. Installing and restarting before submitting on-chain is recommended.`
+})
+
+const showImportForm = ref(false)
+const showObservationDetails = ref(false)
+const expandedKeys = ref<Record<string, boolean>>({})
+const restartingProducer = ref(false)
+const restartMessage = ref('')
+const restartError = ref('')
+
+function keyExpandId(key: KeyView): string {
+  return String(key.keyId ?? key.publicKeyHex)
+}
+
+function isKeyExpanded(key: KeyView): boolean {
+  return expandedKeys.value[keyExpandId(key)] === true
+}
+
+function toggleKeyExpanded(key: KeyView) {
+  const id = keyExpandId(key)
+  expandedKeys.value = { ...expandedKeys.value, [id]: !expandedKeys.value[id] }
+}
+
+function copyText(value: string, label: string) {
+  navigator.clipboard?.writeText(value).then(
+    () => { store.toastInfo = { title: label, message: 'Copied to clipboard' } },
+    () => { store.toastError = { title: label, message: 'Copy to clipboard failed.' } }
+  )
+}
 
 function truncateMiddle(value: string, head = 12, tail = 10): string {
   if (value.length <= head + tail + 1) return value
@@ -533,7 +858,12 @@ function truncateMiddle(value: string, head = 12, tail = 10): string {
 }
 
 function formatKeyOption(key: KeyView): string {
-  return `${key.keyId} — ${truncateMiddle(key.publicKeyHex, 12, 10)}`
+  const tags: string[] = []
+  if (key.registration?.current) tags.push('Active')
+  else if (key.registration?.future) tags.push('Scheduled')
+  if (isKeyInstalled(key)) tags.push('Installed')
+  const suffix = tags.length ? ` (${tags.join(', ')})` : ''
+  return `${key.keyId} — ${truncateMiddle(key.publicKeyHex, 12, 10)}${suffix}`
 }
 
 function formatNetworkKey(networkKey: string | null | undefined): string {
@@ -624,8 +954,7 @@ watch([signingKey, publicKeyHex, proofOfPossessionHex], () => {
   if (!clearingSecrets) { lastIntent = ''; lastRequestId = '' }
 }, { flush: 'sync' })
 
-type RegistrationRequest = { requestId: string; nodeId: number; hostId: number; poolId: string | null; era: string; networkKey: string; generation: number; feePayerAccountId: number; keyId: number | null; action: 'register' | 'rotate' | 'cancel' }
-const registrationAction = ref<'register' | 'rotate' | 'cancel'>('register')
+type RegistrationRequest = { requestId: string; nodeId: number; hostId: number; poolId: string | null; era: string; networkKey: string; generation: number; feePayerAccountId: number; keyId: number | null; action: 'register' | 'rotate' }
 const registrationKeyId = ref<number | null>(null)
 const registrationPayer = ref<number | null>(null)
 const registrationBusy = ref(false)
@@ -648,29 +977,37 @@ const pendingAuth = ref<PendingLeiosAuth | null>(null)
 const authErrorMessage = ref<string | null>(null)
 const authErrorKind = ref<SpendingPasswordErrorKind | null>(null)
 
-watch([registrationAction, registrationKeyId, registrationPayer, () => props.nodeId], () => {
+watch([registrationMode, registrationKeyId, registrationPayer, () => props.nodeId], () => {
   registrationRequestId = generateUUID()
 }, { flush: 'sync' })
 
-watch(() => status.value?.era, era => {
-  if (era && era !== 'dijkstra' && registrationAction.value === 'rotate') {
-    registrationAction.value = 'cancel'
+watch(validatedKeys, keys => {
+  if (registrationKeyId.value != null && !keys.some(k => k.keyId === registrationKeyId.value)) {
+    registrationKeyId.value = null
+  }
+  if (registrationKeyId.value == null && keys.length > 0) {
+    const preferred =
+      keys.find(k => isKeyInstalled(k) && !k.registration?.current) ??
+      keys.find(k => !k.registration?.current) ??
+      keys[0]
+    if (preferred?.keyId != null) registrationKeyId.value = preferred.keyId
   }
 }, { immediate: true })
 
-const canSubmitRegistration = computed(() => !!node.value && store.connected && !store.leiosStatusError && !pending.value && !registrationBusy.value &&
-  ['dijkstra', 'conway'].includes(status.value?.era ?? '') && !!status.value?.target?.networkKey &&
+const canSubmitRegistration = computed(() =>
+  !!node.value &&
+  store.connected &&
+  !store.leiosStatusError &&
+  !pending.value &&
+  !registrationBusy.value &&
+  isDijkstraEra.value &&
+  !!status.value?.target?.networkKey &&
   registrationPayer.value != null &&
-  (status.value.era === 'conway'
-    ? registrationAction.value !== 'rotate'
-    : (registrationAction.value === 'cancel' || registrationKeyId.value != null)))
+  registrationKeyId.value != null
+)
 
 function registrationActionLabel(action: RegistrationRequest['action']): string {
-  switch (action) {
-    case 'rotate': return 'Rotate voting key'
-    case 'cancel': return 'Cancel retirement'
-    default: return 'Register stake pool'
-  }
+  return action === 'rotate' ? 'Rotate voting key' : 'Register voting key'
 }
 
 function cancelInlineAuth() {
@@ -687,20 +1024,40 @@ function clearInlineValidationError() {
   }
 }
 
+function restartProducer() {
+  if (producerNodeId.value == null || restartingProducer.value || !store.connected) return
+  restartingProducer.value = true
+  restartMessage.value = ''
+  restartError.value = ''
+  try {
+    store.sendMessage('/jormanager/restartnode', String(producerNodeId.value))
+    restartMessage.value = `Restart triggered for ${producerName.value}.`
+  } catch (error) {
+    restartError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    restartingProducer.value = false
+  }
+}
+
 function requestRegistration() {
-  if (!canSubmitRegistration.value || !node.value || !status.value?.target?.networkKey || registrationPayer.value == null) return
+  if (!canSubmitRegistration.value || !node.value || !status.value?.target?.networkKey || registrationPayer.value == null || registrationKeyId.value == null) return
   const networkKey = status.value.target.networkKey
+  const action = registrationMode.value
   const data: RegistrationRequest = {
-    requestId: registrationRequestId, nodeId: props.nodeId, hostId: node.value.hostId, poolId: node.value.poolId ?? null, era: status.value.era!, networkKey,
-    generation: store.networkInvalidations[networkKey] ?? 0, feePayerAccountId: registrationPayer.value,
-    keyId: registrationAction.value === 'cancel' || status.value.era === 'conway' ? null : registrationKeyId.value,
-    action: registrationAction.value
+    requestId: registrationRequestId,
+    nodeId: props.nodeId,
+    hostId: node.value.hostId,
+    poolId: node.value.poolId ?? null,
+    era: status.value.era!,
+    networkKey,
+    generation: store.networkInvalidations[networkKey] ?? 0,
+    feePayerAccountId: registrationPayer.value,
+    keyId: registrationKeyId.value,
+    action
   }
   const poolSuffix = node.value.poolId ? `${node.value.poolId.slice(0, 12)}…` : `node ${props.nodeId}`
   const feePayerText = store.registrationFeesSelectOptions().find(opt => opt.value === data.feePayerAccountId)?.text || `Account #${data.feePayerAccountId}`
-  const summaryValue = data.keyId != null
-    ? `Key #${data.keyId}, era ${data.era}, fee payer ${feePayerText}`
-    : `Era ${data.era}, fee payer ${feePayerText}`
+  const summaryValue = `Key #${data.keyId}, era ${data.era}, fee payer ${feePayerText}`
 
   authErrorMessage.value = null
   authErrorKind.value = null
@@ -710,7 +1067,7 @@ function requestRegistration() {
     targetLabel: `${node.value.name} (${poolSuffix})`,
     summaryLabel: 'Registration',
     summaryValue,
-    summaryTone: data.action === 'cancel' ? 'amber' : 'cyan',
+    summaryTone: 'cyan',
     preserveNote: '',
     registration: data
   }
@@ -771,7 +1128,7 @@ function keyActionSummary(intent: KeyAction['intent'], target: Target, keyId?: n
     case 'import':
       return `Import staged signing key envelope (${networkLabel})`
     case 'install':
-      return `Install key #${keyId ?? '—'} on node ${target.nodeId}${sudoPassword.value ? ' (sudo staged)' : ''}`
+      return `Install key #${keyId ?? '—'} on ${producerName.value}${sudoPassword.value ? ' (sudo staged)' : ''}`
   }
 }
 
@@ -841,8 +1198,12 @@ async function submitKeyAction(request: KeyAction, password: string) {
     signingKey.value = ''; sudoPassword.value = ''
     clearingSecrets = false
     if (intent === 'install') installResult.value = result as InstallResult
-    else if (intent === 'import') actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} imported.`
-    else actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} prepared.`
+    else if (intent === 'import') {
+      actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} imported.`
+      showImportForm.value = false
+    } else {
+      actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} prepared.`
+    }
     lastIntent = ''; lastRequestId = ''
     pendingAuth.value = null
     refresh()
@@ -929,5 +1290,85 @@ onUnmounted(() => {
   background: var(--jm-bg-surface);
   border-radius: var(--jm-radius-sm);
   padding: 0.875rem;
+}
+
+.jm-leios-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0;
+}
+
+@media (max-width: 720px) {
+  .jm-leios-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.jm-leios-step {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--jm-radius-sm);
+  background: var(--jm-bg-surface);
+  color: var(--jm-text-muted);
+  font-size: 0.8rem;
+}
+
+.jm-leios-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--jm-bg-elevated);
+  color: var(--jm-text-secondary);
+  flex-shrink: 0;
+}
+
+.jm-leios-step--done {
+  color: var(--jm-text-primary);
+}
+
+.jm-leios-step--done .jm-leios-step-num {
+  background: var(--jm-emerald-soft);
+  color: var(--jm-emerald);
+}
+
+.jm-leios-step--current {
+  color: var(--jm-text-primary);
+}
+
+.jm-leios-step--current .jm-leios-step-num {
+  background: var(--jm-cyan-soft);
+  color: var(--jm-cyan);
+}
+
+.jm-leios-step--warning {
+  color: var(--jm-text-primary);
+}
+
+.jm-leios-step--warning .jm-leios-step-num {
+  background: var(--jm-amber-soft);
+  color: var(--jm-amber);
+}
+
+.jm-leios-guidance {
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--jm-radius-sm);
+  background: var(--jm-bg-surface);
+}
+
+.jm-disclosure-trigger {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-align: left;
 }
 </style>

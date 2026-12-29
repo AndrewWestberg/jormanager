@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import Dashboard from '@/views/Dashboard.vue'
 import NodeChart from '@/components/NodeChart.vue'
 import StackedBarChart from '@/components/StackedBarChart.vue'
@@ -432,5 +432,42 @@ describe('StackedBarChart.vue', () => {
     ) => string
     expect(formatter(1.5, { dataPointIndex: 1, seriesIndex: 0 })).toBe('Expired (0.0 days)')
     expect(formatter(5, { dataPointIndex: 0, seriesIndex: 0 })).toBe('5.0 days')
+  })
+
+  it('surfaces Leios pending restart and incomplete Leios key pills only when actionable', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    const healthyKes = Math.floor(Date.now() / 1000) + 60 * 86400
+    store.nodes = [
+      { id: 1, hostId: 1, name: 'prevp', type: 'core', color: '#10b981', kesExpireTimeSec: healthyKes, leiosKeyStatus: 'active', leiosPendingRestart: false },
+      { id: 2, hostId: 1, name: 'prevp1', parentId: 1, type: 'pool', color: '#38bdf8', kesExpireTimeSec: healthyKes, leiosKeyStatus: 'prepared', leiosPendingRestart: false },
+      { id: 3, hostId: 1, name: 'prevp2', type: 'core', color: '#f59e0b', kesExpireTimeSec: healthyKes, leiosKeyStatus: 'pending_restart', leiosPendingRestart: true }
+    ]
+
+    const wrapper = mount(Dashboard, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          'font-awesome-icon': true,
+          'router-link': { template: '<a><slot /></a>' },
+          apexchart: ApexChartStub
+        }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('1 Pending Restart')
+    expect(wrapper.get('[data-testid="dashboard-leios-incomplete-pill"]').text()).toContain('1 Leios incomplete')
+
+    // When all keys are active and restarted, exception pills disappear
+    store.nodes = [
+      { id: 1, hostId: 1, name: 'prevp', type: 'core', color: '#10b981', kesExpireTimeSec: healthyKes, leiosKeyStatus: 'active', leiosPendingRestart: false }
+    ]
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dashboard-leios-incomplete-pill"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Pending Restart')
   })
 })
