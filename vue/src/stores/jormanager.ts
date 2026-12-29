@@ -30,7 +30,8 @@ import type {
   NodeTopologySnapshot,
   TopologySnapshotResponse,
   TopologySaveResult,
-  TopologyApplyResult
+  TopologyApplyResult,
+  TopologyUpdatePublicAliasResult
 } from '@/types'
 
 const exactJson = JSONBIG({ storeAsString: true })
@@ -773,6 +774,7 @@ export const useJorManagerStore = defineStore('jormanager', {
         case 'topology_snapshot':
         case 'topology_saved':
         case 'topology_applied':
+        case 'topology_public_alias_updated':
         case 'leios_key_prepared':
         case 'leios_key_imported':
         case 'leios_key_installation':
@@ -891,6 +893,23 @@ export const useJorManagerStore = defineStore('jormanager', {
               }
             } else if (message.exception) {
               this.toastError = { title: 'Topology Reload Error', message: message.exception.message }
+            }
+          }
+          if (message.type === 'topology_public_alias_updated') {
+            const result = message.data as TopologyUpdatePublicAliasResult | undefined
+            if (result?.message) {
+              this.toastSuccess = { title: 'Public Alias Updated', message: result.message }
+              this.topologySnapshots = this.topologySnapshots.map((snap) =>
+                snap.nodeId === result.nodeId
+                  ? {
+                      ...snap,
+                      publicAddress: result.publicAddress ?? null,
+                      publicPort: result.publicPort ?? null
+                    }
+                  : snap
+              )
+            } else if (message.exception) {
+              this.toastError = { title: 'Public Alias Error', message: message.exception.message }
             }
           }
           const data = message.data as { requestId: string; nodeId?: unknown; hostId?: unknown; action?: unknown; keyId?: unknown; networkKey?: string; target?: Record<string, unknown> } | undefined
@@ -2004,6 +2023,17 @@ export const useJorManagerStore = defineStore('jormanager', {
       return this.socketRequest<TopologyApplyResult>(
         '/jormanager/topology/apply',
         'topology_applied',
+        { requestId, ...payload }
+      )
+    },
+
+    updateNodePublicAlias(
+      requestId: string,
+      payload: { nodeId: number; publicAddress: string | null; publicPort?: number | null }
+    ): Promise<TopologyUpdatePublicAliasResult> {
+      return this.socketRequest<TopologyUpdatePublicAliasResult>(
+        '/jormanager/topology/public-alias',
+        'topology_public_alias_updated',
         { requestId, ...payload }
       )
     }

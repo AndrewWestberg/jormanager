@@ -12,6 +12,7 @@ import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.model.TopologyApplyRequest
 import com.swiftmako.jormanager.model.TopologyApplyResult
 import com.swiftmako.jormanager.model.TopologySaveRequest
+import com.swiftmako.jormanager.model.TopologyUpdatePublicAliasRequest
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
@@ -63,6 +64,10 @@ class TopologyServiceTest {
         type: String = "core",
         hostId: Long = 1L,
         parentId: Long? = null,
+        listen: String = "0.0.0.0",
+        port: Int = 3001,
+        publicAddress: String? = null,
+        publicPort: Int? = null,
         topologyFileId: Long? = 100L,
     ) = Node(
         id = id,
@@ -72,8 +77,8 @@ class TopologyServiceTest {
         type = type,
         processorThreads = 4,
         name = name,
-        listen = "0.0.0.0",
-        port = 3001,
+        listen = listen,
+        port = port,
         promPort = 12798,
         genesisByronFileId = 1L,
         genesisShelleyFileId = 2L,
@@ -81,6 +86,8 @@ class TopologyServiceTest {
         genesisConwayFileId = 4L,
         configFileId = 5L,
         topologyFileId = topologyFileId,
+        publicAddress = publicAddress,
+        publicPort = publicPort,
         isDefault = false,
     )
 
@@ -293,5 +300,130 @@ class TopologyServiceTest {
         assertThat(data.results).hasSize(1)
         assertThat(data.results[0].reloaded).isTrue()
         assertThat(data.results[0].pid).isEqualTo(4242L)
+    }
+
+    @Test
+    fun deduplicatesMultiPoolRelayDriftSuggestsCoLocatedRelaysAndClearsWhenPublicAliasIsSet() {
+        val nodeRepo = mockk<NodeRepository>()
+        val hostRepo = mockk<HostRepository>()
+        val fileRepo = mockk<FileRepository>()
+        val relayRepo = mockk<RelayRepository>()
+        val walletUtils = mockk<WalletUtils>()
+        val configFiles = NodeConfigurationFiles(fileRepo)
+
+        val handyHost = sampleHost(1L, "handy")
+        val brainyHost = sampleHost(2L, "brainy")
+
+        val core = sampleNode(id = 10L, name = "bcsh", type = "core", hostId = 1L, port = 5050, topologyFileId = null)
+        val pool0 = sampleNode(id = 11L, name = "bcsh0", type = "pool", hostId = 1L, parentId = 10L, topologyFileId = null)
+        val pool1 = sampleNode(id = 12L, name = "bcsh1", type = "pool", hostId = 1L, parentId = 10L, topologyFileId = null)
+        val pool2 = sampleNode(id = 13L, name = "bcsh2", type = "pool", hostId = 1L, parentId = 10L, topologyFileId = null)
+        val relay0 = sampleNode(id = 20L, name = "relay0", type = "relay", hostId = 1L, port = 5000, topologyFileId = null)
+        val relay1 =
+            sampleNode(
+                id = 21L,
+                name = "relay1",
+                type = "relay",
+                hostId = 1L,
+                port = 5001,
+                publicAddress = "relay1.bluecheesestakehouse.com",
+                publicPort = 3001, // NAT port-forward test
+                topologyFileId = null,
+            )
+        val remoteRelay = sampleNode(id = 22L, name = "local", type = "relay", hostId = 2L, port = 5000, topologyFileId = null)
+
+        every { nodeRepo.findAll(any<Sort>()) } returns listOf(core, pool0, pool1, pool2, relay0, relay1, remoteRelay)
+        every { hostRepo.findAll() } returns listOf(handyHost, brainyHost)
+        every { relayRepo.findAll() } returns
+            listOf(
+                // relay0 registered across 3 child pools -> must deduplicate to 1 drift item
+                Relay(id = 1L, nodeId = 11L, addr = "relay0.bluecheesestakehouse.com", port = 5000),
+                Relay(id = 2L, nodeId = 12L, addr = "relay0.bluecheesestakehouse.com", port = 5000),
+                Relay(id = 3L, nodeId = 13L, addr = "RELAY0.BLUECHEESESTAKEHOUSE.COM", port = 5000),
+                // relay1 has publicAddress + publicPort = 3001 mapped -> satisfied via 127.0.0.1:5001!
+                Relay(id = 4L, nodeId = 11L, addr = "relay1.bluecheesestakehouse.com", port = 3001),
+            )
+
+        val coreTopology =
+            """{"localRoots":[{"accessPoints":[{"address":"127.0.0.1","port":5000},{"address":"127.0.0.1","port":5001}],"valency":2}],"useLedgerAfterSlot":-1}"""
+        mockkConstructor(HostConnection::class)
+        every { anyConstructed<HostConnection>().commandFileExists(any()) } returns true
+        every { anyConstructed<HostConnection>().commandReadFile("/opt/cardano/cnode/bcsh/topology.json") } returns coreTopology
+        every { anyConstructed<HostConnection>().commandReadFile(match { it.endsWith("config.json") }) } returns """{"PeerSharing":false}"""
+        every { anyConstructed<HostConnection>().commandReadFile(match { it.endsWith("topology.json") && !it.contains("/bcsh/") }) } returns
+            """{"localRoots":[],"useLedgerAfterSlot":0}"""
+
+        val service = TopologyService(nodeRepo, hostRepo, fileRepo, relayRepo, walletUtils, configFiles, jsonMapper)
+        val snapshots = service.fetchSnapshots()
+        val coreSnap = snapshots.first { it.nodeId == 10L }
+
+        // relay1 is satisfied by loopback + public alias/NAT port; relay0 is deduplicated across 3 pools and suggests relay0 (id=20)
+        assertThat(coreSnap.relayDrift).hasSize(1)
+        val drift = coreSnap.relayDrift.first()
+        assertThat(drift.addr).isEqualTo("relay0.bluecheesestakehouse.com")
+        assertThat(drift.port).isEqualTo(5000)
+        assertThat(drift.poolNames).containsExactly("bcsh0", "bcsh1", "bcsh2").inOrder()
+        assertThat(drift.suggestedNodeId).isEqualTo(20L)
+        assertThat(drift.suggestedNodeName).isEqualTo("relay0")
+
+        // Cross-host loopback isolation and LAN suffix matching
+        val hostsById: Map<Long?, Host> = mapOf(1L to handyHost, 2L to brainyHost)
+        val standalone = listOf(core, relay0, relay1, remoteRelay)
+        assertThat(service.resolveManagedTarget(remoteRelay, "127.0.0.1", 5000, standalone, hostsById)).isNull()
+        assertThat(service.resolveManagedTarget(remoteRelay, "handy.lan", 5000, standalone, hostsById)?.id).isEqualTo(20L)
+    }
+
+    @Test
+    fun updatePublicAliasValidatesPersistsAndClearsAlias() {
+        val nodeRepo = mockk<NodeRepository>()
+        val hostRepo = mockk<HostRepository>()
+        val fileRepo = mockk<FileRepository>()
+        val relayRepo = mockk<RelayRepository>()
+        val walletUtils = mockk<WalletUtils>()
+        val configFiles = NodeConfigurationFiles(fileRepo)
+
+        val relay = sampleNode(id = 20L, name = "relay0", type = "relay", hostId = 1L, port = 5000)
+        every { nodeRepo.findById(20L) } returns Optional.of(relay)
+        val savedSlot = slot<Node>()
+        every { nodeRepo.save(capture(savedSlot)) } answers { firstArg() }
+
+        val service = TopologyService(nodeRepo, hostRepo, fileRepo, relayRepo, walletUtils, configFiles, jsonMapper)
+        val result =
+            service.updatePublicAlias(
+                TopologyUpdatePublicAliasRequest(
+                    requestId = UUID.randomUUID().toString(),
+                    nodeId = 20L,
+                    publicAddress = "relay0.bluecheesestakehouse.com",
+                    publicPort = 5000,
+                ),
+            )
+        assertThat(result.publicAddress).isEqualTo("relay0.bluecheesestakehouse.com")
+        assertThat(result.publicPort).isEqualTo(5000)
+        assertThat(savedSlot.captured.publicAddress).isEqualTo("relay0.bluecheesestakehouse.com")
+
+        // Clearing publicAddress also clears publicPort
+        val cleared =
+            service.updatePublicAlias(
+                TopologyUpdatePublicAliasRequest(
+                    requestId = UUID.randomUUID().toString(),
+                    nodeId = 20L,
+                    publicAddress = "   ",
+                    publicPort = 5000,
+                ),
+            )
+        assertThat(cleared.publicAddress).isNull()
+        assertThat(cleared.publicPort).isNull()
+
+        // Invalid address fails validation
+        assertThrows<IllegalArgumentException> {
+            service.updatePublicAlias(
+                TopologyUpdatePublicAliasRequest(
+                    requestId = UUID.randomUUID().toString(),
+                    nodeId = 20L,
+                    publicAddress = "bad host with spaces",
+                    publicPort = 5000,
+                ),
+            )
+        }
     }
 }

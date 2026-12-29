@@ -18,6 +18,21 @@ data class TopologyApplyRequest(
     val spendingPassword: String,
 )
 
+data class TopologyUpdatePublicAliasRequest(
+    val requestId: String,
+    val nodeId: Long,
+    val publicAddress: String? = null,
+    val publicPort: Int? = null,
+)
+
+data class TopologyUpdatePublicAliasResult(
+    val requestId: String,
+    val nodeId: Long,
+    val publicAddress: String? = null,
+    val publicPort: Int? = null,
+    val message: String,
+)
+
 data class TopologyRelaySummary(
     val addr: String,
     val port: Int,
@@ -32,8 +47,11 @@ data class TopologyChildPoolSummary(
 
 data class TopologyRelayDrift(
     val poolName: String,
+    val poolNames: List<String> = listOf(poolName),
     val addr: String,
     val port: Int,
+    val suggestedNodeId: Long? = null,
+    val suggestedNodeName: String? = null,
 )
 
 data class NodeTopologySnapshot(
@@ -44,6 +62,8 @@ data class NodeTopologySnapshot(
     val hostname: String,
     val listen: String,
     val port: Int,
+    val publicAddress: String? = null,
+    val publicPort: Int? = null,
     val color: String,
     val source: String,
     val error: String? = null,

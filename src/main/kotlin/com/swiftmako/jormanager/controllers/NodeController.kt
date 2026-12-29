@@ -21,6 +21,7 @@ import com.swiftmako.jormanager.model.TopologyApplyResult
 import com.swiftmako.jormanager.model.TopologyFetchRequest
 import com.swiftmako.jormanager.model.TopologySaveRequest
 import com.swiftmako.jormanager.model.TopologySnapshotResponse
+import com.swiftmako.jormanager.model.TopologyUpdatePublicAliasRequest
 import com.swiftmako.jormanager.model.UpdateColorRequest
 import com.swiftmako.jormanager.model.key.Key
 import com.swiftmako.jormanager.model.metadata.pool.ExtendedMetadata
@@ -284,6 +285,38 @@ class NodeController
                                 code = code,
                                 message = e.message ?: "Failed to save topology.json",
                                 operation = "topology_saved",
+                                retryDisposition = "retry",
+                                requestId = request.requestId,
+                                target = "node:${request.nodeId}",
+                            ),
+                    ),
+                )
+            }
+        }
+
+        @MessageMapping("/topology/public-alias")
+        fun updateTopologyPublicAlias(request: TopologyUpdatePublicAliasRequest) {
+            try {
+                val result = topologyService.updatePublicAlias(request)
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "nodes", data = activeNodesWithRelays()),
+                )
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "topology_public_alias_updated", data = result),
+                )
+            } catch (e: Throwable) {
+                log.error("Error updating topology public alias!", e)
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Error(
+                        type = "topology_public_alias_updated",
+                        exception =
+                            SocketResponse.PublicFailure(
+                                code = "TOPOLOGY_ALIAS_UPDATE_FAILED",
+                                message = e.message ?: "Failed to update node public alias",
+                                operation = "topology_public_alias_updated",
                                 retryDisposition = "retry",
                                 requestId = request.requestId,
                                 target = "node:${request.nodeId}",
