@@ -772,6 +772,9 @@ class ChainSyncProtocol(
         }
         val key = active.generation to point
         if (force || lastPersistedTip != key) {
+            if (active.tipBlockNumber > 0L) {
+                active.coordinator.recordObservedTipHeight(active.networkKey, active.tipBlockNumber)
+            }
             active.coordinator.observeTip(active.networkKey, point, key.first)
             lastPersistedTip = key
         }

@@ -423,4 +423,170 @@ describe('wallet', () => {
     passwordModal.unmount()
     wrapper.unmount()
   })
+
+  it('shows syncing banner with block progress and supports per-wallet and sequential CLI fallback queries', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.stompClient = { connected: true } as typeof store.stompClient
+    const sent: Array<{ endpoint: string; payload: unknown }> = []
+    vi.spyOn(store, 'sendMessage').mockImplementation((endpoint, payload) => {
+      sent.push({ endpoint, payload })
+    })
+
+    const wrapper = mount(Wallet, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        components: { FontAwesomeIcon },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+
+    store.handleMessage({
+      type: 'chainstatus',
+      data: {
+        networkKey: 'preprod-net',
+        status: 'syncing',
+        reason: 'Following adopted chain',
+        observedTip: { slot: '142887496', hash: 'a'.repeat(64) },
+        lastCompletePoint: { slot: '300000', hash: 'b'.repeat(64) },
+        walletReady: false,
+        generation: '1',
+        syncedBlockHeight: 14939,
+        observedTipHeight: 5588503,
+        defaultNetwork: true
+      }
+    })
+    store.handleMessage({
+      type: 'wallet',
+      data: [
+        {
+          id: 1,
+          name: 'testfunds',
+          type: 'payment',
+          paymentAddr: 'addr_test1testfunds',
+          hasPaymentKeys: true,
+          paymentAddrUtxoCount: null,
+          paymentAddrLovelace: null,
+          stakingAddr: null,
+          stakingAddrRegistered: null,
+          stakingAddrLovelace: null,
+          nativeAssetMap: null
+        },
+        {
+          id: 2,
+          name: 'pool_owner',
+          type: 'stake',
+          paymentAddr: 'addr_test1poolowner',
+          hasPaymentKeys: true,
+          paymentAddrUtxoCount: null,
+          paymentAddrLovelace: null,
+          stakingAddr: 'stake_test1poolowner',
+          stakingAddrRegistered: null,
+          stakingAddrLovelace: null,
+          nativeAssetMap: null
+        }
+      ]
+    })
+    await flushPromises()
+
+    const banner = wrapper.find('[data-testid="wallet-sync-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('Ledger Syncing')
+    expect(banner.text()).toContain('0.27%')
+    expect(banner.text()).toContain('14,939 / 5,588,503 blocks')
+    expect(wrapper.find('[data-testid="wallet-query-all-cli-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="query-wallet-cli-1"]').exists()).toBe(true)
+
+    // 1. Trigger single-wallet CLI query
+    await wrapper.find('[data-testid="query-wallet-cli-1"]').trigger('click')
+    await flushPromises()
+    const query1 = sent.find(call => call.endpoint === '/jormanager/wallet/query')
+    expect(query1).toBeTruthy()
+    const query1Payload = query1!.payload as { requestId: string; walletIds: number[] }
+    expect(query1Payload.walletIds).toEqual([1])
+
+    store.handleMessage({
+      type: 'wallet_query',
+      data: {
+        requestId: query1Payload.requestId,
+        items: [
+          {
+            id: 1,
+            name: 'testfunds',
+            type: 'payment',
+            paymentAddr: 'addr_test1testfunds',
+            hasPaymentKeys: true,
+            paymentAddrUtxoCount: 1,
+            paymentAddrLovelace: '50000000',
+            stakingAddr: null,
+            stakingAddrRegistered: false,
+            stakingAddrLovelace: '0',
+            nativeAssetMap: {}
+          }
+        ]
+      }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('₳50.000000')
+    expect(wrapper.find('[data-testid="query-wallet-cli-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="query-wallet-cli-2"]').exists()).toBe(true)
+
+    // 2. Trigger Query all balances (should only query remaining unsynced wallet #2)
+    await wrapper.find('[data-testid="wallet-query-all-cli-btn"]').trigger('click')
+    await flushPromises()
+    const queryCalls = sent.filter(call => call.endpoint === '/jormanager/wallet/query')
+    expect(queryCalls).toHaveLength(2)
+    const query2Payload = queryCalls[1].payload as { requestId: string; walletIds: number[] }
+    expect(query2Payload.walletIds).toEqual([2])
+    expect(wrapper.find('[data-testid="wallet-stop-cli-batch-btn"]').exists()).toBe(true)
+
+    store.handleMessage({
+      type: 'wallet_query',
+      data: {
+        requestId: query2Payload.requestId,
+        items: [
+          {
+            id: 2,
+            name: 'pool_owner',
+            type: 'stake',
+            paymentAddr: 'addr_test1poolowner',
+            hasPaymentKeys: true,
+            paymentAddrUtxoCount: 1,
+            paymentAddrLovelace: '12000000',
+            stakingAddr: 'stake_test1poolowner',
+            stakingAddrRegistered: true,
+            stakingAddrLovelace: '3000000',
+            nativeAssetMap: {}
+          }
+        ]
+      }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('₳12.000000')
+    expect(wrapper.text()).toContain('₳3.000000')
+
+    // 3. Once chainstatus flips walletReady=true, syncing banner disappears
+    store.handleMessage({
+      type: 'chainstatus',
+      data: {
+        networkKey: 'preprod-net',
+        status: 'complete',
+        reason: null,
+        observedTip: { slot: '142887500', hash: 'c'.repeat(64) },
+        lastCompletePoint: { slot: '142887500', hash: 'c'.repeat(64) },
+        walletReady: true,
+        generation: '1',
+        syncedBlockHeight: 5588503,
+        observedTipHeight: 5588503,
+        defaultNetwork: true
+      }
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wallet-sync-banner"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
 })

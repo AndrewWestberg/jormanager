@@ -100,6 +100,88 @@
       </template>
 
       <template v-else>
+        <!-- Ledger Index Sync Status Banner (exception-only during initial sync / replay) -->
+        <div
+          v-if="isLedgerSyncing"
+          class="jm-card jm-sync-banner mb-3"
+          data-testid="wallet-sync-banner"
+        >
+          <div class="jm-sync-banner-main">
+            <div class="jm-sync-banner-header">
+              <span class="jm-pill jm-pill-amber">
+                {{ ledgerSyncBadgeLabel }}
+              </span>
+              <span class="jm-sync-banner-title">
+                {{ ledgerSyncHeadline }}
+              </span>
+              <span
+                v-if="ledgerSyncProgressText"
+                class="jm-mono jm-sync-banner-metric"
+              >
+                {{ ledgerSyncProgressText }}
+              </span>
+            </div>
+            <div class="jm-sync-banner-detail">
+              <template v-if="walletCliBatchActive">
+                Querying
+                <span class="jm-mono">{{ Math.min(walletCliBatchCompleted + 1, walletCliBatchTotal) }} / {{ walletCliBatchTotal }}</span>
+                <span v-if="walletCliBatchCurrentName"> ({{ walletCliBatchCurrentName }})</span>
+                via node CLI…
+              </template>
+              <template v-else>
+                Balances populate automatically when ledger sync finishes, or query wallets directly via node CLI.
+              </template>
+            </div>
+            <div
+              v-if="syncProgressBarPercent !== null"
+              class="jm-sync-progress-track"
+              role="progressbar"
+              :aria-valuenow="Math.round(syncProgressBarPercent)"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-label="walletCliBatchActive ? 'CLI balance query progress' : 'Ledger index sync progress'"
+            >
+              <div
+                class="jm-sync-progress-fill"
+                :style="{ width: `${syncProgressBarPercent}%` }"
+              />
+            </div>
+          </div>
+          <div
+            v-if="unsyncedWalletCount > 0 || walletCliBatchActive"
+            class="jm-sync-banner-actions"
+          >
+            <BButton
+              v-if="!walletCliBatchActive"
+              v-b-tooltip.hover.bottom.body="'Queries each unsynced wallet sequentially via cardano-cli (~15s per wallet on preprod/mainnet). Loads node CPU while running.'"
+              variant="secondary"
+              size="sm"
+              :disabled="!store.connected"
+              data-testid="wallet-query-all-cli-btn"
+              @click="queryAllViaCliClick"
+            >
+              <font-awesome-icon
+                :icon="['fas', 'terminal']"
+                aria-hidden="true"
+              />
+              Query all balances
+            </BButton>
+            <BButton
+              v-else
+              variant="secondary"
+              size="sm"
+              data-testid="wallet-stop-cli-batch-btn"
+              @click="stopCliBatchClick"
+            >
+              <font-awesome-icon
+                :icon="['fas', 'ban']"
+                aria-hidden="true"
+              />
+              Stop querying
+            </BButton>
+          </div>
+        </div>
+
         <!-- Actionable Portfolio Summary Strip -->
         <div
           v-if="walletItems.length > 0"
@@ -107,11 +189,20 @@
         >
           <div class="jm-card jm-kpi-card">
             <span class="jm-kpi-label">Total Balance</span>
-            <div class="jm-kpi-value jm-mono jm-summary-ada">
-              {{ totalPaymentBalanceFormatted }}
+            <div
+              class="jm-kpi-value jm-mono jm-summary-ada"
+              :class="loadedWalletCount === 0 ? 'text-secondary' : ''"
+            >
+              {{ loadedWalletCount === 0 ? '—' : totalPaymentBalanceFormatted }}
             </div>
             <div class="jm-kpi-foot">
-              <span>
+              <span v-if="loadedWalletCount === 0">
+                Awaiting ledger sync
+              </span>
+              <span v-else-if="unsyncedWalletCount > 0">
+                <span class="jm-mono">{{ loadedWalletCount }}</span> of <span class="jm-mono">{{ walletItems.length }}</span> wallets queried
+              </span>
+              <span v-else>
                 <span class="jm-mono">{{ walletItems.length }}</span> wallet{{ walletItems.length === 1 ? '' : 's' }}
               </span>
               <span
@@ -127,12 +218,13 @@
             <span class="jm-kpi-label">Unclaimed Rewards</span>
             <div
               class="jm-kpi-value jm-mono jm-summary-ada"
-              :class="claimableCount > 0 ? 'jm-text-emerald' : ''"
+              :class="loadedWalletCount === 0 ? 'text-secondary' : (claimableCount > 0 ? 'jm-text-emerald' : '')"
             >
-              {{ totalRewardsFormatted }}
+              {{ loadedWalletCount === 0 ? '—' : totalRewardsFormatted }}
             </div>
             <div class="jm-kpi-foot">
-              <span v-if="claimableCount > 0">
+              <span v-if="loadedWalletCount === 0">Awaiting ledger sync</span>
+              <span v-else-if="claimableCount > 0">
                 <span class="jm-mono">{{ claimableCount }}</span> stake account{{ claimableCount === 1 ? '' : 's' }} claimable
               </span>
               <span v-else>No rewards ready to claim</span>
@@ -142,7 +234,13 @@
           <div class="jm-card jm-kpi-card">
             <span class="jm-kpi-label">UTxO Health</span>
             <div class="jm-kpi-value">
-              <template v-if="fragmentedCount > 0">
+              <span
+                v-if="loadedWalletCount === 0"
+                class="jm-mono text-secondary"
+              >
+                —
+              </span>
+              <template v-else-if="fragmentedCount > 0">
                 <span class="jm-mono jm-text-amber">{{ fragmentedCount }}</span>
                 <span class="jm-kpi-unit"> multi-UTxO</span>
               </template>
@@ -154,8 +252,9 @@
               </span>
             </div>
             <div class="jm-kpi-foot">
+              <span v-if="loadedWalletCount === 0">Awaiting ledger sync</span>
               <span
-                v-if="fragmentedCount > 0"
+                v-else-if="fragmentedCount > 0"
                 class="jm-text-amber"
               >
                 Eligible for UTxO defragmentation
@@ -281,6 +380,31 @@
 
             <template #cell(paymentAddrLovelace)="{ item, value }">
               <div
+                v-if="value === null"
+                class="jm-balance-sync-cell"
+              >
+                <span class="text-secondary jm-balance-sync-label">
+                  {{ isWalletQuerying((item as WalletItem).id) ? 'Querying…' : 'Syncing' }}
+                </span>
+                <button
+                  v-b-tooltip.hover.bottom.body="'Query this wallet directly via node CLI (~15s on preprod/mainnet)'"
+                  type="button"
+                  class="jm-btn-ghost jm-cli-query-btn"
+                  :disabled="!store.connected || isWalletQuerying((item as WalletItem).id)"
+                  :aria-label="`Query balance for ${(item as WalletItem).name}`"
+                  :data-testid="`query-wallet-cli-${(item as WalletItem).id}`"
+                  @click="querySingleViaCliClick((item as WalletItem).id)"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'rotate']"
+                    :spin="isWalletQuerying((item as WalletItem).id)"
+                    aria-hidden="true"
+                  />
+                  Query balance
+                </button>
+              </div>
+              <div
+                v-else
                 class="jm-balance-row"
                 :class="{ 'jm-balance-row--has-actions': balanceActionSlots > 0 }"
               >
@@ -391,7 +515,7 @@
                   class="jm-mono fw-semibold jm-balance-amount"
                   :class="positive(value) ? 'jm-text-emerald' : 'text-secondary'"
                 >
-                  {{ formatAda(value) }}
+                  {{ value === null && isLedgerSyncing ? '—' : formatAda(value) }}
                 </span>
                 <span
                   v-else
@@ -602,7 +726,16 @@ import type { WalletItem } from '@/types'
 type WalletTypeFilter = 'all' | 'payment' | 'stake' | 'pledge' | 'address'
 
 const store = useJorManagerStore()
-const { walletItems, walletLoading } = storeToRefs(store)
+const {
+  walletItems,
+  walletLoading,
+  chainReadState,
+  walletCliQueryingIds,
+  walletCliBatchActive,
+  walletCliBatchCompleted,
+  walletCliBatchTotal,
+  walletCliBatchCurrentName
+} = storeToRefs(store)
 const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
@@ -781,6 +914,64 @@ function walletTypeTextClass(type: string): string {
     case 'payment': return 'jm-text-cyan'
     default: return 'text-secondary'
   }
+}
+
+const loadedWalletCount = computed(() => walletItems.value.filter(item => item.paymentAddrLovelace !== null).length)
+const unsyncedWalletCount = computed(() => walletItems.value.length - loadedWalletCount.value)
+const isLedgerSyncing = computed(() =>
+  (chainReadState.value != null && !chainReadState.value.walletReady) || unsyncedWalletCount.value > 0
+)
+
+const ledgerSyncPercent = computed<number | null>(() => {
+  const synced = chainReadState.value?.syncedBlockHeight
+  const tip = chainReadState.value?.observedTipHeight
+  if (typeof synced !== 'number' || typeof tip !== 'number' || tip <= 0) return null
+  return Math.max(0, Math.min(100, (synced / tip) * 100))
+})
+
+const ledgerSyncBadgeLabel = computed(() => {
+  const status = chainReadState.value?.status
+  if (status === 'unavailable' || status === 'incomplete') return 'Index Unavailable'
+  return 'Ledger Syncing'
+})
+
+const ledgerSyncHeadline = computed(() => {
+  if (ledgerSyncPercent.value !== null) return 'Ledger index syncing'
+  const reason = chainReadState.value?.reason?.trim()
+  if (reason) return reason
+  return 'Ledger index syncing'
+})
+
+const ledgerSyncProgressText = computed<string | null>(() => {
+  if (ledgerSyncPercent.value === null) return null
+  const synced = chainReadState.value!.syncedBlockHeight!.toLocaleString('en-US')
+  const tip = chainReadState.value!.observedTipHeight!.toLocaleString('en-US')
+  return `${ledgerSyncPercent.value.toFixed(2)}% (${synced} / ${tip} blocks)`
+})
+
+const syncProgressBarPercent = computed<number | null>(() => {
+  if (walletCliBatchActive.value && walletCliBatchTotal.value > 0) {
+    return Math.max(0, Math.min(100, (walletCliBatchCompleted.value / walletCliBatchTotal.value) * 100))
+  }
+  return ledgerSyncPercent.value
+})
+
+function isWalletQuerying(walletId: number): boolean {
+  return walletCliQueryingIds.value.includes(walletId)
+}
+
+function querySingleViaCliClick(walletId: number) {
+  store.queryWalletEntryViaCli(walletId).catch(() => {
+    // Error toast is already handled by the store action
+  })
+}
+
+function queryAllViaCliClick() {
+  void store.queryAllWalletsViaCli()
+}
+
+function stopCliBatchClick() {
+  store.stopWalletCliBatch()
 }
 
 const totalPaymentBalanceFormatted = computed(() => {
@@ -1004,6 +1195,105 @@ onUnmounted(() => {
 <style scoped>
 .jm-summary-ada {
   font-size: 1.35rem;
+}
+
+.jm-sync-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+}
+
+.jm-sync-banner-main {
+  flex: 1 1 360px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.jm-sync-banner-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.jm-sync-banner-title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--jm-text-primary);
+}
+
+.jm-sync-banner-metric {
+  font-size: 0.84rem;
+  color: var(--jm-cyan);
+}
+
+.jm-sync-banner-detail {
+  font-size: 0.82rem;
+  color: var(--jm-text-secondary);
+}
+
+.jm-sync-progress-track {
+  width: 100%;
+  max-width: 460px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--jm-bg-input);
+  overflow: hidden;
+  margin-top: 0.15rem;
+}
+
+.jm-sync-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--jm-cyan);
+  transition: width 0.25s ease;
+}
+
+.jm-sync-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.jm-balance-sync-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  white-space: nowrap;
+}
+
+.jm-balance-sync-label {
+  font-size: 0.8rem;
+}
+
+.jm-cli-query-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--jm-border-strong);
+  background: var(--jm-bg-elevated);
+  color: var(--jm-text-primary);
+}
+
+.jm-cli-query-btn:hover:not(:disabled) {
+  background: var(--jm-bg-hover);
+  border-color: var(--jm-border-accent);
+  color: var(--jm-cyan);
+}
+
+.jm-cli-query-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .jm-kpi-unit {

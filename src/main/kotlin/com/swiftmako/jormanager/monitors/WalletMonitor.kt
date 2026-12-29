@@ -86,7 +86,35 @@ class WalletMonitor
                         val socketPath = "--socket-path ${defaultHost.nodeHomePath}/${defaultNode.name}/db/socket"
                         val era = cardanoRepository.getEra(defaultHost, defaultNode, magicString, socketPath)
                         if (magicString.isNotBlank() && era.isNotBlank()) {
-                            val result = walletUtils.getWalletItems(magicString, era, defaultNode, defaultHost)
+                            val result =
+                                walletUtils.getWalletItems(
+                                    magicString = magicString,
+                                    era = era,
+                                    node = defaultNode,
+                                    host = defaultHost,
+                                    allowCliFallback = false,
+                                )
+                            runCatching { walletUtils.walletChainReadState(defaultNode) }.getOrNull()?.let { chainState ->
+                                webSocketTemplate.convertAndSend(
+                                    "/topic/messages",
+                                    SocketResponse.Success(
+                                        type = "chainstatus",
+                                        data =
+                                            mapOf(
+                                                "networkKey" to chainState.networkKey,
+                                                "status" to chainState.status,
+                                                "reason" to chainState.reason,
+                                                "observedTip" to chainState.observedTip,
+                                                "lastCompletePoint" to chainState.lastCompletePoint,
+                                                "walletReady" to chainState.walletReady,
+                                                "generation" to chainState.generation,
+                                                "syncedBlockHeight" to chainState.syncedBlockHeight,
+                                                "observedTipHeight" to chainState.observedTipHeight,
+                                                "defaultNetwork" to true,
+                                            ),
+                                    ),
+                                )
+                            }
                             webSocketTemplate.convertAndSend(
                                 "/topic/messages",
                                 SocketResponse.Success(type = "wallet", data = result)

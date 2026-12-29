@@ -8,7 +8,9 @@ import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.entities.WalletEntry
+import com.swiftmako.jormanager.model.ChainReadState
 import com.swiftmako.jormanager.model.CreateWalletEntryRequest
+import com.swiftmako.jormanager.model.WalletItem
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
@@ -18,10 +20,12 @@ import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
 import com.swiftmako.jormanager.spring.config.Configuration
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.unmockkConstructor
+import java.math.BigInteger
 import java.util.Optional
 import java.util.UUID
 import org.junit.jupiter.api.Test
@@ -357,5 +361,115 @@ class WalletControllerEntryHygieneTest {
         } finally {
             unmockkConstructor(HostConnection::class)
         }
+    }
+
+    @Test
+    fun `wallet list skips CLI fallback while syncing and manual wallet query uses CLI fallback for selected ids`() {
+        val host = Host(1L, "local", "cardano-cli", "", "", "", 22, "", "/node")
+        val node =
+            Node(
+                id = 10L,
+                hostId = 1L,
+                parentId = null,
+                color = "#fff",
+                type = "relay",
+                processorThreads = 4,
+                name = "pprod",
+                listen = "127.0.0.1",
+                port = 9000,
+                promPort = 12789,
+                tracingHost = null,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 5L,
+                isDefault = true,
+            )
+        val entry1 = WalletEntry(1L, "alpha", "payment", "addr_test1alpha", paymentSkey = null)
+        val entry2 = WalletEntry(2L, "beta", "payment", "addr_test1beta", paymentSkey = null)
+        val walletRepository = mockk<WalletRepository> {
+            every { findAllNotDeleted() } returns listOf(entry1, entry2)
+        }
+        val fileRepository = mockk<FileRepository> {
+            every { findById(2L) } returns Optional.of(
+                File(
+                    id = 2L,
+                    name = "shelley.json",
+                    content = """{"activeSlotsCoeff":0.05,"networkId":"Testnet","networkMagic":1,"epochLength":432000,"slotLength":1,"slotsPerKESPeriod":129600,"maxKESEvolutions":62,"systemStart":"2022-06-01T00:00:00Z"}""",
+                ),
+            )
+        }
+        val nodeRepository = mockk<NodeRepository> {
+            every { findDefault() } returns node
+        }
+        val hostRepository = mockk<HostRepository> {
+            every { findById(1L) } returns Optional.of(host)
+        }
+        val cardanoRepository = mockk<CardanoRepository> {
+            every { getEra(host, node, "--testnet-magic 1", "--socket-path /node/pprod/db/socket") } returns "conway"
+            every { networkKey(node) } returns "preprod-net"
+        }
+        val walletUtils = mockk<WalletUtils>()
+        val unsyncedItems =
+            listOf(
+                WalletItem(1L, "alpha", "payment", "addr_test1alpha", false, null, null, null, null, null, null),
+                WalletItem(2L, "beta", "payment", "addr_test1beta", false, null, null, null, null, null, null),
+            )
+        val queriedBeta =
+            listOf(
+                WalletItem(2L, "beta", "payment", "addr_test1beta", false, 1L, BigInteger.TEN, null, false, BigInteger.ZERO, emptyMap()),
+            )
+        every { walletUtils.walletChainReadState(node) } returns
+            ChainReadState("preprod-net", "syncing", "Following adopted chain", null, null, false, "1", 1000L, 5000000L)
+        coEvery {
+            walletUtils.getWalletItems(
+                magicString = "--testnet-magic 1",
+                era = "conway",
+                node = node,
+                host = host,
+                connection = any(),
+                entries = any(),
+                allowCliFallback = false,
+            )
+        } returns unsyncedItems
+        coEvery {
+            walletUtils.getWalletItems(
+                magicString = "--testnet-magic 1",
+                era = "conway",
+                node = node,
+                host = host,
+                connection = any(),
+                entries = listOf(entry2),
+                allowCliFallback = true,
+            )
+        } returns queriedBeta
+
+        val template = mockk<SimpMessagingTemplate>(relaxed = true)
+        val controller =
+            WalletController(
+                walletUtils = walletUtils,
+                walletRepository = walletRepository,
+                fileRepository = fileRepository,
+                nodeRepository = nodeRepository,
+                hostRepository = hostRepository,
+                webSocketTemplate = template,
+                cardanoRepository = cardanoRepository,
+                protocolSnapshots = mockk<ProtocolParametersRepository>(relaxed = true),
+                ledgerDao = mockk<LedgerDao>(relaxed = true),
+                transactionBuilder = mockk<WalletTransactionBuilder>(relaxed = true),
+                json = jsonMapper,
+            )
+
+        val listResponse = controller.getWalletEntries()
+        assertThat(listResponse).isInstanceOf(SocketResponse.Success::class.java)
+        assertThat((listResponse as SocketResponse.Success<*>).data).isEqualTo(unsyncedItems)
+
+        val cliResponse = controller.queryWalletEntriesViaCli(WalletController.QueryWalletEntriesRequest("req-1", listOf(2L)))
+        assertThat(cliResponse).isInstanceOf(SocketResponse.Success::class.java)
+        @Suppress("UNCHECKED_CAST")
+        val payload = (cliResponse as SocketResponse.Success<Map<String, Any>>).data
+        assertThat(payload["requestId"]).isEqualTo("req-1")
+        assertThat(payload["items"]).isEqualTo(queriedBeta)
     }
 }

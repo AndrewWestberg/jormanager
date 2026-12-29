@@ -35,6 +35,7 @@ class ChainIngestionCoordinator(
 ) {
     private val lastProgressNotification = ConcurrentHashMap<String, Long>()
     private val liveWalletGenerations = ConcurrentHashMap<String, Long>()
+    private val observedTipHeights = ConcurrentHashMap<String, Long>()
     internal var clock: () -> Long = System::nanoTime
     private val log = LoggerFactory.getLogger(ChainIngestionCoordinator::class.java)
     private val nextReferenceId = org.jetbrains.exposed.v1.core
@@ -128,6 +129,15 @@ class ChainIngestionCoordinator(
     }
 
     fun generation(networkKey: String): Long = transaction { lock(networkKey)[SyncStatesTable.generation] }
+
+    fun recordObservedTipHeight(
+        networkKey: String,
+        tipHeight: Long,
+    ) {
+        if (tipHeight > 0L) {
+            observedTipHeights[networkKey] = tipHeight
+        }
+    }
 
     fun observeTip(
         networkKey: String,
@@ -401,8 +411,10 @@ class ChainIngestionCoordinator(
                     next to true
                 }
             }
-        liveWalletGenerations.remove(networkKey, expectedGeneration)
-        refreshWallet()
+        val wasWalletReady = liveWalletGenerations.remove(networkKey, expectedGeneration)
+        if (wasWalletReady) {
+            refreshWallet()
+        }
         publish(networkKey, force = true)
         if (outcome.second) throw ReplayRequiredException()
         walletLedger.rollback(networkKey, point?.slot?.toBigInteger())
@@ -530,6 +542,10 @@ class ChainIngestionCoordinator(
             state[SyncStatesTable.status],
             complete?.get(ChainInclusionsTable.complete) == true && complete[ChainInclusionsTable.adopted]
         )
+        val syncedHeight = complete?.get(ChainInclusionsTable.height)?.longValueExact()
+        val tipHeight =
+            observedTipHeights[networkKey]?.let { maxOf(it, syncedHeight ?: 0L) }
+                ?: syncedHeight?.takeIf { state[SyncStatesTable.status] == "complete" }
         return ChainReadState(
             networkKey,
             state[SyncStatesTable.status],
@@ -537,7 +553,9 @@ class ChainIngestionCoordinator(
             observed,
             complete?.let(::point),
             ready,
-            generation.toString()
+            generation.toString(),
+            syncedHeight,
+            tipHeight,
         )
     }
 

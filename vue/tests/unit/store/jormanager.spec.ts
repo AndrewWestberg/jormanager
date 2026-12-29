@@ -1290,4 +1290,60 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     vi.runAllTimers()
     expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-tar-age')
   })
+
+  it('preserves manually CLI-queried wallet balances across unsynced wallet broadcasts until real balances arrive', async () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    store.stompClient = { connected: true } as typeof store.stompClient
+    const payloads: Array<{ requestId?: string; walletIds?: number[] }> = []
+    vi.spyOn(store, 'sendMessage').mockImplementation((_endpoint, payload) => {
+      payloads.push(payload as { requestId?: string; walletIds?: number[] })
+    })
+
+    store.handleMessage({
+      type: 'wallet',
+      data: [
+        { id: 1, name: 'alpha', type: 'payment', paymentAddr: 'addr1', hasPaymentKeys: true, paymentAddrUtxoCount: null, paymentAddrLovelace: null, stakingAddr: null, stakingAddrRegistered: null, stakingAddrLovelace: null, nativeAssetMap: null },
+        { id: 2, name: 'beta', type: 'payment', paymentAddr: 'addr2', hasPaymentKeys: true, paymentAddrUtxoCount: null, paymentAddrLovelace: null, stakingAddr: null, stakingAddrRegistered: null, stakingAddrLovelace: null, nativeAssetMap: null }
+      ]
+    })
+
+    const promise = store.queryWalletEntryViaCli(1)
+    expect(payloads[0]?.walletIds).toEqual([1])
+    store.handleMessage({
+      type: 'wallet_query',
+      data: {
+        requestId: payloads[0].requestId!,
+        items: [
+          { id: 1, name: 'alpha', type: 'payment', paymentAddr: 'addr1', hasPaymentKeys: true, paymentAddrUtxoCount: 2, paymentAddrLovelace: '25000000', stakingAddr: null, stakingAddrRegistered: false, stakingAddrLovelace: '0', nativeAssetMap: {} }
+        ]
+      }
+    })
+    await promise
+    expect(store.walletItems[0].paymentAddrLovelace).toBe('25000000')
+
+    // Subsequent unsynced broadcast keeps alpha's manually fetched balance intact
+    store.handleMessage({
+      type: 'wallet',
+      data: [
+        { id: 1, name: 'alpha', type: 'payment', paymentAddr: 'addr1', hasPaymentKeys: true, paymentAddrUtxoCount: null, paymentAddrLovelace: null, stakingAddr: null, stakingAddrRegistered: null, stakingAddrLovelace: null, nativeAssetMap: null },
+        { id: 2, name: 'beta', type: 'payment', paymentAddr: 'addr2', hasPaymentKeys: true, paymentAddrUtxoCount: null, paymentAddrLovelace: null, stakingAddr: null, stakingAddrRegistered: null, stakingAddrLovelace: null, nativeAssetMap: null }
+      ]
+    })
+    expect(store.walletItems[0].paymentAddrLovelace).toBe('25000000')
+    expect(store.walletItems[1].paymentAddrLovelace).toBeNull()
+
+    // Full indexed wallet broadcast replaces all items cleanly
+    store.handleMessage({
+      type: 'wallet',
+      data: [
+        { id: 1, name: 'alpha', type: 'payment', paymentAddr: 'addr1', hasPaymentKeys: true, paymentAddrUtxoCount: 2, paymentAddrLovelace: '30000000', stakingAddr: null, stakingAddrRegistered: false, stakingAddrLovelace: '0', nativeAssetMap: {} },
+        { id: 2, name: 'beta', type: 'payment', paymentAddr: 'addr2', hasPaymentKeys: true, paymentAddrUtxoCount: 1, paymentAddrLovelace: '10000000', stakingAddr: null, stakingAddrRegistered: false, stakingAddrLovelace: '0', nativeAssetMap: {} }
+      ]
+    })
+    expect(store.walletItems[0].paymentAddrLovelace).toBe('30000000')
+    expect(store.walletItems[1].paymentAddrLovelace).toBe('10000000')
+    expect(store.walletCliFetchedIds).toEqual([])
+  })
 })

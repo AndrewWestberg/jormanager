@@ -19,4 +19,6 @@ data class ChainReadState(
     val lastCompletePoint: ChainPoint?,
     val walletReady: Boolean,
     val generation: String,
+    val syncedBlockHeight: Long? = null,
+    val observedTipHeight: Long? = null,
 )
