@@ -166,6 +166,10 @@ class PooltoolMonitor
                                 host.dialAddress(node.listen)
                             }
 
+                        // Load intersection candidates before connecting so slow cold-start DB queries
+                        // cannot exceed cardano-node's post-handshake protocolIdleTimeout.
+                        val chainBlocks = getChainBlocksForSyncStart(chainRepository)
+
                         aSocket(ActorSelectorManager(coroutineContext))
                             .tcp()
                             .connect(InetSocketAddress(listen, port ?: node.port)) {
@@ -185,7 +189,7 @@ class PooltoolMonitor
                                     ChainSyncProtocol(
                                         host,
                                         shelleyGenesisHash,
-                                        getChainBlocksForSyncStart(chainRepository),
+                                        chainBlocks,
                                         chainRepository,
                                         isPooltool = true,
                                         pooltoolService = pooltoolService,
