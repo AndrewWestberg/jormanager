@@ -1065,6 +1065,93 @@ class ChainCatchupIntegrationTest {
         }
 
     @Test
+    fun pipelinedRollForwardAheadOfPeerTipReachesCompleteOnAdoptAndResetsOnRollback() =
+        database { _, coordinator, _ ->
+            com.muquit.libsodiumjna.SodiumLibrary
+                .setLibraryPath("/usr/local/lib/libsodium.so")
+            val fixture = CatchupFixtures.conway(3, 0)
+            val generation = prepare(coordinator, fixture)
+            replay(coordinator, fixture.copy(blocks = fixture.blocks.take(2)), generation)
+            val decoded = fixture.blocks.map { LedgerBlockDecoder.decode(6, it) }
+            val second = point(decoded[1])
+            val third = point(decoded[2])
+            val session = NetworkChainSession(fixture.network, coordinator, false, generation, 21600)
+            val sync = ChainSyncProtocol(
+                mock(Host::class.java),
+                ByteArray(32),
+                emptyList(),
+                mock(ChainRepository::class.java),
+                false,
+                mock(PooltoolService::class.java),
+                "",
+                "",
+                session,
+                intersectionPoints = listOf(second)
+            )
+            runBlocking {
+                suspend fun send() {
+                    muxByteBufferPool.recycle(sync.sendData())
+                }
+
+                fun receive(bytes: ByteArray) = sync.receiveData(ByteBuffer.wrap(bytes))
+
+                try {
+                    send()
+                    receive(
+                        CatchupFixtures.intersectFound(
+                            CatchupFixtures.point(2, CatchupFixtures.blockHash(fixture.blocks[1])),
+                            CatchupFixtures.tip(2, CatchupFixtures.blockHash(fixture.blocks[1]), 2)
+                        )
+                    )
+                    send()
+                    assertEquals("complete", coordinator.status(fixture.network).status)
+                    // Simulate Cardano diffusion pipelining: block 3 header arrives while peer's reported chainTip is still block 2.
+                    receive(
+                        CatchupFixtures.rollForward(
+                            6,
+                            fixture.blocks[2],
+                            2L,
+                            CatchupFixtures.blockHash(fixture.blocks[1]),
+                            2L
+                        )
+                    )
+                    send()
+                    assertEquals(third, session.next().point)
+                    session.release()
+                    val beforeAdopt = coordinator.status(fixture.network)
+                    assertEquals(third, beforeAdopt.observedTip)
+                    assertEquals(3L, beforeAdopt.observedTipHeight)
+                    assertEquals("syncing", beforeAdopt.status)
+
+                    coordinator.adopt(fixture.network, session.generation, 6, decoded[2], third)
+                    val afterAdopt = coordinator.status(fixture.network)
+                    assertEquals("complete", afterAdopt.status)
+                    assertEquals(third, afterAdopt.observedTip)
+                    assertEquals(third, afterAdopt.lastCompletePoint)
+
+                    // If the pipelined block is later rolled back, MsgRollBackward restores observedTip to the rollback tip.
+                    receive(
+                        CatchupFixtures.array(
+                            CatchupFixtures.integer(3),
+                            CatchupFixtures.point(2, CatchupFixtures.blockHash(fixture.blocks[1])),
+                            CatchupFixtures.tip(2, CatchupFixtures.blockHash(fixture.blocks[1]), 2)
+                        )
+                    )
+                    send()
+                    val afterRollback = coordinator.status(fixture.network)
+                    assertEquals(second, afterRollback.lastCompletePoint)
+                    assertEquals(second, afterRollback.observedTip)
+                    assertEquals("complete", afterRollback.status)
+                } finally {
+                    sync.shutdown()
+                    repeat(128) { session.reserve() }
+                    repeat(128) { session.release() }
+                    session.close()
+                }
+            }
+        }
+
+    @Test
     fun accountHistoryMetadataProjectionsThrottleAndEquivocation() =
         database { source, _, counts ->
             val statements = java.util.Collections.synchronizedList(mutableListOf<String>())

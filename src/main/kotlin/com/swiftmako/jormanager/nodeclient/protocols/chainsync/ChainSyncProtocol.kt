@@ -296,8 +296,8 @@ class ChainSyncProtocol(
                 if (confirmedObservedEra != item.era && System.nanoTime() >= nextEraRefreshRetryNanos) {
                     eras.trySend(item.era)
                 }
+                active.tipBlockNumber = maxOf(item.msg.chainTip.block, item.msg.blockNumber)
                 observeTip(active, item.tip, force = false)
-                active.tipBlockNumber = item.msg.chainTip.block
             }
             if (active.defaultNetwork && persistChainHeaders) {
                 val nonByron = forwards.mapNotNull { if (it.era != 0) it.msg else null }
@@ -581,8 +581,16 @@ class ChainSyncProtocol(
                                 }
                             } else {
                                 check(session != null || headerOnly) { "ChainSync session unavailable" }
-                                val tip = ChainPoint(msgRollForward.chainTip.slot.toString(), msgRollForward.chainTip.hash)
                                 val point = ChainPoint(msgRollForward.slotNumber.toString(), msgRollForward.hash)
+                                val pipelinedAheadOfTip =
+                                    msgRollForward.blockNumber > msgRollForward.chainTip.block ||
+                                        msgRollForward.slotNumber > msgRollForward.chainTip.slot
+                                val tip =
+                                    if (pipelinedAheadOfTip) {
+                                        point
+                                    } else {
+                                        ChainPoint(msgRollForward.chainTip.slot.toString(), msgRollForward.chainTip.hash)
+                                    }
                                 val atTip = msgRollForward.chainTip.hash == msgRollForward.hash || msgRollForward.blockNumber >= msgRollForward.chainTip.block
                                 enqueueReplyUpdate(
                                     atTip = atTip,

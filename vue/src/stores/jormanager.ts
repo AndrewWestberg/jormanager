@@ -203,6 +203,11 @@ type LeiosStatusValue = {
   [key: string]: unknown
 }
 
+function isChainReadStateHealthy(state: ChainReadState | null | undefined): boolean {
+  if (!state) return true
+  return state.status === 'complete' || (state.status === 'syncing' && state.walletReady === true)
+}
+
 function staleLeios(value: LeiosStatusValue): LeiosStatusValue {
   return {
     ...value,
@@ -1070,7 +1075,7 @@ export const useJorManagerStore = defineStore('jormanager', {
           if (data && data.target?.nodeId === pending.nodeId && data.target.hostId === pending.hostId &&
               (!pending.networkKey || data.target.networkKey === pending.networkKey) && data.readState) {
             const current = data.target.networkKey ? this.networkReadStates[data.target.networkKey] : null
-            const shouldMarkStale = pending.invalidated === true || (current != null && current.status !== 'complete')
+            const shouldMarkStale = pending.invalidated === true || !isChainReadStateHealthy(current)
             this.leiosStatus = shouldMarkStale ? staleLeios(data) : data
             this.leiosStatusError = null
           } else {
@@ -1514,7 +1519,7 @@ export const useJorManagerStore = defineStore('jormanager', {
       Object.values(this.nodeIndexStatus).forEach(status => {
         if (status.readState?.networkKey === network) status.readState = state
       })
-      if (state.status !== 'complete') {
+      if (!isChainReadStateHealthy(state)) {
         const leios = this.leiosStatus as LeiosStatusValue | null
         if (leios?.target?.networkKey === network && leios.readState) this.leiosStatus = staleLeios(leios)
       }

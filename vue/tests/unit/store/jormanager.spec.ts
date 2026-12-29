@@ -930,6 +930,80 @@ describe('Conway compatibility & defensive websocket handling', () => {
     expect(status?.readState?.status).toBe('stale')
   })
 
+  it('does not mark leiosStatus stale on healthy tip-following syncing updates when walletReady stays true', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    store.applyChainReadState({
+      networkKey: 'preview',
+      status: 'complete',
+      reason: null,
+      observedTip: { slot: '100', hash: 'aa' },
+      lastCompletePoint: { slot: '100', hash: 'aa' },
+      walletReady: true,
+      generation: '10'
+    })
+
+    store.requestLeiosStatus({ nodeId: 1, hostId: 2, networkKey: 'preview' })
+    const requestId = store.leiosStatusRequest?.requestId
+
+    // Transient per-block syncing while caught up (walletReady=true, same generation)
+    store.applyChainReadState({
+      networkKey: 'preview',
+      status: 'syncing',
+      reason: null,
+      observedTip: { slot: '101', hash: 'bb' },
+      lastCompletePoint: { slot: '100', hash: 'aa' },
+      walletReady: true,
+      generation: '10'
+    })
+
+    store.handleMessage({
+      type: 'leios_status',
+      data: {
+        requestId,
+        target: { nodeId: 1, hostId: 2, networkKey: 'preview' },
+        era: 'dijkstra',
+        readState: { status: 'incomplete', reasonCode: 'POOL_OBSERVATION_PARTIAL', affectedData: ['loadedKey'] },
+        keys: [{ keyId: 1, publicKeyHex: 'aabb', proofValidated: true }]
+      }
+    })
+
+    let status = store.leiosStatus as { readState?: { status?: string; reasonCode?: string } } | null
+    expect(status?.readState?.status).toBe('incomplete')
+    expect(status?.readState?.reasonCode).toBe('POOL_OBSERVATION_PARTIAL')
+
+    // Subsequent per-block syncing broadcast should also leave leiosStatus un-staled
+    store.applyChainReadState({
+      networkKey: 'preview',
+      status: 'syncing',
+      reason: null,
+      observedTip: { slot: '102', hash: 'cc' },
+      lastCompletePoint: { slot: '101', hash: 'bb' },
+      walletReady: true,
+      generation: '10'
+    })
+    status = store.leiosStatus as { readState?: { status?: string; reasonCode?: string } } | null
+    expect(status?.readState?.status).toBe('incomplete')
+    expect(status?.readState?.reasonCode).toBe('POOL_OBSERVATION_PARTIAL')
+
+    // Unready syncing or rollback/generation bump must still mark leiosStatus stale
+    store.applyChainReadState({
+      networkKey: 'preview',
+      status: 'syncing',
+      reason: 'Rolled back; awaiting adopted continuation',
+      observedTip: { slot: '102', hash: 'cc' },
+      lastCompletePoint: { slot: '100', hash: 'aa' },
+      walletReady: false,
+      generation: '11'
+    })
+    status = store.leiosStatus as { readState?: { status?: string; reasonCode?: string } } | null
+    expect(status?.readState?.status).toBe('stale')
+    expect(status?.readState?.reasonCode).toBe('CHAIN_INDEX_CHANGED')
+  })
+
   it('ignores malformed or error frames without corrupting existing store collections', () => {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
