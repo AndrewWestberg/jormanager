@@ -295,4 +295,27 @@ describe('direct key actions', () => {
     expect(wrapper.find('input[type="password"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Current chain era is unavailable from the observer node')
   })
+
+  it('truncates long BLS public keys in the prepared key dropdown and long network keys in the header with full titles', async () => {
+    const { store, wrapper } = mountPanel()
+    const fullBlsKey = '15d811e0fdfd49dbd8d1451da49cc4c1f42697eccabf737d11d032ccc0a5f7d9'.repeat(6)
+    const fullNetworkKey = '2:2022-10-25T00:00:00Z:c5ccb45161676718a8c08b1362ec1ef2cee516fd123aecafacf0f3e4625a746a:RequiresMagic:-:83de1d7302569ad56cf9139a41e2e11346d4cb4a31c00142557b6ab3fa550761:363498d1024f84bb39d3fa9593ce391483cb40d479b87233f868d6e57c3a400d'
+    store.leiosStatus = {
+      target: { nodeId: 1, hostId: 2, networkKey: fullNetworkKey },
+      era: 'dijkstra',
+      readState: { status: 'complete' },
+      keys: [{ keyId: 2, publicKeyHex: fullBlsKey, proofValidated: true }]
+    }
+    await flushPromises()
+
+    const keyOptions = wrapper.findAll('select')[1].findAll('option')
+    expect(keyOptions).toHaveLength(2)
+    expect(keyOptions[1].text()).toBe(`2 — ${fullBlsKey.slice(0, 12)}…${fullBlsKey.slice(-10)}`)
+    expect(keyOptions[1].attributes('title')).toBe(fullBlsKey)
+
+    const networkSpan = wrapper.find(`[title="${fullNetworkKey}"]`)
+    expect(networkSpan.exists()).toBe(true)
+    expect(networkSpan.text()).toBe(`${fullNetworkKey.slice(0, 28)}…${fullNetworkKey.slice(-10)}`)
+    expect(wrapper.text()).not.toContain(fullNetworkKey)
+  })
 })

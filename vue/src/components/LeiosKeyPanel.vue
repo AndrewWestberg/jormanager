@@ -22,10 +22,10 @@
 
     <template v-else>
       <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
-        <div>
+        <div class="min-w-0">
           <p
             v-if="node"
-            class="mb-0"
+            class="mb-0 text-break"
           >
             Stake Pool <strong class="jm-mono">{{ node.name }}</strong>
             <span class="text-secondary small ms-2">
@@ -229,8 +229,12 @@
           <h2 class="jm-sub-panel-title mb-0">
             Key preparation and import
           </h2>
-          <span class="small text-secondary">
-            Era <span class="jm-mono text-light">{{ status?.era ?? 'unavailable' }}</span>, network <span class="jm-mono text-light">{{ status?.target?.networkKey ?? 'unavailable' }}</span>
+          <span class="small text-secondary text-break min-w-0">
+            Era <span class="jm-mono text-light">{{ status?.era ?? 'unavailable' }}</span>, network
+            <span
+              class="jm-mono text-light"
+              :title="status?.target?.networkKey ?? undefined"
+            >{{ formatNetworkKey(status?.target?.networkKey) }}</span>
           </span>
         </div>
         <div class="mb-2">
@@ -374,7 +378,7 @@
         </label>
         <p
           v-if="installResult"
-          class="small mt-2 mb-0 jm-mono"
+          class="small mt-2 mb-0 jm-mono text-break"
         >
           Installation: {{ installResult.state }}; installed fingerprint: {{ installResult.installedFingerprint ?? 'unavailable' }}; loaded fingerprint: {{ installResult.loadedFingerprint ?? 'not observed' }}.
         </p>
@@ -424,8 +428,9 @@
                   v-for="key in status?.keys?.filter(item => item.keyId != null && item.proofValidated)"
                   :key="key.keyId!"
                   :value="key.keyId"
+                  :title="key.publicKeyHex"
                 >
-                  {{ key.keyId }} — {{ key.publicKeyHex }}
+                  {{ formatKeyOption(key) }}
                 </option>
               </select>
             </label>
@@ -521,6 +526,20 @@ const statusHistorical = computed(() => !store.connected || !!store.leiosStatusE
   !status.value?.readState || ['stale', 'unavailable'].includes(status.value.readState.status ?? 'unavailable'))
 const isDijkstraEra = computed(() => status.value?.era?.toLowerCase() === 'dijkstra')
 const isNonDijkstraEra = computed(() => !!status.value?.era && status.value.era.toLowerCase() !== 'dijkstra')
+
+function truncateMiddle(value: string, head = 12, tail = 10): string {
+  if (value.length <= head + tail + 1) return value
+  return `${value.slice(0, head)}…${value.slice(-tail)}`
+}
+
+function formatKeyOption(key: KeyView): string {
+  return `${key.keyId} — ${truncateMiddle(key.publicKeyHex, 12, 10)}`
+}
+
+function formatNetworkKey(networkKey: string | null | undefined): string {
+  if (!networkKey) return 'unavailable'
+  return truncateMiddle(networkKey, 28, 10)
+}
 
 function formatPoint(point: unknown): string {
   if (point == null) return 'not observed'
@@ -745,11 +764,12 @@ function keyActionLabel(intent: KeyAction['intent']): string {
 }
 
 function keyActionSummary(intent: KeyAction['intent'], target: Target, keyId?: number): string {
+  const networkLabel = target.networkKey ? formatNetworkKey(target.networkKey) : 'network'
   switch (intent) {
     case 'prepare':
-      return `Generate new Leios keypair on ${target.networkKey ?? 'network'}`
+      return `Generate new Leios keypair on ${networkLabel}`
     case 'import':
-      return `Import staged signing key envelope (${target.networkKey ?? 'network'})`
+      return `Import staged signing key envelope (${networkLabel})`
     case 'install':
       return `Install key #${keyId ?? '—'} on node ${target.nodeId}${sudoPassword.value ? ' (sudo staged)' : ''}`
   }

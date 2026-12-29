@@ -21,6 +21,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.TransactionStatus
+import org.springframework.transaction.support.SimpleTransactionStatus
 import tools.jackson.databind.ObjectMapper
 
 class LeiosInstallationServiceTest {
@@ -32,7 +36,18 @@ class LeiosInstallationServiceTest {
     private val wallet = mockk<WalletUtils>()
     private val eras = mockk<CardanoRepository>()
     private val jdbc = mockk<JdbcTemplate>()
-    private val service = LeiosInstallationService(nodes, hosts, keys, files, installations, wallet, eras, jdbc, ObjectMapper())
+    private var commitCount = 0
+    private val txManager =
+        object : PlatformTransactionManager {
+            override fun getTransaction(definition: TransactionDefinition?): TransactionStatus = SimpleTransactionStatus()
+
+            override fun commit(status: TransactionStatus) {
+                commitCount++
+            }
+
+            override fun rollback(status: TransactionStatus) {}
+        }
+    private val service = LeiosInstallationService(nodes, hosts, keys, files, installations, wallet, eras, jdbc, ObjectMapper(), txManager)
     private val host = Host(id = 1, type = "remote", cardanoCliPath = "/bin/cardano-cli", cardanoNodePath = "/bin/cardano-node", hostname = "example", sshUser = "operator", nodeHomePath = "/nodes")
     private val node = Node(id = 2, hostId = 1, color = "", type = "core", processorThreads = 1, name = "core", listen = "127.0.0.1", port = 3001, promPort = 12798, genesisByronFileId = 1, genesisShelleyFileId = 2, genesisAlonzoFileId = 3, genesisConwayFileId = 4, configFileId = 5, poolId = "pool", isDefault = false)
     private val publicKey = ByteArray(96) { 1 }
@@ -455,8 +470,10 @@ class LeiosInstallationServiceTest {
         every { eras.evidence(defaultRelay) } returns CardanoRepository.EraEvidence("network", "dijkstra", "current", "host:1/node:99")
 
         try {
+            commitCount = 0
             val result = service.install(request)
             assertThat(result.state).isEqualTo("installed")
+            assertThat(commitCount).isEqualTo(2)
             assertThat(remote["/nodes/core/leios-7.skey"]).isEqualTo(typoSecret)
         } finally {
             unmockkConstructor(HostConnection::class)

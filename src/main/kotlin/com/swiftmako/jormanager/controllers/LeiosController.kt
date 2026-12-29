@@ -1,20 +1,22 @@
 package com.swiftmako.jormanager.controllers
 
+import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.ktx.toHexString
-import com.swiftmako.jormanager.model.LeiosKeyRequest
-import com.swiftmako.jormanager.services.LeiosKeyService
-import com.swiftmako.jormanager.services.LeiosObservationService
-import com.swiftmako.jormanager.services.LeiosObserverResolver
 import com.swiftmako.jormanager.model.LeiosInstallRequest
-import com.swiftmako.jormanager.services.ChainIngestionCoordinator
-import com.swiftmako.jormanager.services.LeiosInstallationService
+import com.swiftmako.jormanager.model.LeiosKeyRequest
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.KeyInstallationRepository
 import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
+import com.swiftmako.jormanager.services.ChainIngestionCoordinator
+import com.swiftmako.jormanager.services.LeiosInstallationService
+import com.swiftmako.jormanager.services.LeiosKeyService
+import com.swiftmako.jormanager.services.LeiosObservationService
+import com.swiftmako.jormanager.services.LeiosObserverResolver
+import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.messaging.handler.annotation.MessageMapping
 import org.springframework.messaging.handler.annotation.SendTo
@@ -33,6 +35,8 @@ class LeiosController(
     private val installations: KeyInstallationRepository,
     private val chainCoordinator: ChainIngestionCoordinator,
 ) {
+    private val log = KotlinLogging.logger("LeiosController")
+
     data class Target(
         val hostId: Long,
         val nodeId: Long,
@@ -146,6 +150,11 @@ class LeiosController(
                 )
             )
         } catch (e: Exception) {
+            if (e !is InvalidSpendingPasswordException) {
+                log.warn(e) {
+                    "Leios key $intent failed for node=${request.target.nodeId} host=${request.target.hostId} requestId=${request.requestId}"
+                }
+            }
             SocketResponse.errorOrInvalidPassword(responseType, e, request.requestId) {
                 SocketResponse.PublicFailure(
                     code = "LeiosOperationFailed",
@@ -171,6 +180,11 @@ class LeiosController(
         try {
             SocketResponse.Success("leios_key_installation", installationService.install(request))
         } catch (error: Exception) {
+            if (error !is InvalidSpendingPasswordException) {
+                log.warn(error) {
+                    "Leios key installation failed for node=${request.target.nodeId} host=${request.target.hostId} keyId=${request.keyId} requestId=${request.requestId}"
+                }
+            }
             SocketResponse.errorOrInvalidPassword("leios_key_installation", error, request.requestId) {
                 val safeReasons = setOf(
                     "Authorization required",
@@ -322,7 +336,10 @@ class LeiosController(
                 affected
             )
             SocketResponse.Success("leios_status", Status(request.requestId, target, views, state, era))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            log.warn(e) {
+                "Leios status failed for node=${request.target.nodeId} host=${request.target.hostId} requestId=${request.requestId}"
+            }
             failure("leios_status", request.requestId, "Leios target or observations unavailable")
         }
 }

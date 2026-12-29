@@ -23,6 +23,8 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Component
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.ObjectMapper
 
 /** Only acknowledged submissions affect the live wallet; nothing is restored from disk. */
@@ -33,14 +35,25 @@ class LedgerDao internal constructor(
     private val jdbc: JdbcTemplate,
     private val refresh: MutableStateFlow<Long?>,
     private val clock: Clock,
+    transactionManager: PlatformTransactionManager? = null,
 ) {
+    private val transaction = transactionManager?.let(::TransactionTemplate)
+
     @Autowired
     constructor(
         cardano: CardanoRepository,
         json: ObjectMapper,
         jdbc: JdbcTemplate,
         @Qualifier("refreshWalletChannel") refresh: MutableStateFlow<Long?>,
-    ) : this(cardano, json, jdbc, refresh, Clock.systemUTC())
+        transactionManager: PlatformTransactionManager,
+    ) : this(cardano, json, jdbc, refresh, Clock.systemUTC(), transactionManager)
+
+    internal constructor(
+        cardano: CardanoRepository,
+        json: ObjectMapper,
+        jdbc: JdbcTemplate,
+        refresh: MutableStateFlow<Long?>,
+    ) : this(cardano, json, jdbc, refresh, Clock.systemUTC(), null)
 
     private companion object {
         const val PENDING_TTL_SECONDS = 86_400L
@@ -92,7 +105,14 @@ class LedgerDao internal constructor(
             }
         }
         try {
-            jdbc.update("INSERT INTO transactions (id,txid,at) VALUES (nextval('hibernate_sequence'),?,?)", transaction.id, clock.instant().toString())
+            val writeHistory: () -> Unit = {
+                jdbc.update("INSERT INTO transactions (id,txid,at) VALUES (nextval('hibernate_sequence'),?,?)", transaction.id, clock.instant().toString())
+            }
+            if (this.transaction != null) {
+                this.transaction.executeWithoutResult { writeHistory() }
+            } else {
+                writeHistory()
+            }
         } catch (e: Exception) {
             // Submission already succeeded; a history-write failure must not invite another payment.
             log.error("Transaction {} submitted but its history record could not be saved", transaction.id, e)
