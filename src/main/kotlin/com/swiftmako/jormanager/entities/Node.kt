@@ -7,6 +7,7 @@ import jakarta.persistence.Entity
 import jakarta.persistence.GeneratedValue
 import jakarta.persistence.GenerationType
 import jakarta.persistence.Id
+import jakarta.persistence.PostLoad
 import jakarta.persistence.SequenceGenerator
 import jakarta.persistence.Table
 import jakarta.persistence.Transient
@@ -106,7 +107,7 @@ data class Node(
     val networkKeyDiscriminator: String? = null,
     @Transient
     @get:JsonProperty("relays")
-    val relays: List<Relay> = emptyList(),
+    var relays: List<Relay> = emptyList(),
     @Transient
     @get:JsonProperty("kesPendingRestart")
     val kesPendingRestart: Boolean = false,
@@ -114,6 +115,19 @@ data class Node(
     @get:JsonProperty("topologyPendingReload")
     val topologyPendingReload: Boolean = false,
 ) {
+    init {
+        ensureTransientDefaults()
+    }
+
+    @PostLoad
+    private fun ensureTransientDefaults() {
+        // Hibernate's synthetic no-arg constructor does not apply primary-constructor defaults
+        // and skips @Transient fields during hydration, leaving reference fields null unless initialized here.
+        if ((relays as Any?) == null) {
+            relays = emptyList()
+        }
+    }
+
     @get:JsonIgnore
     @get:Transient
     val hasStandaloneProcess: Boolean
