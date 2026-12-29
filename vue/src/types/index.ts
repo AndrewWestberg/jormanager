@@ -98,6 +98,8 @@ export interface Node {
   configFileId?: number | null
   topologyFileId?: number | null
   peerSnapshotFileId?: number | null
+  publicAddress?: string | null
+  publicPort?: number | null
   registrationFeesAccountId?: number | null
   ownerStakingAccountId?: number | null
   rewardsStakingAccountId?: number | null
@@ -302,8 +304,11 @@ export interface TopologyChildPoolSummary {
 
 export interface TopologyRelayDrift {
   poolName: string
+  poolNames?: string[]
   addr: string
   port: number
+  suggestedNodeId?: number | null
+  suggestedNodeName?: string | null
 }
 
 export interface NodeTopologySnapshot {
@@ -314,6 +319,8 @@ export interface NodeTopologySnapshot {
   hostname: string
   listen: string
   port: number
+  publicAddress?: string | null
+  publicPort?: number | null
   color: string
   source: 'remote' | 'unreachable' | 'missing_remote'
   error?: string | null
@@ -339,6 +346,14 @@ export interface TopologySaveResult {
   topologyFileId: number
   topologyJson: string
   dirty: boolean
+  message: string
+}
+
+export interface TopologyUpdatePublicAliasResult {
+  requestId: string
+  nodeId: number
+  publicAddress?: string | null
+  publicPort?: number | null
   message: string
 }
 

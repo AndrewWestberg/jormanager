@@ -86,30 +86,97 @@
 
     <!-- Main Split Layout -->
     <div class="topology-split">
-      <!-- Left: Interactive Graph Canvas -->
+      <!-- Left: Interactive Vue Flow + ELK Graph Canvas -->
       <section
         class="topology-canvas-panel"
         aria-label="Node topology graph"
       >
         <div
-          ref="canvasRef"
-          class="topology-canvas bg-graph-grid"
+          class="topology-canvas"
           data-testid="topology-graph-canvas"
         >
-          <!-- Legend -->
-          <div class="topology-legend">
-            <span class="topology-legend-item">
-              <span class="legend-dot legend-dot--cyan" />
-              Active peer
-            </span>
-            <span class="topology-legend-item">
-              <span class="legend-dot legend-dot--amber" />
-              Pending reload
-            </span>
-            <span class="topology-legend-item">
-              <span class="legend-dot legend-dot--indigo" />
-              External root
-            </span>
+          <!-- Top Overlay Bar: Legend + View Controls -->
+          <div class="topology-canvas-toolbar">
+            <div class="topology-legend">
+              <span class="topology-legend-item">
+                <span class="legend-dot legend-dot--cyan" />
+                Active
+              </span>
+              <span class="topology-legend-item">
+                <span class="legend-dot legend-dot--amber" />
+                Pending reload
+              </span>
+              <span class="topology-legend-item">
+                <span class="legend-dot legend-dot--indigo" />
+                External
+              </span>
+              <span class="topology-legend-item topology-legend-item--muted">
+                ↔ Bi / → One-way
+              </span>
+            </div>
+
+            <div
+              v-if="managedSnapshots.length > 0"
+              class="topology-filter-group"
+            >
+              <button
+                type="button"
+                class="topology-filter-pill"
+                :class="{ 'topology-filter-pill--active': focusMode }"
+                :aria-pressed="focusMode"
+                data-testid="topology-filter-focus"
+                @click="focusMode = !focusMode"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'eye']"
+                  aria-hidden="true"
+                />
+                {{ focusMode ? 'Focus selected' : 'All links' }}
+              </button>
+              <button
+                v-if="graphModel.relayMeshEdgeCount > 0"
+                type="button"
+                class="topology-filter-pill"
+                :class="{ 'topology-filter-pill--active': showRelayMesh }"
+                :aria-pressed="showRelayMesh"
+                data-testid="topology-filter-mesh"
+                @click="showRelayMesh = !showRelayMesh"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'network-wired']"
+                  aria-hidden="true"
+                />
+                Relay mesh ({{ graphModel.relayMeshEdgeCount }})
+              </button>
+              <button
+                v-if="graphModel.externalCardCount > 0"
+                type="button"
+                class="topology-filter-pill"
+                :class="{ 'topology-filter-pill--active': showExternal }"
+                :aria-pressed="showExternal"
+                data-testid="topology-filter-external"
+                @click="showExternal = !showExternal"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'layer-group']"
+                  aria-hidden="true"
+                />
+                External ({{ graphModel.externalCardCount }})
+              </button>
+              <button
+                type="button"
+                class="topology-filter-pill"
+                title="Re-run ELK auto-layout and fit graph to viewport"
+                data-testid="topology-auto-layout-btn"
+                @click="resetAutoLayout"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'compress-arrows-alt']"
+                  aria-hidden="true"
+                />
+                Auto-layout
+              </button>
+            </div>
           </div>
 
           <!-- Canvas Link Mode Banner -->
@@ -133,14 +200,14 @@
           <!-- Single Layout-Matched Loading Skeleton -->
           <div
             v-if="loading && managedSnapshots.length === 0"
-            class="topology-columns"
+            class="topology-loading-skeleton"
             aria-busy="true"
             aria-label="Loading topology"
           >
             <div
               v-for="col in 3"
               :key="col"
-              class="topology-column"
+              class="topology-skeleton-column"
             >
               <div
                 class="jm-skeleton-block"
@@ -185,337 +252,68 @@
             </div>
           </div>
 
-          <!-- SVG Edges Layer -->
-          <svg
-            v-if="managedSnapshots.length > 0"
-            class="topology-edges-svg"
-            :width="canvasSize.width"
-            :height="canvasSize.height"
-            aria-hidden="true"
+          <!-- Vue Flow Canvas -->
+          <VueFlow
+            v-else
+            id="jormanager-topology"
+            :nodes="flowNodes"
+            :edges="flowEdges"
+            :min-zoom="0.25"
+            :max-zoom="1.65"
+            :fit-view-on-init="true"
+            :nodes-connectable="false"
+            :elements-selectable="true"
+            class="topology-vue-flow"
+            @pane-ready="handlePaneReady"
+            @node-mouse-enter="handleFlowNodeEnter"
+            @node-mouse-leave="handleFlowNodeLeave"
+            @node-drag-stop="handleFlowNodeDragStop"
+            @pane-click="handlePaneClick"
           >
-            <defs>
-              <marker
-                id="arrow-cyan"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path
-                  d="M 0 1 L 10 5 L 0 9 z"
-                  fill="var(--jm-cyan)"
-                />
-              </marker>
-              <marker
-                id="arrow-amber"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path
-                  d="M 0 1 L 10 5 L 0 9 z"
-                  fill="var(--jm-amber)"
-                />
-              </marker>
-              <marker
-                id="arrow-indigo"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path
-                  d="M 0 1 L 10 5 L 0 9 z"
-                  fill="var(--jm-indigo)"
-                />
-              </marker>
-            </defs>
+            <Background
+              pattern-color="rgba(148, 163, 184, 0.2)"
+              :gap="24"
+              :size="1.2"
+            />
 
-            <g
-              v-for="edge in renderedEdges"
-              :key="edge.id"
-            >
-              <path
-                :d="edge.path"
-                fill="none"
-                :stroke="edge.stroke"
-                :stroke-width="edge.selected ? 2.5 : 1.75"
-                :stroke-dasharray="edge.dashed ? '6 4' : undefined"
-                :stroke-opacity="edge.selected ? 0.95 : 0.72"
-                :marker-end="`url(#${edge.marker})`"
+            <Controls
+              position="bottom-left"
+              :show-interactive="false"
+            />
+
+            <template #node-managed="nodeProps">
+              <TopologyNodeCard
+                :id="nodeProps.id"
+                :data="nodeProps.data"
               />
-              <g :transform="`translate(${edge.labelX}, ${edge.labelY})`">
-                <rect
-                  :x="-edge.labelWidth / 2"
-                  y="-10"
-                  :width="edge.labelWidth"
-                  height="20"
-                  rx="10"
-                  fill="var(--jm-bg-input)"
-                  :stroke="edge.stroke"
-                  stroke-width="1"
-                  stroke-opacity="0.7"
-                />
-                <text
-                  text-anchor="middle"
-                  dominant-baseline="central"
-                  fill="var(--jm-text-primary)"
-                  font-size="10"
-                  class="jm-mono"
-                >
-                  {{ edge.label }}
-                </text>
-              </g>
-            </g>
-          </svg>
+            </template>
 
-          <!-- Graph Columns -->
-          <div
-            v-if="managedSnapshots.length > 0"
-            class="topology-columns"
-          >
-            <!-- Column 1: Block Producers -->
-            <div class="topology-column">
-              <div class="topology-column-label">
-                Block Producers
-              </div>
-              <div
-                v-for="snap in coreSnapshots"
-                :key="snap.nodeId"
-                :ref="(el) => registerCardEl(`node-${snap.nodeId}`, el)"
-                class="topology-node-card topology-node-card--core"
-                :class="nodeCardClasses(snap)"
-                :data-testid="`topology-node-card-${snap.nodeId}`"
-                role="button"
-                tabindex="0"
-                @click="handleNodeCardClick(snap)"
-                @keydown.enter.prevent="handleNodeCardClick(snap)"
-              >
-                <div class="topology-card-top">
-                  <span class="topology-role-tag topology-role-tag--core">
-                    Block Producer
-                  </span>
-                  <span
-                    v-if="isStatusException(snap)"
-                    class="jm-pill"
-                    :class="statusBadgeClass(snap)"
-                  >
-                    {{ statusBadgeText(snap) }}
-                  </span>
-                </div>
-                <div class="topology-node-name">
-                  <span
-                    class="topology-color-dot"
-                    :style="{ backgroundColor: snap.color || 'var(--jm-cyan)' }"
-                    aria-hidden="true"
-                  />
-                  {{ snap.nodeName }}
-                </div>
-                <div class="topology-node-endpoint jm-mono">
-                  {{ snap.hostname }}:{{ snap.port }}
-                </div>
-                <div class="topology-node-meta">
-                  <span class="topology-meta-plain">
-                    PeerSharing {{ formatPeerSharing(snap.configPeerSharing) }}
-                  </span>
-                  <span
-                    v-if="snap.dbHashMismatch"
-                    class="jm-pill jm-pill-amber"
-                  >
-                    DB Drift
-                  </span>
-                  <span
-                    v-if="snap.relayDrift.length > 0"
-                    class="jm-pill jm-pill-amber"
-                  >
-                    Relay Drift ({{ snap.relayDrift.length }})
-                  </span>
-                </div>
-                <div
-                  v-if="snap.childPools.length > 0"
-                  class="topology-child-pools"
-                >
-                  <span
-                    v-for="pool in snap.childPools"
-                    :key="pool.id"
-                    class="small jm-text-indigo"
-                  >
-                    Stake Pool: <span class="jm-mono">{{ pool.name }}</span>
-                  </span>
-                </div>
-                <div class="topology-card-footer">
-                  <button
-                    type="button"
-                    class="topology-quick-link-btn"
-                    @click.stop="startCanvasLink(snap.nodeId)"
-                  >
-                    <font-awesome-icon
-                      :icon="['fas', 'link']"
-                      class="me-1"
-                      aria-hidden="true"
-                    />
-                    Link peer
-                  </button>
-                  <span
-                    v-if="hasUnsavedDraft(snap.nodeId)"
-                    class="topology-unsaved-tag"
-                  >
-                    Unsaved edits
-                  </span>
-                </div>
-              </div>
-              <div
-                v-if="coreSnapshots.length === 0"
-                class="topology-column-empty"
-              >
-                No Block Producers
-              </div>
-            </div>
+            <template #node-external="nodeProps">
+              <TopologyExternalNode
+                :id="nodeProps.id"
+                :data="nodeProps.data"
+              />
+            </template>
 
-            <!-- Column 2: Relays -->
-            <div class="topology-column">
-              <div class="topology-column-label">
-                Relays
-              </div>
-              <div
-                v-for="snap in relaySnapshots"
-                :key="snap.nodeId"
-                :ref="(el) => registerCardEl(`node-${snap.nodeId}`, el)"
-                class="topology-node-card topology-node-card--relay"
-                :class="nodeCardClasses(snap)"
-                :data-testid="`topology-node-card-${snap.nodeId}`"
-                role="button"
-                tabindex="0"
-                @click="handleNodeCardClick(snap)"
-                @keydown.enter.prevent="handleNodeCardClick(snap)"
-              >
-                <div class="topology-card-top">
-                  <span class="topology-role-tag topology-role-tag--relay">
-                    Relay
-                  </span>
-                  <span
-                    v-if="isStatusException(snap)"
-                    class="jm-pill"
-                    :class="statusBadgeClass(snap)"
-                  >
-                    {{ statusBadgeText(snap) }}
-                  </span>
-                </div>
-                <div class="topology-node-name">
-                  <span
-                    class="topology-color-dot"
-                    :style="{ backgroundColor: snap.color || 'var(--jm-indigo)' }"
-                    aria-hidden="true"
-                  />
-                  {{ snap.nodeName }}
-                </div>
-                <div class="topology-node-endpoint jm-mono">
-                  {{ snap.hostname }}:{{ snap.port }}
-                </div>
-                <div class="topology-node-meta">
-                  <span class="topology-meta-plain">
-                    PeerSharing {{ formatPeerSharing(snap.configPeerSharing) }}
-                  </span>
-                  <span
-                    v-if="snap.dbHashMismatch"
-                    class="jm-pill jm-pill-amber"
-                  >
-                    DB Drift
-                  </span>
-                </div>
-                <div class="topology-card-footer">
-                  <button
-                    type="button"
-                    class="topology-quick-link-btn"
-                    @click.stop="startCanvasLink(snap.nodeId)"
-                  >
-                    <font-awesome-icon
-                      :icon="['fas', 'link']"
-                      class="me-1"
-                      aria-hidden="true"
-                    />
-                    Link peer
-                  </button>
-                  <span
-                    v-if="hasUnsavedDraft(snap.nodeId)"
-                    class="topology-unsaved-tag"
-                  >
-                    Unsaved edits
-                  </span>
-                </div>
-              </div>
-              <div
-                v-if="relaySnapshots.length === 0"
-                class="topology-column-empty"
-              >
-                No Relays
-              </div>
-            </div>
-
-            <!-- Column 3: External Peer Groups -->
-            <div class="topology-column">
-              <div class="topology-column-label">
-                External Peer Groups
-              </div>
-              <div
-                v-for="group in externalPeerCards"
-                :key="group.key"
-                :ref="(el) => registerCardEl(group.key, el)"
-                class="topology-external-card"
-                :class="{ 'topology-external-card--active': group.sourceNodeIds.includes(selectedNodeId ?? -1) }"
-              >
-                <div class="topology-card-top">
-                  <span class="topology-role-tag topology-role-tag--external">
-                    {{ group.categoryLabel }}
-                  </span>
-                  <span
-                    v-if="group.valency !== null"
-                    class="topology-valency-chip jm-mono"
-                  >
-                    Valency {{ group.valency }}
-                  </span>
-                </div>
-                <div class="topology-external-title jm-mono">
-                  {{ group.primaryAddress }}
-                </div>
-                <div
-                  v-if="group.endpoints.length > 1"
-                  class="topology-external-endpoints jm-mono"
-                >
-                  <div
-                    v-for="ep in group.endpoints.slice(1, 4)"
-                    :key="ep"
-                    class="text-truncate"
-                  >
-                    {{ ep }}
-                  </div>
-                  <div
-                    v-if="group.endpoints.length > 4"
-                    class="text-secondary"
-                  >
-                    +{{ group.endpoints.length - 4 }} more
-                  </div>
-                </div>
-              </div>
-              <div
-                v-if="externalPeerCards.length === 0"
-                class="topology-column-empty"
-              >
-                No external peers configured
-              </div>
-            </div>
-          </div>
+            <template #edge-topology="edgeProps">
+              <TopologyEdge
+                :id="edgeProps.id"
+                :source-x="edgeProps.sourceX"
+                :source-y="edgeProps.sourceY"
+                :target-x="edgeProps.targetX"
+                :target-y="edgeProps.targetY"
+                :source-position="edgeProps.sourcePosition"
+                :target-position="edgeProps.targetPosition"
+                :marker-start="edgeProps.markerStart"
+                :marker-end="edgeProps.markerEnd"
+                :data="edgeProps.data"
+              />
+            </template>
+          </VueFlow>
         </div>
       </section>
 
-      <!-- Right: Synchronized Node Inspector -->
+      <!-- Right: Sticky Synchronized Node Inspector -->
       <aside
         class="topology-inspector-panel"
         aria-label="Topology inspector"
@@ -606,36 +404,171 @@
               The live remote <span class="jm-mono">topology.json</span> differs from the last file stored in JorManager.
             </div>
 
+            <!-- Deduplicated Relay Drift Warning with One-Click Managed Relay Mapping -->
             <div
               v-if="selectedSnapshot.relayDrift.length > 0"
-              class="alert alert-warning py-2 px-3 small mb-3"
+              class="alert alert-warning py-2 px-3 small mb-3 topology-drift-alert"
               role="alert"
               data-testid="topology-relay-drift-warning"
             >
-              <div class="d-flex justify-content-between align-items-start gap-2">
-                <div>
-                  <strong>Registered relay drift:</strong>
-                  <span
-                    v-for="(drift, idx) in selectedSnapshot.relayDrift"
-                    :key="`${drift.addr}:${drift.port}`"
-                    class="jm-mono"
-                  >
-                    {{ idx > 0 ? ', ' : ' ' }}{{ drift.addr }}{{ drift.port > 0 ? `:${drift.port}` : ' (SRV)' }}
-                  </span>
-                  missing from <span class="jm-mono">localRoots</span>.
+              <div class="topology-drift-header">
+                <strong>
+                  Registered relay drift ({{ selectedSnapshot.relayDrift.length }})
+                </strong>
+                <BButton
+                  v-if="suggestedDrifts.length > 1"
+                  size="sm"
+                  variant="primary"
+                  :disabled="mappingAlias"
+                  data-testid="topology-map-all-drift-btn"
+                  @click="mapAllSuggestedDrifts"
+                >
+                  {{ mappingAlias ? 'Mapping…' : `Map all suggested (${suggestedDrifts.length})` }}
+                </BButton>
+              </div>
+
+              <div class="topology-drift-list">
+                <div
+                  v-for="(drift, idx) in selectedSnapshot.relayDrift"
+                  :key="`${drift.addr.toLowerCase()}:${drift.port}`"
+                  class="topology-drift-item"
+                >
+                  <div class="topology-drift-endpoint">
+                    <div class="jm-mono fw-semibold text-break">
+                      {{ drift.addr }}{{ drift.port > 0 ? `:${drift.port}` : ' (SRV)' }}
+                    </div>
+                    <div class="topology-drift-pools">
+                      {{ formatDriftPools(drift) }}
+                    </div>
+                  </div>
+                  <div class="topology-drift-actions">
+                    <BButton
+                      v-if="drift.suggestedNodeId && drift.suggestedNodeName"
+                      size="sm"
+                      variant="secondary"
+                      :disabled="mappingAlias"
+                      :data-testid="`topology-map-drift-btn-${idx}`"
+                      @click="mapDriftToManagedNode(drift, drift.suggestedNodeId)"
+                    >
+                      Map to {{ drift.suggestedNodeName }}
+                    </BButton>
+                    <div
+                      v-else-if="relaySnapshots.length > 0"
+                      class="topology-drift-manual-map"
+                    >
+                      <BFormSelect
+                        v-model="manualDriftTargets[`${drift.addr.toLowerCase()}:${drift.port}`]"
+                        size="sm"
+                        :options="manualRelayMapOptions"
+                        class="topology-drift-select"
+                        aria-label="Select managed relay to map"
+                      />
+                      <BButton
+                        size="sm"
+                        variant="secondary"
+                        :disabled="mappingAlias || !manualDriftTargets[`${drift.addr.toLowerCase()}:${drift.port}`]"
+                        @click="mapDriftToManagedNode(drift, manualDriftTargets[`${drift.addr.toLowerCase()}:${drift.port}`]!)"
+                      >
+                        Map
+                      </BButton>
+                    </div>
+                  </div>
                 </div>
+              </div>
+
+              <div class="topology-drift-footer">
+                <span class="topology-drift-hint">
+                  Use <strong>Map</strong> for co-located/LAN relays; add directly only for public-dial peers.
+                </span>
                 <BButton
                   size="sm"
-                  variant="secondary"
+                  variant="outline-warning"
                   class="flex-shrink-0"
+                  data-testid="topology-add-missing-relays-btn"
                   @click="addDriftedRelaysToLocalRoots"
                 >
-                  Add missing relays
+                  Add to localRoots
                 </BButton>
               </div>
             </div>
 
-            <!-- useLedgerAfterSlot (literal cardano-node JSON key kept per user preference; hint in tooltip) -->
+            <!-- Public Relay Alias Editor (shown on Relay nodes) -->
+            <div
+              v-if="selectedSnapshot.nodeType === 'relay'"
+              class="topology-section mb-3"
+              data-testid="topology-public-alias-section"
+            >
+              <label
+                for="topologyPublicAliasAddr"
+                class="topology-section-label"
+              >
+                Public Relay Alias
+              </label>
+              <div
+                id="topologyPublicAliasHint"
+                class="topology-field-hint"
+              >
+                Optional on-chain DNS/IP advertised for this relay so co-located loopback links satisfy drift checks.
+              </div>
+              <div class="topology-alias-row">
+                <BFormInput
+                  id="topologyPublicAliasAddr"
+                  v-model="aliasForm.publicAddress"
+                  size="sm"
+                  placeholder="relay0.example.com"
+                  class="jm-mono topology-ap-addr"
+                  :state="aliasTouched && aliasValidationError ? false : null"
+                  :aria-invalid="aliasTouched && Boolean(aliasValidationError)"
+                  :aria-describedby="aliasTouched && aliasValidationError ? 'topologyPublicAliasHint topologyPublicAliasError' : 'topologyPublicAliasHint'"
+                  data-testid="topology-public-alias-addr"
+                  @blur="aliasTouched = true"
+                />
+                <BFormInput
+                  v-model="aliasForm.publicPort"
+                  type="number"
+                  min="1"
+                  max="65535"
+                  size="sm"
+                  :placeholder="String(selectedSnapshot.port)"
+                  class="jm-mono topology-ap-port"
+                  :state="aliasTouched && aliasPortInvalid ? false : null"
+                  :aria-invalid="aliasTouched && aliasPortInvalid"
+                  aria-label="Optional public port override"
+                  data-testid="topology-public-alias-port"
+                  @blur="aliasTouched = true"
+                />
+              </div>
+              <div
+                v-if="aliasTouched && aliasValidationError"
+                id="topologyPublicAliasError"
+                class="text-danger small mt-1"
+              >
+                {{ aliasValidationError }}
+              </div>
+              <div class="d-flex align-items-center gap-2 mt-2">
+                <BButton
+                  size="sm"
+                  variant="secondary"
+                  :disabled="mappingAlias || !aliasDirty || Boolean(aliasValidationError)"
+                  data-testid="topology-save-alias-btn"
+                  @click="saveSelectedPublicAlias"
+                >
+                  {{ mappingAlias ? 'Saving…' : 'Save alias' }}
+                </BButton>
+                <BButton
+                  v-if="selectedSnapshot.publicAddress"
+                  size="sm"
+                  variant="outline-secondary"
+                  :disabled="mappingAlias"
+                  data-testid="topology-clear-alias-btn"
+                  @click="clearSelectedPublicAlias"
+                >
+                  Clear
+                </BButton>
+              </div>
+            </div>
+
+            <!-- useLedgerAfterSlot -->
             <div class="topology-section mb-3">
               <label
                 for="useLedgerAfterSlotInput"
@@ -729,7 +662,8 @@
                     size="sm"
                     placeholder="IPv4, IPv6, or DNS"
                     class="jm-mono topology-ap-addr"
-                    :state="ap.address ? isValidPeerAddress(ap.address) : false"
+                    :state="isAddressValid(ap.address) ? null : false"
+                    :aria-invalid="!isAddressValid(ap.address)"
                     @update:model-value="markDraftModified"
                   />
                   <BFormInput
@@ -738,7 +672,8 @@
                     size="sm"
                     placeholder="3001"
                     class="jm-mono topology-ap-port"
-                    :state="Number.isInteger(ap.port) && ap.port >= 1 && ap.port <= 65535"
+                    :state="isPortValid(ap.port) ? null : false"
+                    :aria-invalid="!isPortValid(ap.port)"
                     @update:model-value="markDraftModified"
                   />
                   <button
@@ -887,7 +822,8 @@
                     size="sm"
                     placeholder="backbone.cardano.iog.io"
                     class="jm-mono topology-ap-addr"
-                    :state="ap.address ? isValidPeerAddress(ap.address) : false"
+                    :state="isAddressValid(ap.address) ? null : false"
+                    :aria-invalid="!isAddressValid(ap.address)"
                     @update:model-value="markDraftModified"
                   />
                   <BFormInput
@@ -896,7 +832,8 @@
                     size="sm"
                     placeholder="3001"
                     class="jm-mono topology-ap-port"
-                    :state="Number.isInteger(ap.port) && ap.port >= 1 && ap.port <= 65535"
+                    :state="isPortValid(ap.port) ? null : false"
+                    :aria-invalid="!isPortValid(ap.port)"
                     @update:model-value="markDraftModified"
                   />
                   <button
@@ -999,7 +936,8 @@
                       size="sm"
                       placeholder="backbone.cardano.iog.io"
                       class="jm-mono topology-ap-addr"
-                      :state="ap.address ? isValidPeerAddress(ap.address) : false"
+                      :state="isAddressValid(ap.address) ? null : false"
+                      :aria-invalid="!isAddressValid(ap.address)"
                       @update:model-value="markDraftModified"
                     />
                     <BFormInput
@@ -1008,7 +946,8 @@
                       size="sm"
                       placeholder="3001"
                       class="jm-mono topology-ap-port"
-                      :state="Number.isInteger(ap.port) && ap.port >= 1 && ap.port <= 65535"
+                      :state="isPortValid(ap.port) ? null : false"
+                      :aria-invalid="!isPortValid(ap.port)"
                       @update:model-value="markDraftModified"
                     />
                     <button
@@ -1149,6 +1088,20 @@
           v-model="linkForm.targetNodeId"
           :options="managedNodeOptions"
           data-testid="link-target-select"
+        />
+      </BFormGroup>
+      <BFormGroup
+        v-if="linkNodesShareHost"
+        label="Same-host Address"
+        class="mb-3"
+      >
+        <BFormSelect
+          v-model="linkForm.sameHostMode"
+          :options="[
+            { value: 'loopback', text: '127.0.0.1 (recommended for co-located nodes)' },
+            { value: 'hostname', text: 'Host hostname' }
+          ]"
+          data-testid="link-same-host-mode-select"
         />
       </BFormGroup>
       <BFormGroup
@@ -1354,7 +1307,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   BButton,
@@ -1363,6 +1316,24 @@ import {
   BFormInput,
   BFormSelect
 } from 'bootstrap-vue-next'
+import {
+  VueFlow,
+  MarkerType,
+  Position,
+  useVueFlow,
+  type Edge,
+  type Node as FlowNode,
+  type NodeDragEvent,
+  type NodeMouseEvent
+} from '@vue-flow/core'
+import { Background } from '@vue-flow/background'
+import { Controls } from '@vue-flow/controls'
+import '@vue-flow/core/dist/style.css'
+import '@vue-flow/core/dist/theme-default.css'
+import '@vue-flow/controls/dist/style.css'
+import TopologyNodeCard, { type TopologyNodeCardViewData } from '@/components/topology/TopologyNodeCard.vue'
+import TopologyExternalNode, { type TopologyExternalNodeViewData } from '@/components/topology/TopologyExternalNode.vue'
+import TopologyEdge, { type TopologyEdgeViewData } from '@/components/topology/TopologyEdge.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { useQueryState } from '@/composables/useQueryState'
@@ -1375,42 +1346,33 @@ import {
   serializeTopologyDocument,
   validateTopologyDocument
 } from '@/utils/topology'
+import {
+  buildTopologyGraphModel,
+  layoutTopologyWithElk,
+  recommendedLinkAddress,
+  resolveManagedTarget,
+  type EdgeKind,
+  type TopologyExternalNodeData,
+  type TopologyLayoutResult,
+  type TopologyManagedNodeData
+} from '@/utils/topologyGraph'
 import type {
   NodeTopologySnapshot,
   TopologyDocument,
-  TopologyLocalRoot
+  TopologyLocalRoot,
+  TopologyRelayDrift
 } from '@/types'
-
-interface ExternalPeerCard {
-  key: string
-  categoryLabel: string
-  primaryAddress: string
-  endpoints: string[]
-  valency: number | null
-  sourceNodeIds: number[]
-}
-
-interface RenderedEdge {
-  id: string
-  path: string
-  stroke: string
-  marker: string
-  dashed: boolean
-  selected: boolean
-  label: string
-  labelX: number
-  labelY: number
-  labelWidth: number
-}
 
 const store = useJorManagerStore()
 const modalStore = useSpendingPasswordModalStore()
 const { topologySnapshots, connected } = storeToRefs(store)
+const { fitView } = useVueFlow('jormanager-topology')
 
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
 const applying = ref(false)
+const mappingAlias = ref(false)
 
 const selectedNodeId = useQueryState<number | null>('nodeId', {
   defaultValue: null,
@@ -1423,14 +1385,31 @@ const drafts = ref<Record<number, TopologyDocument>>({})
 const dirtyDraftIds = ref<Set<number>>(new Set())
 const showBootstrapPeers = ref(false)
 
-// Canvas link mode
+// Canvas view & interaction state
+const focusMode = ref(true)
+const showRelayMesh = ref(true)
+const showExternal = ref(true)
+const hoveredFlowNodeId = ref<string | null>(null)
 const linkSourceNodeId = ref<number | null>(null)
+const manualDragOccurred = ref(false)
+const manualNodePositions = ref<Record<string, { x: number; y: number }>>({})
+const layoutResult = ref<TopologyLayoutResult>({ positions: {}, edgeRoutes: {} })
+let layoutRunId = 0
+
+// Public relay alias form state
+const aliasForm = ref({
+  publicAddress: '',
+  publicPort: ''
+})
+const aliasTouched = ref(false)
+const manualDriftTargets = ref<Record<string, number | null>>({})
 
 // Modals
 const showLinkModal = ref(false)
 const linkForm = ref({
   sourceNodeId: null as number | null,
   targetNodeId: null as number | null,
+  sameHostMode: 'loopback' as 'loopback' | 'hostname',
   direction: 'bidirectional' as 'bidirectional' | 'unidirectional',
   valency: 1
 })
@@ -1449,21 +1428,10 @@ const showJsonModal = ref(false)
 const jsonModalTab = ref<'preview' | 'diff'>('preview')
 const copiedJson = ref(false)
 
-// Canvas geometry measurement for SVG edges
-const canvasRef = ref<HTMLElement | null>(null)
-const canvasSize = ref({ width: 800, height: 600 })
-const cardElements = new Map<string, HTMLElement>()
-const layoutTick = ref(0)
-let resizeObserver: ResizeObserver | null = null
-
 const managedSnapshots = computed(() =>
   topologySnapshots.value.filter(
     (snap) => snap.nodeType === 'core' || snap.nodeType === 'relay'
   )
-)
-
-const coreSnapshots = computed(() =>
-  managedSnapshots.value.filter((snap) => snap.nodeType === 'core')
 )
 
 const relaySnapshots = computed(() =>
@@ -1485,6 +1453,14 @@ const managedNodeOptions = computed(() =>
   }))
 )
 
+const manualRelayMapOptions = computed(() => [
+  { value: null, text: 'Select relay…' },
+  ...relaySnapshots.value.map((snap) => ({
+    value: snap.nodeId,
+    text: `${snap.nodeName} (${snap.hostname}:${snap.port})`
+  }))
+])
+
 function snapshotById(nodeId: number): NodeTopologySnapshot | undefined {
   return managedSnapshots.value.find((snap) => snap.nodeId === nodeId)
 }
@@ -1495,6 +1471,20 @@ const selectedSnapshot = computed(() =>
 
 const selectedDraft = computed(() =>
   selectedNodeId.value !== null ? drafts.value[selectedNodeId.value] ?? null : null
+)
+
+const linkNodesShareHost = computed(() => {
+  if (linkForm.value.sourceNodeId === null || linkForm.value.targetNodeId === null) return false
+  const src = snapshotById(linkForm.value.sourceNodeId)
+  const dst = snapshotById(linkForm.value.targetNodeId)
+  return Boolean(src && dst && src.hostId === dst.hostId)
+})
+
+const suggestedDrifts = computed(() =>
+  (selectedSnapshot.value?.relayDrift ?? []).filter(
+    (d): d is TopologyRelayDrift & { suggestedNodeId: number; suggestedNodeName: string } =>
+      Boolean(d.suggestedNodeId && d.suggestedNodeName)
+  )
 )
 
 const validationErrors = computed(() =>
@@ -1518,267 +1508,269 @@ function hasUnsavedDraft(nodeId: number): boolean {
   return dirtyDraftIds.value.has(nodeId)
 }
 
-function resolveManagedTarget(address: string, port: number): NodeTopologySnapshot | undefined {
-  const normalized = normalizePeerAddress(address).toLowerCase()
-  return managedSnapshots.value.find((snap) => {
-    const hostMatch = snap.hostname.toLowerCase() === normalized || snap.listen.toLowerCase() === normalized
-    return hostMatch && snap.port === port
-  })
+function isAddressValid(raw: string): boolean {
+  return Boolean(raw.trim()) && isValidPeerAddress(raw)
 }
 
-const externalPeerCards = computed<ExternalPeerCard[]>(() => {
-  const groups = new Map<string, ExternalPeerCard>()
+function isPortValid(port: unknown): boolean {
+  const num = Number(port)
+  return Number.isInteger(num) && num >= 1 && num <= 65535
+}
 
-  for (const snap of managedSnapshots.value) {
-    const doc = drafts.value[snap.nodeId]
-    if (!doc) continue
-
-    doc.localRoots.forEach((group, idx) => {
-      const externalPoints = group.accessPoints.filter(
-        (ap) => ap.address.trim() && !resolveManagedTarget(ap.address, ap.port)
-      )
-      if (externalPoints.length === 0) return
-      const endpoints = externalPoints.map((ap) => `${normalizePeerAddress(ap.address)}:${ap.port}`)
-      const key = `ext-local-${endpoints.slice().sort().join('|')}-${idx}`
-      const existing = groups.get(key)
-      if (existing) {
-        if (!existing.sourceNodeIds.includes(snap.nodeId)) {
-          existing.sourceNodeIds.push(snap.nodeId)
-        }
-      } else {
-        groups.set(key, {
-          key,
-          categoryLabel: 'LOCAL EXTERNAL ROOT',
-          primaryAddress: endpoints[0],
-          endpoints,
-          valency: group.valency,
-          sourceNodeIds: [snap.nodeId]
-        })
-      }
-    })
-
-    doc.publicRoots.forEach((group) => {
-      const externalPoints = group.accessPoints.filter(
-        (ap) => ap.address.trim() && !resolveManagedTarget(ap.address, ap.port)
-      )
-      if (externalPoints.length === 0) return
-      const endpoints = externalPoints.map((ap) => `${normalizePeerAddress(ap.address)}:${ap.port}`)
-      const key = `ext-public-${endpoints.slice().sort().join('|')}`
-      const existing = groups.get(key)
-      if (existing) {
-        if (!existing.sourceNodeIds.includes(snap.nodeId)) {
-          existing.sourceNodeIds.push(snap.nodeId)
-        }
-      } else {
-        groups.set(key, {
-          key,
-          categoryLabel: 'PUBLIC ROOTS',
-          primaryAddress: endpoints[0],
-          endpoints,
-          valency: group.valency ?? null,
-          sourceNodeIds: [snap.nodeId]
-        })
-      }
-    })
-
-    if (Array.isArray(doc.bootstrapPeers) && doc.bootstrapPeers.length > 0) {
-      const endpoints = doc.bootstrapPeers
-        .filter((ap) => ap.address.trim())
-        .map((ap) => `${normalizePeerAddress(ap.address)}:${ap.port}`)
-      if (endpoints.length > 0) {
-        const key = `ext-bootstrap-${endpoints.slice().sort().join('|')}`
-        const existing = groups.get(key)
-        if (existing) {
-          if (!existing.sourceNodeIds.includes(snap.nodeId)) {
-            existing.sourceNodeIds.push(snap.nodeId)
-          }
-        } else {
-          groups.set(key, {
-            key,
-            categoryLabel: 'BOOTSTRAP PEERS',
-            primaryAddress: endpoints[0],
-            endpoints,
-            valency: null,
-            sourceNodeIds: [snap.nodeId]
-          })
-        }
-      }
-    }
-  }
-
-  return Array.from(groups.values())
+const aliasPortInvalid = computed(() => {
+  const raw = String(aliasForm.value.publicPort ?? '').trim()
+  if (!raw) return false
+  return !isPortValid(Number(raw))
 })
 
-function registerCardEl(key: string, el: unknown) {
-  if (el instanceof HTMLElement) {
-    cardElements.set(key, el)
-  } else {
-    cardElements.delete(key)
-  }
-}
-
-function bumpLayout() {
-  if (canvasRef.value) {
-    canvasSize.value = {
-      width: canvasRef.value.clientWidth || 800,
-      height: canvasRef.value.clientHeight || 600
+const aliasValidationError = computed(() => {
+  const addr = aliasForm.value.publicAddress.trim()
+  if (!addr) {
+    if (String(aliasForm.value.publicPort ?? '').trim()) {
+      return 'Enter a public DNS name or IP when specifying a public port.'
     }
+    return null
   }
-  layoutTick.value += 1
+  if (!isValidPeerAddress(addr)) {
+    return 'Enter a valid IPv4, IPv6, or DNS hostname.'
+  }
+  if (aliasPortInvalid.value) {
+    return 'Public port must be between 1 and 65535.'
+  }
+  return null
+})
+
+const aliasDirty = computed(() => {
+  const snap = selectedSnapshot.value
+  if (!snap) return false
+  const currentAddr = snap.publicAddress ?? ''
+  const currentPort = snap.publicPort != null ? String(snap.publicPort) : ''
+  return (
+    aliasForm.value.publicAddress.trim() !== currentAddr ||
+    String(aliasForm.value.publicPort ?? '').trim() !== currentPort
+  )
+})
+
+watch(
+  selectedSnapshot,
+  (snap) => {
+    aliasForm.value = {
+      publicAddress: snap?.publicAddress ?? '',
+      publicPort: snap?.publicPort != null ? String(snap.publicPort) : ''
+    }
+    aliasTouched.value = false
+    manualDriftTargets.value = {}
+  },
+  { immediate: true }
+)
+
+// Graph model + ELK layout pipeline
+const graphModel = computed(() =>
+  buildTopologyGraphModel(
+    managedSnapshots.value,
+    drafts.value,
+    dirtyDraftIds.value,
+    {
+      showRelayMesh: showRelayMesh.value,
+      showExternal: showExternal.value
+    }
+  )
+)
+
+const layoutSignature = computed(() => {
+  const nodeSig = graphModel.value.nodes
+    .map((n) => `${n.id}:${n.width}x${n.height}`)
+    .join('|')
+  const edgeSig = graphModel.value.edges
+    .map((e) => `${e.id}:${e.source}->${e.target}`)
+    .join('|')
+  return `${nodeSig}##${edgeSig}`
+})
+
+function scheduleFitView(duration = 180) {
+  window.setTimeout(() => {
+    window.requestAnimationFrame(() => {
+      void fitView({ padding: 0.14, maxZoom: 1.0, duration })
+    })
+  }, 40)
 }
 
-const renderedEdges = computed<RenderedEdge[]>(() => {
-  // Depend on layoutTick so ResizeObserver / DOM updates recompute paths
-  void layoutTick.value
-  const canvasEl = canvasRef.value
-  if (!canvasEl) return []
+function handlePaneReady() {
+  scheduleFitView(0)
+}
 
-  const canvasRect = canvasEl.getBoundingClientRect()
-  const edges: RenderedEdge[] = []
-  const seen = new Set<string>()
+async function runElkLayout(shouldFitView = true) {
+  const currentRun = ++layoutRunId
+  const { nodes, edges } = graphModel.value
+  if (nodes.length === 0) {
+    layoutResult.value = { positions: {}, edgeRoutes: {} }
+    return
+  }
 
-  const getAnchor = (key: string) => {
-    const el = cardElements.get(key)
-    if (!el) return null
-    const rect = el.getBoundingClientRect()
+  const nextLayout = await layoutTopologyWithElk(nodes, edges)
+  if (currentRun !== layoutRunId) return
+
+  layoutResult.value = nextLayout
+  manualDragOccurred.value = false
+  manualNodePositions.value = {}
+
+  if (shouldFitView) {
+    await nextTick()
+    scheduleFitView(180)
+  }
+}
+
+watch(
+  layoutSignature,
+  () => {
+    void runElkLayout(true)
+  },
+  { immediate: true }
+)
+
+function resetAutoLayout() {
+  void runElkLayout(true)
+}
+
+const activeFocusFlowId = computed<string | null>(() => {
+  if (hoveredFlowNodeId.value) return hoveredFlowNodeId.value
+  if (selectedNodeId.value !== null) return `node-${selectedNodeId.value}`
+  return null
+})
+
+const connectedFlowNodeIds = computed<Set<string>>(() => {
+  const focusId = activeFocusFlowId.value
+  const set = new Set<string>()
+  if (!focusId) return set
+  set.add(focusId)
+  for (const edge of graphModel.value.edges) {
+    if (edge.source === focusId) set.add(edge.target)
+    if (edge.target === focusId) set.add(edge.source)
+  }
+  return set
+})
+
+const shouldApplyDimming = computed(() => {
+  if (hoveredFlowNodeId.value !== null) return true
+  return focusMode.value && activeFocusFlowId.value !== null
+})
+
+function edgeMarkerColor(kind: EdgeKind): string {
+  if (kind === 'dirty') return '#f59e0b'
+  if (kind === 'external') return '#818cf8'
+  return '#38bdf8'
+}
+
+const flowNodes = computed<FlowNode<TopologyNodeCardViewData | TopologyExternalNodeViewData>[]>(() =>
+  graphModel.value.nodes.map((node) => {
+    const pos =
+      manualNodePositions.value[node.id] ??
+      layoutResult.value.positions[node.id] ?? { x: node.tier * 360, y: 24 }
+
+    const dimmed = shouldApplyDimming.value && !connectedFlowNodeIds.value.has(node.id)
+
+    if (node.type === 'managed') {
+      const managedData = node.data as TopologyManagedNodeData
+      return {
+        id: node.id,
+        type: 'managed',
+        position: pos,
+        sourcePosition: Position.Right,
+        targetPosition: Position.Left,
+        data: {
+          ...managedData,
+          selected: selectedNodeId.value === managedData.nodeId,
+          dimmed,
+          isLinkSource: linkSourceNodeId.value === managedData.nodeId,
+          onSelect: handleNodeCardClick,
+          onStartLink: startCanvasLink
+        }
+      }
+    }
+
+    const externalData = node.data as TopologyExternalNodeData
+    const active =
+      (selectedNodeId.value !== null && externalData.sourceNodeIds.includes(selectedNodeId.value)) ||
+      hoveredFlowNodeId.value === node.id
     return {
-      left: rect.left - canvasRect.left,
-      right: rect.right - canvasRect.left,
-      top: rect.top - canvasRect.top,
-      bottom: rect.bottom - canvasRect.top,
-      centerX: rect.left - canvasRect.left + rect.width / 2,
-      centerY: rect.top - canvasRect.top + rect.height / 2
-    }
-  }
-
-  const pushEdge = (
-    id: string,
-    fromKey: string,
-    toKey: string,
-    label: string,
-    kind: 'active' | 'dirty' | 'external',
-    selected: boolean,
-    curveOffset = 0
-  ) => {
-    if (seen.has(id)) return
-    seen.add(id)
-    const from = getAnchor(fromKey)
-    const to = getAnchor(toKey)
-    if (!from || !to) return
-
-    const leftToRight = from.centerX <= to.centerX
-    const startX = leftToRight ? from.right : from.left
-    const startY = from.centerY + curveOffset
-    const endX = leftToRight ? to.left : to.right
-    const endY = to.centerY + curveOffset
-    const dx = Math.max(48, Math.abs(endX - startX) * 0.45)
-    const c1x = leftToRight ? startX + dx : startX - dx
-    const c2x = leftToRight ? endX - dx : endX + dx
-    const path = `M ${startX} ${startY} C ${c1x} ${startY}, ${c2x} ${endY}, ${endX} ${endY}`
-
-    const labelX = (startX + endX) / 2
-    const labelY = (startY + endY) / 2 + curveOffset * 0.4
-    const stroke =
-      kind === 'dirty' ? 'var(--jm-amber)' : kind === 'external' ? 'var(--jm-indigo)' : 'var(--jm-cyan)'
-    const marker =
-      kind === 'dirty' ? 'arrow-amber' : kind === 'external' ? 'arrow-indigo' : 'arrow-cyan'
-
-    edges.push({
-      id,
-      path,
-      stroke,
-      marker,
-      dashed: kind === 'external',
-      selected,
-      label,
-      labelX,
-      labelY,
-      labelWidth: Math.max(66, label.length * 6.6 + 18)
-    })
-  }
-
-  for (const snap of managedSnapshots.value) {
-    const doc = drafts.value[snap.nodeId]
-    if (!doc) continue
-    const isDirty = snap.dirty || hasUnsavedDraft(snap.nodeId)
-    const isSelected = selectedNodeId.value === snap.nodeId
-
-    doc.localRoots.forEach((group, idx) => {
-      group.accessPoints.forEach((ap) => {
-        if (!ap.address.trim()) return
-        const target = resolveManagedTarget(ap.address, ap.port)
-        if (target && target.nodeId !== snap.nodeId) {
-          const edgeKind = isDirty || target.dirty ? 'dirty' : 'active'
-          const curve = snap.nodeId < target.nodeId ? -18 : 18
-          pushEdge(
-            `managed-${snap.nodeId}-${target.nodeId}-${ap.port}`,
-            `node-${snap.nodeId}`,
-            `node-${target.nodeId}`,
-            `:${ap.port} (V${group.valency})`,
-            edgeKind,
-            isSelected || selectedNodeId.value === target.nodeId,
-            curve
-          )
-        } else {
-          const externalPoints = group.accessPoints
-            .filter((p) => p.address.trim() && !resolveManagedTarget(p.address, p.port))
-            .map((p) => `${normalizePeerAddress(p.address)}:${p.port}`)
-          if (externalPoints.length > 0) {
-            const extKey = `ext-local-${externalPoints.slice().sort().join('|')}-${idx}`
-            pushEdge(
-              `ext-${snap.nodeId}-${extKey}`,
-              `node-${snap.nodeId}`,
-              extKey,
-              `:${ap.port} (V${group.valency})`,
-              'external',
-              isSelected
-            )
-          }
-        }
-      })
-    })
-
-    doc.publicRoots.forEach((group) => {
-      const externalPoints = group.accessPoints
-        .filter((p) => p.address.trim() && !resolveManagedTarget(p.address, p.port))
-        .map((p) => `${normalizePeerAddress(p.address)}:${p.port}`)
-      if (externalPoints.length === 0) return
-      const extKey = `ext-public-${externalPoints.slice().sort().join('|')}`
-      const firstPort = group.accessPoints[0]?.port ?? 3001
-      const label =
-        group.valency != null
-          ? `:${firstPort} (V${group.valency})`
-          : `:${firstPort} (Public)`
-      pushEdge(
-        `pub-${snap.nodeId}-${extKey}`,
-        `node-${snap.nodeId}`,
-        extKey,
-        label,
-        'external',
-        isSelected
-      )
-    })
-
-    if (Array.isArray(doc.bootstrapPeers) && doc.bootstrapPeers.length > 0) {
-      const endpoints = doc.bootstrapPeers
-        .filter((p) => p.address.trim())
-        .map((p) => `${normalizePeerAddress(p.address)}:${p.port}`)
-      if (endpoints.length > 0) {
-        const extKey = `ext-bootstrap-${endpoints.slice().sort().join('|')}`
-        pushEdge(
-          `boot-${snap.nodeId}-${extKey}`,
-          `node-${snap.nodeId}`,
-          extKey,
-          `:${doc.bootstrapPeers[0].port} (Bootstrap)`,
-          'external',
-          isSelected
-        )
+      id: node.id,
+      type: 'external',
+      position: pos,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      data: {
+        ...externalData,
+        active,
+        dimmed
       }
     }
-  }
+  })
+)
 
-  return edges
+const flowEdges = computed<Edge<TopologyEdgeViewData>[]>(() => {
+  const focusId = activeFocusFlowId.value
+  return graphModel.value.edges.map((edge) => {
+    const isIncidentToFocus =
+      focusId !== null && (edge.source === focusId || edge.target === focusId)
+    const focused = isIncidentToFocus
+    const dimmed = shouldApplyDimming.value && !isIncidentToFocus
+    const color = edgeMarkerColor(edge.kind)
+    const marker = {
+      type: MarkerType.ArrowClosed,
+      color,
+      width: 14,
+      height: 14
+    }
+
+    return {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      sourceHandle: 'right-source',
+      targetHandle: 'left-target',
+      type: 'topology',
+      zIndex: focused ? 6 : 1,
+      markerStart: edge.bidirectional ? marker : undefined,
+      markerEnd: marker,
+      data: {
+        relation: edge.relation,
+        kind: edge.kind,
+        bidirectional: edge.bidirectional,
+        label: edge.label,
+        detail: edge.detail,
+        elkPoints: layoutResult.value.edgeRoutes[edge.id],
+        useElkRoute: !manualDragOccurred.value,
+        focused,
+        dimmed
+      }
+    }
+  })
 })
+
+function handleFlowNodeEnter(event: NodeMouseEvent) {
+  hoveredFlowNodeId.value = event.node.id
+}
+
+function handleFlowNodeLeave() {
+  hoveredFlowNodeId.value = null
+}
+
+function handleFlowNodeDragStop(event: NodeDragEvent) {
+  manualDragOccurred.value = true
+  manualNodePositions.value = {
+    ...manualNodePositions.value,
+    [event.node.id]: {
+      x: Math.round(event.node.position.x),
+      y: Math.round(event.node.position.y)
+    }
+  }
+}
+
+function handlePaneClick() {
+  if (linkSourceNodeId.value !== null) {
+    linkSourceNodeId.value = null
+  }
+}
 
 function syncDraftsFromSnapshots(snapshots: NodeTopologySnapshot[]) {
   const nextDrafts: Record<number, TopologyDocument> = { ...drafts.value }
@@ -1796,7 +1788,6 @@ function syncDraftsFromSnapshots(snapshots: NodeTopologySnapshot[]) {
   ) {
     selectedNodeId.value = snapshots[0]?.nodeId ?? null
   }
-  nextTick(() => bumpLayout())
 }
 
 watch(
@@ -1805,14 +1796,6 @@ watch(
     syncDraftsFromSnapshots(snapshots)
   },
   { immediate: true }
-)
-
-watch(
-  () => [selectedNodeId.value, drafts.value],
-  () => {
-    nextTick(() => bumpLayout())
-  },
-  { deep: true }
 )
 
 async function refreshTopology() {
@@ -1826,15 +1809,6 @@ async function refreshTopology() {
     loadError.value = error instanceof Error ? error.message : 'Failed to fetch live topology.'
   } finally {
     loading.value = false
-  }
-}
-
-function nodeCardClasses(snap: NodeTopologySnapshot) {
-  return {
-    'topology-node-card--selected': selectedNodeId.value === snap.nodeId,
-    'topology-node-card--dirty': snap.dirty || hasUnsavedDraft(snap.nodeId),
-    'topology-node-card--unreachable': snap.source === 'unreachable',
-    'topology-node-card--link-source': linkSourceNodeId.value === snap.nodeId
   }
 }
 
@@ -1860,7 +1834,13 @@ function statusBadgeText(snap: NodeTopologySnapshot): string {
 
 function statusBadgeClass(snap: NodeTopologySnapshot): string {
   if (snap.source === 'unreachable') return 'jm-pill-rose'
-  if (snap.dirty || hasUnsavedDraft(snap.nodeId) || snap.source === 'missing_remote' || snap.dbHashMismatch || snap.relayDrift.length > 0) {
+  if (
+    snap.dirty ||
+    hasUnsavedDraft(snap.nodeId) ||
+    snap.source === 'missing_remote' ||
+    snap.dbHashMismatch ||
+    snap.relayDrift.length > 0
+  ) {
     return 'jm-pill-amber'
   }
   return 'jm-pill-emerald'
@@ -1876,6 +1856,12 @@ function formatSourceLabel(source: NodeTopologySnapshot['source']): string {
   if (source === 'remote') return 'Live SSH'
   if (source === 'missing_remote') return 'Missing Remote'
   return 'Unreachable'
+}
+
+function formatDriftPools(drift: TopologyRelayDrift): string {
+  const pools = drift.poolNames && drift.poolNames.length > 0 ? drift.poolNames : [drift.poolName]
+  if (pools.length === 1) return `Pool: ${pools[0]}`
+  return `${pools.length} pools: ${pools.join(', ')}`
 }
 
 function handleNodeCardClick(snap: NodeTopologySnapshot) {
@@ -1901,6 +1887,81 @@ function markDraftModified() {
   const next = new Set(dirtyDraftIds.value)
   next.add(selectedNodeId.value)
   dirtyDraftIds.value = next
+}
+
+async function mapDriftToManagedNode(drift: TopologyRelayDrift, targetNodeId: number) {
+  const target = snapshotById(targetNodeId)
+  if (!target) return
+  mappingAlias.value = true
+  try {
+    await store.updateNodePublicAlias(generateUUID(), {
+      nodeId: targetNodeId,
+      publicAddress: normalizePeerAddress(drift.addr),
+      publicPort: drift.port > 0 && drift.port !== target.port ? drift.port : null
+    })
+    await store.fetchTopology(generateUUID())
+    syncDraftsFromSnapshots(managedSnapshots.value)
+  } finally {
+    mappingAlias.value = false
+  }
+}
+
+async function mapAllSuggestedDrifts() {
+  const items = suggestedDrifts.value
+  if (items.length === 0) return
+  mappingAlias.value = true
+  try {
+    for (const drift of items) {
+      const target = snapshotById(drift.suggestedNodeId)
+      if (!target) continue
+      await store.updateNodePublicAlias(generateUUID(), {
+        nodeId: drift.suggestedNodeId,
+        publicAddress: normalizePeerAddress(drift.addr),
+        publicPort: drift.port > 0 && drift.port !== target.port ? drift.port : null
+      })
+    }
+    await store.fetchTopology(generateUUID())
+    syncDraftsFromSnapshots(managedSnapshots.value)
+  } finally {
+    mappingAlias.value = false
+  }
+}
+
+async function saveSelectedPublicAlias() {
+  aliasTouched.value = true
+  if (!selectedSnapshot.value || aliasValidationError.value) return
+  const addr = aliasForm.value.publicAddress.trim()
+  const portRaw = String(aliasForm.value.publicPort ?? '').trim()
+  const parsedPort = portRaw ? Number(portRaw) : null
+
+  mappingAlias.value = true
+  try {
+    await store.updateNodePublicAlias(generateUUID(), {
+      nodeId: selectedSnapshot.value.nodeId,
+      publicAddress: addr ? normalizePeerAddress(addr) : null,
+      publicPort: addr ? parsedPort : null
+    })
+    await store.fetchTopology(generateUUID())
+    syncDraftsFromSnapshots(managedSnapshots.value)
+  } finally {
+    mappingAlias.value = false
+  }
+}
+
+async function clearSelectedPublicAlias() {
+  if (!selectedSnapshot.value) return
+  mappingAlias.value = true
+  try {
+    await store.updateNodePublicAlias(generateUUID(), {
+      nodeId: selectedSnapshot.value.nodeId,
+      publicAddress: null,
+      publicPort: null
+    })
+    await store.fetchTopology(generateUUID())
+    syncDraftsFromSnapshots(managedSnapshots.value)
+  } finally {
+    mappingAlias.value = false
+  }
 }
 
 function updateUseLedgerAfterSlot(raw: string | number | null) {
@@ -2005,7 +2066,7 @@ function addDriftedRelaysToLocalRoots() {
   if (!selectedSnapshot.value || !selectedDraft.value) return
   const points = selectedSnapshot.value.relayDrift
     .filter((d) => d.addr && d.port > 0)
-    .map((d) => ({ address: d.addr, port: d.port }))
+    .map((d) => ({ address: normalizePeerAddress(d.addr), port: d.port }))
   if (points.length === 0) return
 
   if (selectedDraft.value.localRoots.length === 0) {
@@ -2021,7 +2082,9 @@ function addDriftedRelaysToLocalRoots() {
     const targetGroup = selectedDraft.value.localRoots[0]
     for (const pt of points) {
       const exists = targetGroup.accessPoints.some(
-        (ap) => normalizePeerAddress(ap.address).toLowerCase() === pt.address.toLowerCase() && ap.port === pt.port
+        (ap) =>
+          normalizePeerAddress(ap.address).toLowerCase() === pt.address.toLowerCase() &&
+          ap.port === pt.port
       )
       if (!exists) {
         targetGroup.accessPoints.push(pt)
@@ -2042,23 +2105,39 @@ function openLinkNodesModal(sourceId?: number, targetId?: number) {
   linkForm.value = {
     sourceNodeId: firstId,
     targetNodeId: secondId,
+    sameHostMode: 'loopback',
     direction: 'bidirectional',
     valency: 1
   }
   showLinkModal.value = true
 }
 
-function appendManagedLocalRoot(fromNodeId: number, targetSnap: NodeTopologySnapshot, valency: number) {
-  const doc = drafts.value[fromNodeId]
+function appendManagedLocalRoot(
+  fromSnap: NodeTopologySnapshot,
+  targetSnap: NodeTopologySnapshot,
+  valency: number,
+  useLoopbackWhenSameHost: boolean
+) {
+  const doc = drafts.value[fromSnap.nodeId]
   if (!doc) return
-  const addr = normalizePeerAddress(targetSnap.hostname)
+  const addr = useLoopbackWhenSameHost
+    ? recommendedLinkAddress(fromSnap, targetSnap)
+    : normalizePeerAddress(targetSnap.hostname)
   const port = targetSnap.port
 
   const alreadyLinked = doc.localRoots.some((group) =>
-    group.accessPoints.some(
-      (ap) => normalizePeerAddress(ap.address).toLowerCase() === addr.toLowerCase() && ap.port === port
-    )
+    group.accessPoints.some((ap) => {
+      if (
+        normalizePeerAddress(ap.address).toLowerCase() === addr.toLowerCase() &&
+        ap.port === port
+      ) {
+        return true
+      }
+      const resolved = resolveManagedTarget(fromSnap, ap.address, ap.port, managedSnapshots.value)
+      return resolved?.target.nodeId === targetSnap.nodeId
+    })
   )
+
   if (!alreadyLinked) {
     if (doc.localRoots.length === 0) {
       doc.localRoots.push({
@@ -2071,11 +2150,14 @@ function appendManagedLocalRoot(fromNodeId: number, targetSnap: NodeTopologySnap
       })
     } else {
       doc.localRoots[0].accessPoints.push({ address: addr, port })
-      doc.localRoots[0].valency = Math.max(doc.localRoots[0].valency, doc.localRoots[0].accessPoints.length)
+      doc.localRoots[0].valency = Math.max(
+        doc.localRoots[0].valency,
+        doc.localRoots[0].accessPoints.length
+      )
     }
   }
   const next = new Set(dirtyDraftIds.value)
-  next.add(fromNodeId)
+  next.add(fromSnap.nodeId)
   dirtyDraftIds.value = next
 }
 
@@ -2094,13 +2176,13 @@ function confirmLinkNodes() {
     return
   }
 
-  appendManagedLocalRoot(srcId, dstSnap, linkForm.value.valency)
+  const useLoopback = linkForm.value.sameHostMode === 'loopback'
+  appendManagedLocalRoot(srcSnap, dstSnap, linkForm.value.valency, useLoopback)
   if (linkForm.value.direction === 'bidirectional') {
-    appendManagedLocalRoot(dstId, srcSnap, linkForm.value.valency)
+    appendManagedLocalRoot(dstSnap, srcSnap, linkForm.value.valency, useLoopback)
   }
   selectedNodeId.value = srcId
   showLinkModal.value = false
-  nextTick(() => bumpLayout())
 }
 
 function openExternalPeerModal() {
@@ -2165,7 +2247,6 @@ function confirmAddExternalPeer() {
   next.add(nodeId)
   dirtyDraftIds.value = next
   showExternalPeerModal.value = false
-  nextTick(() => bumpLayout())
 }
 
 function requestSaveTopology() {
@@ -2239,22 +2320,11 @@ onMounted(() => {
   if (connected.value) {
     void refreshTopology()
   }
-  if (typeof ResizeObserver !== 'undefined' && canvasRef.value) {
-    resizeObserver = new ResizeObserver(() => bumpLayout())
-    resizeObserver.observe(canvasRef.value)
-  }
 })
 
 watch(connected, (isConnected, wasConnected) => {
   if (isConnected && !wasConnected) {
     void refreshTopology()
-  }
-})
-
-onUnmounted(() => {
-  if (resizeObserver) {
-    resizeObserver.disconnect()
-    resizeObserver = null
   }
 })
 </script>
@@ -2266,7 +2336,7 @@ onUnmounted(() => {
 
 .topology-split {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(340px, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(350px, 1fr);
   gap: 1rem;
   align-items: start;
 }
@@ -2287,37 +2357,58 @@ onUnmounted(() => {
 
 .topology-canvas {
   position: relative;
-  min-height: 600px;
-  padding: 3.5rem 1.5rem 2rem;
-  overflow-x: auto;
+  height: clamp(580px, calc(100vh - 175px), 880px);
+  width: 100%;
+  background: var(--jm-bg-canvas);
 }
 
-.bg-graph-grid {
-  background-color: var(--jm-bg-canvas);
-  background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
-  background-size: 24px 24px;
+.topology-vue-flow {
+  width: 100%;
+  height: 100%;
+  background: var(--jm-bg-canvas);
+}
+
+.topology-canvas-toolbar {
+  position: absolute;
+  top: 0.85rem;
+  left: 0.85rem;
+  right: 0.85rem;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+
+.topology-legend,
+.topology-filter-group {
+  pointer-events: auto;
 }
 
 .topology-legend {
-  position: absolute;
-  top: 1rem;
-  left: 1rem;
-  z-index: 3;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1rem;
-  padding: 0.375rem 0.75rem;
+  gap: 0.85rem;
+  padding: 0.35rem 0.75rem;
   border-radius: var(--jm-radius-pill);
-  background: rgba(15, 22, 36, 0.9);
+  background: rgba(15, 22, 36, 0.92);
   border: 1px solid var(--jm-border-subtle);
-  font-size: 0.75rem;
+  font-size: 0.73rem;
   color: var(--jm-text-slate);
 }
 
 .topology-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.35rem;
+}
+
+.topology-legend-item--muted {
+  color: var(--jm-text-secondary);
+  font-size: 0.7rem;
 }
 
 .legend-dot {
@@ -2338,223 +2429,67 @@ onUnmounted(() => {
   background: var(--jm-indigo);
 }
 
+.topology-filter-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.topology-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: var(--jm-radius-pill);
+  border: 1px solid var(--jm-border-subtle);
+  background: rgba(15, 22, 36, 0.92);
+  color: var(--jm-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.topology-filter-pill:hover {
+  border-color: var(--jm-border-strong);
+  color: var(--jm-text-primary);
+}
+
+.topology-filter-pill--active {
+  border-color: var(--jm-border-accent);
+  background: var(--jm-cyan-soft);
+  color: var(--jm-cyan-text);
+}
+
 .topology-link-banner {
   position: absolute;
-  top: 1rem;
+  bottom: 1rem;
   right: 1rem;
-  z-index: 4;
+  z-index: 7;
   display: inline-flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.375rem 0.75rem;
+  padding: 0.4rem 0.8rem;
   border-radius: var(--jm-radius-sm);
-  background: var(--jm-cyan-soft);
+  background: var(--jm-bg-elevated);
   border: 1px solid var(--jm-border-accent);
   color: var(--jm-text-primary);
   font-size: 0.8rem;
+  box-shadow: var(--jm-shadow-card);
 }
 
-.topology-edges-svg {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 3;
-}
-
-.topology-columns {
-  position: relative;
-  z-index: 2;
+.topology-loading-skeleton {
   display: grid;
-  grid-template-columns: repeat(3, minmax(190px, 1fr));
-  gap: 4.5rem;
-  align-items: start;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2.5rem;
+  padding: 4rem 1.5rem 2rem;
 }
 
-.topology-column {
+.topology-skeleton-column {
   display: flex;
   flex-direction: column;
   gap: 1rem;
-}
-
-.topology-column-label {
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--jm-text-muted);
-  margin-bottom: 0.25rem;
-}
-
-.topology-column-empty {
-  border: 1px dashed var(--jm-border-subtle);
-  border-radius: var(--jm-radius-md);
-  padding: 1.25rem 1rem;
-  text-align: center;
-  font-size: 0.8rem;
-  color: var(--jm-text-muted);
-}
-
-.topology-node-card {
-  border-radius: var(--jm-radius-md);
-  background: rgba(15, 22, 36, 0.94);
-  border: 1px solid var(--jm-border-subtle);
-  padding: 0.875rem 1rem;
-  cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
-}
-
-.topology-node-card:hover {
-  border-color: var(--jm-border-accent);
-  transform: translateY(-1px);
-}
-
-.topology-node-card--selected {
-  border-color: var(--jm-cyan);
-  box-shadow: 0 0 0 1px var(--jm-border-accent), var(--jm-shadow-card);
-}
-
-.topology-node-card--dirty {
-  border-color: var(--jm-border-amber);
-}
-
-.topology-node-card--dirty.topology-node-card--selected {
-  border-color: var(--jm-amber);
-  box-shadow: 0 0 0 1px var(--jm-border-amber), var(--jm-shadow-card);
-}
-
-.topology-node-card--unreachable {
-  border-color: var(--jm-border-rose);
-}
-
-.topology-node-card--link-source {
-  box-shadow: 0 0 0 2px var(--jm-cyan);
-}
-
-.topology-card-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.4rem;
-}
-
-.topology-role-tag {
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.topology-role-tag--core {
-  color: var(--jm-emerald-text);
-}
-
-.topology-role-tag--relay {
-  color: var(--jm-text-secondary);
-}
-
-.topology-role-tag--external {
-  color: var(--jm-indigo-text);
-}
-
-.topology-node-name {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.98rem;
-  font-weight: 700;
-  color: var(--jm-text-primary);
-}
-
-.topology-color-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
-.topology-node-endpoint {
-  font-size: 0.78rem;
-  color: var(--jm-text-secondary);
-  margin-top: 0.15rem;
-}
-
-.topology-node-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.5rem;
-}
-
-.topology-meta-plain {
-  font-size: 0.74rem;
-  color: var(--jm-text-secondary);
-}
-
-.topology-child-pools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-  margin-top: 0.5rem;
-}
-
-.topology-card-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 0.625rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--jm-border-subtle);
-}
-
-.topology-quick-link-btn {
-  border: none;
-  background: transparent;
-  color: var(--jm-cyan-text);
-  font-size: 0.76rem;
-  font-weight: 600;
-  padding: 0;
-  cursor: pointer;
-}
-
-.topology-quick-link-btn:hover {
-  color: var(--jm-cyan);
-}
-
-.topology-unsaved-tag {
-  font-size: 0.72rem;
-  color: var(--jm-amber-text);
-}
-
-.topology-external-card {
-  border-radius: var(--jm-radius-md);
-  background: rgba(15, 22, 36, 0.72);
-  border: 1px dashed var(--jm-border-indigo);
-  padding: 0.85rem 0.95rem;
-}
-
-.topology-external-card--active {
-  border-color: var(--jm-indigo);
-  background: var(--jm-indigo-soft);
-}
-
-.topology-external-title {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--jm-text-primary);
-  word-break: break-all;
-}
-
-.topology-external-endpoints {
-  margin-top: 0.35rem;
-  font-size: 0.72rem;
-  color: var(--jm-text-secondary);
-}
-
-.topology-valency-chip {
-  font-size: 0.7rem;
-  color: var(--jm-indigo-text);
 }
 
 .topology-empty-state {
@@ -2563,20 +2498,62 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   text-align: center;
+  height: 100%;
   min-height: 420px;
   padding: 2rem;
 }
 
+/* Vue Flow Dark Theme Controls Override */
+:deep(.vue-flow__controls) {
+  background: rgba(15, 22, 36, 0.92);
+  border: 1px solid var(--jm-border-subtle);
+  border-radius: var(--jm-radius-sm);
+  box-shadow: var(--jm-shadow-card);
+  overflow: hidden;
+}
+
+:deep(.vue-flow__controls-button) {
+  background: transparent;
+  border-bottom: 1px solid var(--jm-border-subtle);
+  fill: var(--jm-text-slate);
+  color: var(--jm-text-slate);
+}
+
+:deep(.vue-flow__controls-button:hover) {
+  background: var(--jm-bg-hover);
+  fill: var(--jm-cyan);
+}
+
+:deep(.vue-flow__controls-button:last-child) {
+  border-bottom: none;
+}
+
+:deep(.vue-flow__node) {
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
 /* Inspector Panel */
 .topology-inspector-panel {
+  position: sticky;
+  top: 1rem;
   border-radius: var(--jm-radius-lg);
   border: 1px solid var(--jm-border-subtle);
   background: var(--jm-bg-surface);
   display: flex;
   flex-direction: column;
-  max-height: 760px;
+  max-height: calc(100vh - 2rem);
   overflow: hidden;
   box-shadow: var(--jm-shadow-card);
+}
+
+@media (max-width: 1100px) {
+  .topology-inspector-panel {
+    position: static;
+    max-height: none;
+  }
 }
 
 .topology-inspector-header {
@@ -2650,6 +2627,96 @@ onUnmounted(() => {
   margin-top: 0.15rem;
 }
 
+/* Drift Alert Layout */
+.topology-drift-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.topology-drift-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.topology-drift-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.topology-drift-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: var(--jm-radius-sm);
+  background: rgba(8, 12, 20, 0.35);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
+.topology-drift-endpoint {
+  min-width: 0;
+  flex: 1 1 150px;
+}
+
+.topology-drift-pools {
+  font-size: 0.7rem;
+  opacity: 0.85;
+  margin-top: 0.1rem;
+}
+
+.topology-drift-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.topology-drift-manual-map {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.topology-drift-select {
+  max-width: 135px;
+  font-size: 0.74rem;
+}
+
+.topology-drift-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid rgba(245, 158, 11, 0.22);
+}
+
+.topology-drift-hint {
+  font-size: 0.7rem;
+  opacity: 0.88;
+  flex: 1 1 160px;
+}
+
+.topology-field-hint {
+  font-size: 0.72rem;
+  color: var(--jm-text-secondary);
+  margin-bottom: 0.4rem;
+}
+
+.topology-alias-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
 .topology-section-header {
   display: flex;
   justify-content: space-between;
@@ -2697,11 +2764,12 @@ onUnmounted(() => {
 
 .topology-ap-addr {
   flex: 1 1 auto;
+  min-width: 0;
 }
 
 .topology-ap-port {
-  width: 88px;
-  flex: 0 0 88px;
+  width: 96px;
+  flex: 0 0 96px;
 }
 
 .topology-valency-grid {

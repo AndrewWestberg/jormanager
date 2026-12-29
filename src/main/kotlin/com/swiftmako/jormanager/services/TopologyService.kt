@@ -12,6 +12,8 @@ import com.swiftmako.jormanager.model.TopologyRelayDrift
 import com.swiftmako.jormanager.model.TopologyRelaySummary
 import com.swiftmako.jormanager.model.TopologySaveRequest
 import com.swiftmako.jormanager.model.TopologySaveResult
+import com.swiftmako.jormanager.model.TopologyUpdatePublicAliasRequest
+import com.swiftmako.jormanager.model.TopologyUpdatePublicAliasResult
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
@@ -47,12 +49,11 @@ class TopologyService(
             nodeRepository
                 .findAll(Sort.by(Sort.Direction.ASC, "name"))
                 .filter { !it.isDeleted }
-        val standaloneNodes =
-            allActiveNodes
-                .filter { it.hasStandaloneProcess }
-                .let { list -> if (nodeId != null) list.filter { it.id == nodeId } else list }
+        val allStandaloneNodes = allActiveNodes.filter { it.hasStandaloneProcess }
+        val targetNodes =
+            if (nodeId != null) allStandaloneNodes.filter { it.id == nodeId } else allStandaloneNodes
 
-        if (standaloneNodes.isEmpty()) return emptyList()
+        if (targetNodes.isEmpty()) return emptyList()
 
         val hostsById = hostRepository.findAll().associateBy { it.id }
         val relaysByNodeId = relayRepository.findAll().groupBy { it.nodeId }
@@ -61,7 +62,7 @@ class TopologyService(
                 .filter { it.type == "pool" && it.parentId != null }
                 .groupBy { it.parentId!! }
 
-        return standaloneNodes.map { node ->
+        return targetNodes.map { node ->
             val id = requireNotNull(node.id)
             val host = hostsById[node.hostId]
             val childPools =
@@ -86,6 +87,8 @@ class TopologyService(
                     hostname = "unknown",
                     listen = node.listen,
                     port = node.port,
+                    publicAddress = node.publicAddress,
+                    publicPort = node.publicPort,
                     color = node.color,
                     source = SOURCE_UNREACHABLE,
                     error = "Host record ${node.hostId} not found",
@@ -102,8 +105,61 @@ class TopologyService(
                 dbTopologyJson = dbTopologyJson,
                 ownRelays = ownRelays,
                 childPools = childPools,
+                allStandaloneNodes = allStandaloneNodes,
+                hostsById = hostsById,
             )
         }
+    }
+
+    @Transactional
+    fun updatePublicAlias(request: TopologyUpdatePublicAliasRequest): TopologyUpdatePublicAliasResult {
+        UUID.fromString(request.requestId)
+        val node = nodeRepository.findByIdOrNull(request.nodeId) ?: throw IllegalArgumentException("Node not found!")
+        require(!node.isDeleted) { "Node not found!" }
+        require(node.hasStandaloneProcess) {
+            "Child pool shares its parent core node; set public aliases on standalone relay or core nodes."
+        }
+
+        val normalizedAddress =
+            request.publicAddress
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { normalizePeerAddress(it) }
+
+        val normalizedPort =
+            if (normalizedAddress == null) {
+                null
+            } else {
+                require(isValidPeerAddress(normalizedAddress)) {
+                    "Public alias must be a valid IPv4, IPv6, or DNS hostname."
+                }
+                request.publicPort?.also { port ->
+                    require(port in 1..65535) { "Public port must be between 1 and 65535." }
+                }
+            }
+
+        nodeRepository.save(
+            node.copy(
+                publicAddress = normalizedAddress,
+                publicPort = normalizedPort,
+            ),
+        )
+
+        val message =
+            if (normalizedAddress == null) {
+                "Cleared public alias for ${node.name}."
+            } else {
+                val effectivePort = normalizedPort ?: node.port
+                "Mapped ${node.name} to $normalizedAddress:$effectivePort."
+            }
+
+        return TopologyUpdatePublicAliasResult(
+            requestId = request.requestId,
+            nodeId = requireNotNull(node.id),
+            publicAddress = normalizedAddress,
+            publicPort = normalizedPort,
+            message = message,
+        )
     }
 
     @Transactional
@@ -190,6 +246,8 @@ class TopologyService(
         dbTopologyJson: String?,
         ownRelays: List<TopologyRelaySummary>,
         childPools: List<TopologyChildPoolSummary>,
+        allStandaloneNodes: List<Node>,
+        hostsById: Map<Long?, Host>,
     ): NodeTopologySnapshot {
         val nodeId = requireNotNull(node.id)
         val nodeFolder =
@@ -204,6 +262,8 @@ class TopologyService(
                     hostname = host.hostname,
                     listen = node.listen,
                     port = node.port,
+                    publicAddress = node.publicAddress,
+                    publicPort = node.publicPort,
                     color = node.color,
                     source = SOURCE_UNREACHABLE,
                     error = e.message ?: "Invalid node path",
@@ -248,7 +308,14 @@ class TopologyService(
 
             val relayDrift =
                 if (node.type == "core" && remoteTopologyJson != null) {
-                    computeRelayDrift(node.name, ownRelays, childPools, remoteTopologyJson)
+                    computeRelayDrift(
+                        coreNode = node,
+                        ownRelays = ownRelays,
+                        childPools = childPools,
+                        topologyJson = remoteTopologyJson,
+                        allStandaloneNodes = allStandaloneNodes,
+                        hostsById = hostsById,
+                    )
                 } else {
                     emptyList()
                 }
@@ -261,6 +328,8 @@ class TopologyService(
                 hostname = host.hostname,
                 listen = node.listen,
                 port = node.port,
+                publicAddress = node.publicAddress,
+                publicPort = node.publicPort,
                 color = node.color,
                 source = if (remoteTopologyJson != null) SOURCE_REMOTE else SOURCE_MISSING_REMOTE,
                 error = if (remoteTopologyJson == null) "Remote topology.json not found at $topologyPath" else null,
@@ -284,6 +353,8 @@ class TopologyService(
                 hostname = host.hostname,
                 listen = node.listen,
                 port = node.port,
+                publicAddress = node.publicAddress,
+                publicPort = node.publicPort,
                 color = node.color,
                 source = SOURCE_UNREACHABLE,
                 error = e.message ?: "Host ${host.hostname} is unreachable over SSH",
@@ -300,35 +371,210 @@ class TopologyService(
     }
 
     private fun computeRelayDrift(
-        coreName: String,
+        coreNode: Node,
         ownRelays: List<TopologyRelaySummary>,
         childPools: List<TopologyChildPoolSummary>,
         topologyJson: String,
+        allStandaloneNodes: List<Node>,
+        hostsById: Map<Long?, Host>,
     ): List<TopologyRelayDrift> {
-        val localEndpoints = extractLocalRootEndpoints(topologyJson)
-        val drift = mutableListOf<TopologyRelayDrift>()
+        data class UniqueRelay(
+            val displayAddr: String,
+            val normalizedAddr: String,
+            val port: Int,
+            val poolNames: LinkedHashSet<String> = linkedSetOf(),
+        )
 
-        fun checkRelays(
+        val uniqueRelays = LinkedHashMap<Pair<String, Int>, UniqueRelay>()
+
+        fun collectRelays(
             poolName: String,
             relays: List<TopologyRelaySummary>,
         ) {
             relays.forEach { relay ->
-                val normalizedAddr = relay.addr.trim().lowercase()
-                val matches =
-                    if (relay.port == 0) {
-                        localEndpoints.any { it.first == normalizedAddr }
-                    } else {
-                        (normalizedAddr to relay.port) in localEndpoints
+                val trimmed = normalizePeerAddress(relay.addr)
+                val normalizedAddr = trimmed.lowercase()
+                if (normalizedAddr.isEmpty()) return@forEach
+                val entry =
+                    uniqueRelays.getOrPut(normalizedAddr to relay.port) {
+                        UniqueRelay(
+                            displayAddr = trimmed,
+                            normalizedAddr = normalizedAddr,
+                            port = relay.port,
+                        )
                     }
-                if (!matches) {
-                    drift += TopologyRelayDrift(poolName = poolName, addr = relay.addr, port = relay.port)
-                }
+                entry.poolNames.add(poolName)
             }
         }
 
-        checkRelays(coreName, ownRelays)
-        childPools.forEach { child -> checkRelays(child.name, child.relays) }
+        collectRelays(coreNode.name, ownRelays)
+        childPools.forEach { child -> collectRelays(child.name, child.relays) }
+
+        if (uniqueRelays.isEmpty()) return emptyList()
+
+        val localEndpoints = extractLocalRootEndpoints(topologyJson)
+        val connectedManagedNodes =
+            localEndpoints
+                .mapNotNull { (addr, port) ->
+                    resolveManagedTarget(
+                        sourceNode = coreNode,
+                        rawAddress = addr,
+                        port = port,
+                        allStandaloneNodes = allStandaloneNodes,
+                        hostsById = hostsById,
+                    )
+                }.distinctBy { it.id }
+
+        val drift = mutableListOf<TopologyRelayDrift>()
+        uniqueRelays.values.forEach { relay ->
+            val directMatch =
+                if (relay.port == 0) {
+                    localEndpoints.any { it.first == relay.normalizedAddr }
+                } else {
+                    (relay.normalizedAddr to relay.port) in localEndpoints
+                }
+
+            val managedAliasMatch =
+                connectedManagedNodes.any { candidate ->
+                    matchesManagedPublicEndpoint(
+                        candidate = candidate,
+                        candidateHost = hostsById[candidate.hostId],
+                        normalizedAddr = relay.normalizedAddr,
+                        port = relay.port,
+                    )
+                }
+
+            if (!directMatch && !managedAliasMatch) {
+                val suggested =
+                    suggestManagedRelayForDrift(
+                        normalizedAddr = relay.normalizedAddr,
+                        port = relay.port,
+                        connectedManagedNodes = connectedManagedNodes,
+                        allStandaloneNodes = allStandaloneNodes,
+                    )
+                val orderedPools = relay.poolNames.toList()
+                drift +=
+                    TopologyRelayDrift(
+                        poolName = orderedPools.first(),
+                        poolNames = orderedPools,
+                        addr = relay.displayAddr,
+                        port = relay.port,
+                        suggestedNodeId = suggested?.id,
+                        suggestedNodeName = suggested?.name,
+                    )
+            }
+        }
         return drift
+    }
+
+    internal fun resolveManagedTarget(
+        sourceNode: Node,
+        rawAddress: String,
+        port: Int,
+        allStandaloneNodes: List<Node>,
+        hostsById: Map<Long?, Host>,
+    ): Node? {
+        val normalized = normalizePeerAddress(rawAddress).lowercase()
+        if (normalized.isEmpty()) return null
+
+        val candidates = allStandaloneNodes.filter { it.id != sourceNode.id }
+
+        if (isLoopbackAddress(normalized)) {
+            return candidates.firstOrNull { candidate ->
+                candidate.hostId == sourceNode.hostId && candidate.port == port
+            }
+        }
+
+        // Exact hostname, non-wildcard/non-loopback listen address, or explicit public alias
+        candidates.forEach { candidate ->
+            val hostName = hostsById[candidate.hostId]?.hostname?.trim()?.lowercase()
+            val listenNorm = normalizePeerAddress(candidate.listen).lowercase()
+            val publicAddr = candidate.publicAddress?.trim()?.let { normalizePeerAddress(it).lowercase() }
+            val publicPort = candidate.publicPort ?: candidate.port
+
+            if (hostName == normalized && candidate.port == port) return candidate
+            if (
+                !isWildcardBind(listenNorm) &&
+                !isLoopbackAddress(listenNorm) &&
+                listenNorm == normalized &&
+                candidate.port == port
+            ) {
+                return candidate
+            }
+            if (publicAddr != null && publicAddr == normalized && publicPort == port) return candidate
+        }
+
+        // Unique DNS short-hostname <-> LAN/FQDN prefix match (e.g. handy <-> handy.lan)
+        if (!isIpAddress(normalized)) {
+            val matchingHostIds =
+                candidates
+                    .mapNotNull { candidate ->
+                        val hostLower = hostsById[candidate.hostId]?.hostname?.trim()?.lowercase() ?: return@mapNotNull null
+                        if (isIpAddress(hostLower) || isLoopbackAddress(hostLower)) return@mapNotNull null
+                        val prefixMatch =
+                            normalized.startsWith("$hostLower.") || hostLower.startsWith("$normalized.")
+                        if (prefixMatch) candidate.hostId else null
+                    }.distinct()
+
+            if (matchingHostIds.size == 1) {
+                val matchedHostId = matchingHostIds.first()
+                return candidates.firstOrNull { it.hostId == matchedHostId && it.port == port }
+            }
+        }
+
+        return null
+    }
+
+    private fun matchesManagedPublicEndpoint(
+        candidate: Node,
+        candidateHost: Host?,
+        normalizedAddr: String,
+        port: Int,
+    ): Boolean {
+        val publicAddr = candidate.publicAddress?.trim()?.let { normalizePeerAddress(it).lowercase() }
+        val effectivePublicPort = candidate.publicPort ?: candidate.port
+        if (publicAddr != null && publicAddr == normalizedAddr && (port == 0 || effectivePublicPort == port)) {
+            return true
+        }
+        val hostLower = candidateHost?.hostname?.trim()?.lowercase()
+        if (hostLower != null && hostLower == normalizedAddr && (port == 0 || candidate.port == port)) {
+            return true
+        }
+        return false
+    }
+
+    private fun suggestManagedRelayForDrift(
+        normalizedAddr: String,
+        port: Int,
+        connectedManagedNodes: List<Node>,
+        allStandaloneNodes: List<Node>,
+    ): Node? {
+        val firstLabel = if (!isIpAddress(normalizedAddr)) normalizedAddr.substringBefore('.') else null
+        val connectedUnmapped = connectedManagedNodes.filter { it.type == "relay" && it.publicAddress.isNullOrBlank() }
+
+        if (firstLabel != null) {
+            val connectedByNameAndPort =
+                connectedUnmapped.filter {
+                    it.name.equals(firstLabel, ignoreCase = true) && (port == 0 || it.port == port)
+                }
+            if (connectedByNameAndPort.size == 1) return connectedByNameAndPort.first()
+        }
+
+        if (port > 0) {
+            val connectedByPort = connectedUnmapped.filter { it.port == port }
+            if (connectedByPort.size == 1) return connectedByPort.first()
+        }
+
+        if (firstLabel != null) {
+            val allUnmapped = allStandaloneNodes.filter { it.type == "relay" && it.publicAddress.isNullOrBlank() }
+            val anyByNameAndPort =
+                allUnmapped.filter {
+                    it.name.equals(firstLabel, ignoreCase = true) && (port == 0 || it.port == port)
+                }
+            if (anyByNameAndPort.size == 1) return anyByNameAndPort.first()
+        }
+
+        return null
     }
 
     private fun extractLocalRootEndpoints(topologyJson: String): Set<Pair<String, Int>> {
@@ -345,8 +591,7 @@ class TopologyService(
                             .path("address")
                             .takeIf { it.isString }
                             ?.asString()
-                            ?.trim()
-                            ?.lowercase()
+                            ?.let { normalizePeerAddress(it).lowercase() }
                     val port = ap.path("port").takeIf { it.isIntegralNumber }?.asInt()
                     if (!addr.isNullOrEmpty() && port != null) {
                         endpoints += addr to port
@@ -355,6 +600,71 @@ class TopologyService(
             }
         }
         return endpoints
+    }
+
+    private fun normalizePeerAddress(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            val inner = trimmed.substring(1, trimmed.length - 1)
+            if (isValidIpv6(inner)) return inner
+        }
+        return trimmed
+    }
+
+    private fun isLoopbackAddress(normalizedLower: String): Boolean = normalizedLower in LOOPBACK_ADDRESSES
+
+    private fun isWildcardBind(normalizedLower: String): Boolean = normalizedLower in WILDCARD_BIND_ADDRESSES
+
+    private fun isIpAddress(value: String): Boolean = isValidIpv4(value) || isValidIpv6(value)
+
+    private fun isValidIpv4(value: String): Boolean = IPV4_REGEX.matches(value)
+
+    private fun isValidIpv6(raw: String): Boolean {
+        val value = raw.trim().removeSurrounding("[", "]")
+        if (!value.contains(':') || !IPV6_CHARS_REGEX.matches(value)) return false
+        val parts = value.split("::")
+        if (parts.size > 2) return false
+
+        fun expandSide(side: String): List<String>? {
+            if (side.isEmpty()) return emptyList()
+            val segments = side.split(':')
+            val result = mutableListOf<String>()
+            segments.forEachIndexed { idx, seg ->
+                if (seg.contains('.')) {
+                    if (idx != segments.lastIndex || !isValidIpv4(seg)) return null
+                    result.add("0")
+                    result.add("0")
+                } else if (IPV6_SEGMENT_REGEX.matches(seg)) {
+                    result.add(seg)
+                } else {
+                    return null
+                }
+            }
+            return result
+        }
+
+        if (parts.size == 1) {
+            val groups = expandSide(parts[0]) ?: return false
+            return groups.size == 8
+        }
+        val left = expandSide(parts[0]) ?: return false
+        val right = expandSide(parts[1]) ?: return false
+        return left.size + right.size < 8
+    }
+
+    private fun isValidDnsHostname(value: String): Boolean {
+        if (value.isEmpty() || value.length > 253 || value.any { it.isWhitespace() }) return false
+        if (value.startsWith('.') || value.endsWith('.')) return false
+        val labels = value.split('.')
+        if (labels.any { !DNS_LABEL_REGEX.matches(it) }) return false
+        if (labels.all { label -> label.all { it.isDigit() } }) return false
+        return true
+    }
+
+    private fun isValidPeerAddress(raw: String): Boolean {
+        val value = normalizePeerAddress(raw)
+        if (value.isEmpty() || value.any { it.isWhitespace() }) return false
+        return isValidIpv4(value) || isValidIpv6(value) || isValidDnsHostname(value)
     }
 
     private fun extractPeerSnapshotFile(rawJson: String?): String? {
@@ -392,5 +702,13 @@ class TopologyService(
         const val SOURCE_REMOTE = "remote"
         const val SOURCE_UNREACHABLE = "unreachable"
         const val SOURCE_MISSING_REMOTE = "missing_remote"
+
+        private val LOOPBACK_ADDRESSES = setOf("127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1")
+        private val WILDCARD_BIND_ADDRESSES = setOf("0.0.0.0", "::", "0:0:0:0:0:0:0:0")
+        private val IPV4_REGEX =
+            Regex("^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$")
+        private val IPV6_CHARS_REGEX = Regex("^[0-9a-fA-F:.]+$")
+        private val IPV6_SEGMENT_REGEX = Regex("^[0-9a-fA-F]{1,4}$")
+        private val DNS_LABEL_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
     }
 }

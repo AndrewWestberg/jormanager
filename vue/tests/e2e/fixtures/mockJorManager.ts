@@ -51,6 +51,7 @@ export interface MockJorManagerController {
     predicate?: (frame: RecordedStompSend) => boolean
   ) => Promise<RecordedStompSend>
   closeActiveWebSocket: () => void
+  setState: (patch: Partial<Pick<MockJorManagerOptions, 'topologySnapshots' | 'hosts' | 'nodes'>>) => void
 }
 
 function parseSockJsClientPayload(data: string | Buffer): ParsedStompFrame[] {
@@ -630,6 +631,17 @@ export async function installMockJorManager(
         activeWs.close()
         activeWs = null
       }
+    },
+    setState(patch) {
+      if (patch.topologySnapshots) {
+        state.topologySnapshots = structuredClone(patch.topologySnapshots)
+      }
+      if (patch.hosts) {
+        state.hosts = structuredClone(patch.hosts)
+      }
+      if (patch.nodes) {
+        state.nodes = structuredClone(patch.nodes)
+      }
     }
   }
 }
@@ -929,6 +941,53 @@ function handleStompSend(
           topologyJson,
           dirty: true,
           message: 'Saved topology.json and marked node Dirty for SIGHUP.'
+        }
+      })
+      push({ type: 'nodes', data: state.nodes })
+      break
+    }
+
+    case '/jormanager/topology/public-alias': {
+      const requestId = String(payload.requestId ?? '')
+      const nodeId = Number(payload.nodeId)
+      const publicAddress =
+        typeof payload.publicAddress === 'string' && payload.publicAddress.trim()
+          ? payload.publicAddress.trim()
+          : null
+      const publicPort =
+        publicAddress && typeof payload.publicPort === 'number' ? payload.publicPort : null
+      const targetSnap = state.topologySnapshots.find((s) => s.nodeId === nodeId)
+      const effectivePort = publicPort ?? targetSnap?.port ?? 0
+
+      state.topologySnapshots = state.topologySnapshots.map((snap) => {
+        if (snap.nodeId === nodeId) {
+          return { ...snap, publicAddress, publicPort }
+        }
+        if (snap.nodeType === 'core' && publicAddress) {
+          return {
+            ...snap,
+            relayDrift: snap.relayDrift.filter(
+              (d) =>
+                !(
+                  d.addr.toLowerCase() === publicAddress.toLowerCase() &&
+                  (d.port === 0 || d.port === effectivePort)
+                )
+            )
+          }
+        }
+        return snap
+      })
+
+      push({
+        type: 'topology_public_alias_updated',
+        data: {
+          requestId,
+          nodeId,
+          publicAddress,
+          publicPort,
+          message: publicAddress
+            ? `Mapped ${targetSnap?.nodeName ?? nodeId} to ${publicAddress}:${effectivePort}.`
+            : `Cleared public alias for ${targetSnap?.nodeName ?? nodeId}.`
         }
       })
       push({ type: 'nodes', data: state.nodes })

@@ -102,6 +102,10 @@ data class Node(
     val topologyFileId: Long? = null,
     @Column(name = "peer_snapshot_file_id")
     val peerSnapshotFileId: Long? = null,
+    @Column(name = "public_address")
+    val publicAddress: String? = null,
+    @Column(name = "public_port")
+    val publicPort: Int? = null,
     @Column(name = "network_key_discriminator")
     @get:JsonIgnore
     val networkKeyDiscriminator: String? = null,
