@@ -1,263 +1,311 @@
 <template>
   <div>
     <div class="jm-page-header">
-      <div>
-        <h1 class="jm-page-title">
-          Block Production
-        </h1>
-        <p class="jm-page-subtitle">
-          Leader schedules, forged blocks, and epoch outcome analytics
-        </p>
-      </div>
+      <h1 class="jm-page-title">
+        Blocks
+      </h1>
       <div class="jm-action-group">
         <BButton
-          v-b-tooltip.hover.bottom="'Calculate Leader Logs.'"
+          v-b-tooltip.hover.bottom="'Calculate the VRF block production schedule for your Stake Pools'"
           variant="primary"
           @click="showLeaderLogsModal"
         >
           <font-awesome-icon
             :icon="['fas', 'clipboard-list']"
-            class="me-1"
             aria-hidden="true"
           />
-          Leader Logs
+          Calculate block schedule
         </BButton>
       </div>
     </div>
 
-    <!-- Epoch & Pool Filter Controls -->
-    <div class="jm-card p-3 mb-3">
-      <div class="row g-3 align-items-center">
-        <div class="col-md-6">
-          <BFormGroup
-            label="Epoch"
-            label-cols="3"
-            label-align="end"
-            class="mb-0"
-          >
+    <!-- Single Layout-Matched Loading Skeleton -->
+    <div
+      v-if="blocksLoading && blocks.length === 0"
+      class="jm-skeleton-table"
+      aria-busy="true"
+      aria-label="Loading blocks"
+    >
+      <div
+        v-for="n in 5"
+        :key="n"
+        class="jm-skeleton-row"
+      >
+        <div
+          class="jm-skeleton-block"
+          style="height: 18px; width: 45%;"
+        />
+        <div
+          class="jm-skeleton-block"
+          style="height: 18px; width: 70%;"
+        />
+        <div
+          class="jm-skeleton-block"
+          style="height: 18px; width: 85%;"
+        />
+        <div
+          class="jm-skeleton-block"
+          style="height: 18px; width: 50%;"
+        />
+        <div
+          class="jm-skeleton-block"
+          style="height: 18px; width: 65%;"
+        />
+      </div>
+    </div>
+
+    <template v-else>
+      <!-- Borderless Inline URL-Synced Filter Toolbar -->
+      <div class="jm-blocks-toolbar">
+        <div class="jm-blocks-selects">
+          <div class="jm-inline-field">
+            <label
+              for="blocks-epoch-select"
+              class="jm-inline-label"
+            >Epoch</label>
             <BFormSelect
+              id="blocks-epoch-select"
               v-model="selectedEpoch"
+              size="sm"
+              class="jm-inline-select"
               :options="epochOptions"
             >
               <template #first>
                 <BFormSelectOption :value="null">
-                  -- Current --
+                  Current
                 </BFormSelectOption>
               </template>
             </BFormSelect>
-          </BFormGroup>
-        </div>
-        <div class="col-md-6">
-          <BFormGroup
-            label="Pool"
-            label-cols="3"
-            label-align="end"
-            class="mb-0"
-          >
+          </div>
+          <div class="jm-inline-field">
+            <label
+              for="blocks-pool-select"
+              class="jm-inline-label"
+            >Stake Pool</label>
             <BFormSelect
+              id="blocks-pool-select"
               v-model="selectedPool"
+              size="sm"
+              class="jm-inline-select"
               :options="coreNodeOptions"
             >
               <template #first>
                 <BFormSelectOption :value="null">
-                  -- All --
+                  All
                 </BFormSelectOption>
               </template>
             </BFormSelect>
-          </BFormGroup>
+          </div>
         </div>
-      </div>
-    </div>
 
-    <!-- 6 Interactive Clickable Status KPI Cards -->
-    <div
-      class="jm-blocks-kpi-grid"
-      role="group"
-      aria-label="Filter blocks by status"
-    >
-      <button
-        v-for="card in statusCards"
-        :key="card.key"
-        type="button"
-        class="jm-block-stat-btn"
-        :class="{ active: statusFilter === card.key }"
-        @click="statusFilter = card.key"
-      >
-        <span
-          class="jm-block-stat-label"
-          :style="{ color: card.color }"
+        <div
+          class="jm-chip-group"
+          role="group"
+          aria-label="Filter blocks by status"
         >
-          <font-awesome-icon
-            v-if="card.icon"
-            :icon="card.icon"
-            class="me-1"
-            aria-hidden="true"
-          />
-          {{ card.label }}
-        </span>
-        <span
-          class="jm-block-stat-val jm-mono"
-          :style="{ color: card.color }"
-        >{{ card.count }}</span>
-      </button>
-    </div>
+          <button
+            v-for="tab in statusTabs"
+            :key="tab.key"
+            type="button"
+            class="jm-chip-btn"
+            :class="{ active: statusFilter === tab.key }"
+            @click="statusFilter = tab.key"
+          >
+            {{ tab.label }}
+            <span
+              class="jm-mono small ms-1"
+              :class="tab.count > 0 ? tab.countClass : 'opacity-50'"
+            >{{ tab.count }}</span>
+          </button>
+        </div>
 
-    <!-- Outcome Distribution Bar -->
-    <div
-      v-if="totalRows > 0"
-      class="jm-card p-3 mb-3"
-    >
-      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 small">
-        <span class="text-secondary fw-semibold">
-          Outcome Distribution <span class="fw-normal opacity-75">(click any card above to filter)</span>
-        </span>
-        <span
-          v-if="finalizedRows > 0"
-          class="jm-mono text-success fw-semibold"
+        <div
+          v-if="totalRows > 0"
+          class="jm-blocks-summary"
         >
-          {{ successRate.toFixed(1) }}% Success ({{ forgedRows + completedRows }}/{{ finalizedRows }} finalized)
-        </span>
-        <span
-          v-else
-          class="jm-mono text-secondary"
-        >All scheduled blocks pending</span>
-      </div>
-      <div
-        class="jm-dist-bar mt-2"
-        aria-hidden="true"
-      >
-        <div
-          v-if="forgedRows"
-          :style="{ width: pct(forgedRows), background: 'var(--jm-emerald)' }"
-        />
-        <div
-          v-if="completedRows"
-          :style="{ width: pct(completedRows), background: 'var(--jm-cyan)' }"
-        />
-        <div
-          v-if="pendingRows"
-          :style="{ width: pct(pendingRows), background: '#475569' }"
-        />
-        <div
-          v-if="orphanedRows"
-          :style="{ width: pct(orphanedRows), background: 'var(--jm-amber)' }"
-        />
-        <div
-          v-if="missedRows"
-          :style="{ width: pct(missedRows), background: 'var(--jm-rose)' }"
-        />
-      </div>
-    </div>
-
-    <div
-      v-if="displayedBlocks.length > 0"
-      class="jm-table-wrapper"
-      tabindex="0"
-      role="region"
-      aria-label="Block Production Schedule"
-    >
-      <BTable
-        small
-        hover
-        striped
-        :items="displayedBlocks"
-        :fields="fields"
-      >
-        <template #cell(num)="{ index }">
-          <span class="jm-mono text-secondary">{{ displayedBlocks.length - index }}</span>
-        </template>
-        <template #cell(status)="{ value }">
           <span
-            v-b-tooltip.hover.right="blockTooltip(String(value))"
-            class="jm-pill"
-            :class="blockPillClass(String(value))"
+            v-if="finalizedRows > 0"
+            class="small jm-text-emerald"
           >
-            <font-awesome-icon
-              :icon="blockIcon(String(value))"
-              aria-hidden="true"
-            />
-            {{ startCase(String(value)) }}
-          </span>
-        </template>
-        <template #cell(at)="{ value }">
-          <span class="jm-mono small">{{ value }}</span>
-        </template>
-        <template #cell(epoch)="{ value }">
-          <span class="jm-mono">{{ value }}</span>
-        </template>
-        <template #cell(slotInEpoch)="{ value }">
-          <span class="jm-mono">{{ Number(value).toLocaleString() }}</span>
-        </template>
-        <template #cell(slot)="{ value }">
-          <span class="jm-mono text-secondary">{{ Number(value).toLocaleString() }}</span>
-        </template>
-        <template #cell(pool)="{ value }">
-          <span class="jm-pill jm-pill-indigo jm-mono">{{ value }}</span>
-        </template>
-        <template #cell(hash)="{ value }">
-          <a
-            v-if="value && String(value) !== '' && blockExplorerUrl(String(value))"
-            class="jm-addr-chip jm-mono text-decoration-none"
-            :href="blockExplorerUrl(String(value))!"
-            target="_explorer"
-            rel="noopener noreferrer"
-          >
-            <span>{{ String(value).substring(0, 8) }}…</span>
-            <font-awesome-icon
-              :icon="['fas', 'arrow-up-right-from-square']"
-              class="small text-info"
-              aria-hidden="true"
-            />
-          </a>
-          <span
-            v-else-if="value && String(value) !== ''"
-            class="jm-addr-chip jm-mono"
-            :title="String(value)"
-          >
-            {{ String(value).substring(0, 8) }}…
+            <span class="jm-mono fw-semibold">{{ successRate.toFixed(1) }}%</span>
+            (<span class="jm-mono">{{ forgedRows + completedRows }}/{{ finalizedRows }}</span>)
           </span>
           <span
             v-else
-            class="text-secondary"
-          >—</span>
-        </template>
-      </BTable>
-    </div>
-
-    <div
-      v-else
-      class="jm-card jm-empty-state"
-    >
-      <div class="jm-empty-icon">
-        <font-awesome-icon
-          :icon="['fas', 'cubes']"
-          aria-hidden="true"
-        />
+            class="small text-secondary"
+          >
+            <span class="jm-mono">{{ pendingRows }}</span> pending
+          </span>
+          <div
+            class="jm-dist-bar"
+            aria-hidden="true"
+          >
+            <div
+              v-if="forgedRows"
+              :style="{ width: pct(forgedRows), background: 'var(--jm-emerald)' }"
+            />
+            <div
+              v-if="completedRows"
+              :style="{ width: pct(completedRows), background: 'var(--jm-cyan)' }"
+            />
+            <div
+              v-if="pendingRows"
+              :style="{ width: pct(pendingRows), background: 'var(--jm-text-muted)' }"
+            />
+            <div
+              v-if="orphanedRows"
+              :style="{ width: pct(orphanedRows), background: 'var(--jm-amber)' }"
+            />
+            <div
+              v-if="missedRows"
+              :style="{ width: pct(missedRows), background: 'var(--jm-rose)' }"
+            />
+          </div>
+        </div>
       </div>
-      <h2 class="h6 mb-1">
-        No blocks to display
-      </h2>
-      <p class="small mb-3">
-        {{ blocks.length === 0 ? 'Request Leader Logs to populate scheduled blocks for your pools.' : 'No blocks match the current epoch, pool, and status filters.' }}
-      </p>
-      <BButton
-        v-if="statusFilter !== 'all'"
-        variant="secondary"
-        size="sm"
-        @click="statusFilter = 'all'"
-      >
-        Show All Statuses
-      </BButton>
-    </div>
 
+      <!-- Dominant Focal Point: Block History Table -->
+      <div
+        v-if="displayedBlocks.length > 0"
+        class="jm-table-wrapper"
+        tabindex="0"
+        role="region"
+        aria-label="Block Production Schedule"
+      >
+        <BTable
+          small
+          hover
+          striped
+          :items="displayedBlocks"
+          :fields="fields"
+        >
+          <template #cell(num)="{ index }">
+            <span class="jm-mono text-secondary">{{ displayedBlocks.length - index }}</span>
+          </template>
+          <template #cell(status)="{ value }">
+            <span
+              v-if="isStatusException(String(value))"
+              class="jm-pill"
+              :class="blockExceptionPillClass(String(value))"
+            >
+              <font-awesome-icon
+                :icon="blockIcon(String(value))"
+                aria-hidden="true"
+              />
+              {{ startCase(String(value)) }}
+            </span>
+            <span
+              v-else
+              class="jm-block-status-inline"
+              :class="blockStatusTextClass(String(value))"
+            >
+              <font-awesome-icon
+                :icon="blockIcon(String(value))"
+                aria-hidden="true"
+              />
+              {{ startCase(String(value)) }}
+            </span>
+          </template>
+          <template #cell(at)="{ value }">
+            <span class="jm-mono small">{{ value }}</span>
+          </template>
+          <template #cell(epoch)="{ value }">
+            <span class="jm-mono">{{ value }}</span>
+          </template>
+          <template #cell(slotInEpoch)="{ value }">
+            <span class="jm-mono">{{ Number(value).toLocaleString() }}</span>
+          </template>
+          <template #cell(slot)="{ value }">
+            <span class="jm-mono text-secondary">{{ Number(value).toLocaleString() }}</span>
+          </template>
+          <template #cell(pool)="{ value }">
+            <span class="jm-mono fw-semibold">{{ value }}</span>
+          </template>
+          <template #cell(hash)="{ value }">
+            <a
+              v-if="value && String(value) !== '' && blockExplorerUrl(String(value))"
+              class="jm-addr-chip jm-mono text-decoration-none"
+              :href="blockExplorerUrl(String(value))!"
+              target="_explorer"
+              rel="noopener noreferrer"
+            >
+              <span>{{ String(value).substring(0, 8) }}…</span>
+              <font-awesome-icon
+                :icon="['fas', 'arrow-up-right-from-square']"
+                class="small jm-text-cyan"
+                aria-hidden="true"
+              />
+            </a>
+            <span
+              v-else-if="value && String(value) !== ''"
+              class="jm-addr-chip jm-mono"
+              :title="String(value)"
+            >
+              {{ String(value).substring(0, 8) }}…
+            </span>
+            <span
+              v-else
+              class="text-secondary"
+            >—</span>
+          </template>
+        </BTable>
+      </div>
+
+      <div
+        v-else
+        class="jm-card jm-empty-state"
+      >
+        <div class="jm-empty-icon">
+          <font-awesome-icon
+            :icon="['fas', 'cubes']"
+            aria-hidden="true"
+          />
+        </div>
+        <h2 class="h6 mb-1">
+          No blocks to display
+        </h2>
+        <p class="small mb-3">
+          {{ blocks.length === 0 ? 'Calculate the block schedule to populate upcoming slots for your Stake Pools.' : 'No blocks match the current epoch, Stake Pool, and status filters.' }}
+        </p>
+        <BButton
+          v-if="statusFilter !== 'all'"
+          variant="secondary"
+          size="sm"
+          @click="statusFilter = 'all'"
+        >
+          Show all statuses
+        </BButton>
+        <BButton
+          v-else-if="blocks.length === 0"
+          variant="primary"
+          @click="showLeaderLogsModal"
+        >
+          <font-awesome-icon
+            :icon="['fas', 'clipboard-list']"
+            aria-hidden="true"
+          />
+          Calculate block schedule
+        </BButton>
+      </div>
+    </template>
+
+    <!-- Calculate Block Schedule Modal (inline spending-password step, zero nesting) -->
     <BModal
       id="modal-leader-logs"
       v-model="showLeaderLogs"
-      title="Leader Logs Request"
+      :title="scheduleStep === 1 ? 'Calculate block schedule' : 'Authorize block schedule'"
       :no-close-on-backdrop="true"
-      @ok.prevent="handleLeaderLogs"
+      :no-close-on-esc="scheduleBusy"
+      :no-header-close="scheduleBusy"
+      :no-footer="scheduleStep === 2"
+      ok-title="Calculate block schedule"
+      @ok.prevent="advanceToScheduleAuth"
+      @hidden="resetScheduleModal"
     >
-      <BFormGroup label="Request Type">
+      <BFormGroup
+        v-if="scheduleStep === 1"
+        label="Epoch scope"
+      >
         <BFormRadioGroup v-model="formLeaderLogs.requestType">
           <BFormRadio
             value="currentEpoch"
@@ -266,16 +314,37 @@
             <font-awesome-icon
               :icon="['fas', 'clipboard-list']"
               class="me-1"
-            />Current Epoch
+              aria-hidden="true"
+            />Current epoch
           </BFormRadio>
           <BFormRadio value="futureEpoch">
             <font-awesome-icon
               :icon="['fas', 'hat-wizard']"
               class="me-1"
-            />Future Epoch
+              aria-hidden="true"
+            />Future epoch
           </BFormRadio>
         </BFormRadioGroup>
       </BFormGroup>
+
+      <SpendingPasswordStep
+        v-else
+        ref="authStepRef"
+        action-label="Calculate block schedule"
+        :target-label="pendingScheduleTarget"
+        summary-label="Epoch scope"
+        :summary-value="pendingScheduleSummary"
+        summary-tone="cyan"
+        :busy="scheduleBusy"
+        :error-message="scheduleAuthError"
+        :error-kind="scheduleAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlineScheduleAuth"
+        @cancel="scheduleStep = 1; clearScheduleAuthError()"
+        @clear-validation-error="clearScheduleValidationError"
+      />
     </BModal>
   </div>
 </template>
@@ -295,30 +364,60 @@ import {
   type TableFieldRaw
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
+import {
+  classifyAuthorizationError,
+  type SpendingPasswordErrorKind
+} from '@/stores/spendingPasswordModal'
+import { useQueryState } from '@/composables/useQueryState'
 import { startCase } from '@/utils/filters'
+import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
 import type { Block } from '@/types'
 
-const store = useJorManagerStore()
-const { blocks, liveEpoch } = storeToRefs(store)
-const modalStore = useSpendingPasswordModalStore()
+type BlockStatusFilter = 'all' | 'pending' | 'completed' | 'forged' | 'orphaned' | 'missed'
 
-const selectedEpoch = ref<number | null>(null)
-const selectedPool = ref<string | null>(null)
-const statusFilter = ref<'all' | 'pending' | 'completed' | 'forged' | 'orphaned' | 'missed'>('all')
+const store = useJorManagerStore()
+const { blocks, blocksLoading, liveEpoch } = storeToRefs(store)
+
+const selectedEpoch = useQueryState<number | null>('epoch', {
+  defaultValue: null,
+  parse: (raw) => {
+    const num = Number(raw)
+    return Number.isFinite(num) ? num : null
+  }
+})
+const selectedPool = useQueryState<string | null>('pool', {
+  defaultValue: null,
+  parse: (raw) => raw || null
+})
+const statusFilter = useQueryState<BlockStatusFilter>('status', {
+  defaultValue: 'all',
+  parse: (raw) => {
+    const allowed: BlockStatusFilter[] = ['all', 'pending', 'completed', 'forged', 'orphaned', 'missed']
+    return allowed.includes(raw as BlockStatusFilter) ? (raw as BlockStatusFilter) : 'all'
+  }
+})
+
 const showLeaderLogs = ref(false)
+const scheduleStep = ref<1 | 2>(1)
+const scheduleBusy = ref(false)
+const scheduleAuthError = ref<string | null>(null)
+const scheduleAuthErrorKind = ref<SpendingPasswordErrorKind | null>(null)
+const authStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
+const pendingScheduleTarget = ref('')
+const pendingScheduleSummary = ref('')
+
 const formLeaderLogs = ref({
   requestType: 'currentEpoch'
 })
 
 const fields: TableFieldRaw<Block>[] = [
-  { key: 'num', label: '#' },
+  { key: 'num', label: '#', thClass: 'text-end', tdClass: 'text-end' },
   { key: 'status', label: 'Status' },
   { key: 'at', label: 'Timestamp' },
-  { key: 'epoch', label: 'Epoch' },
-  { key: 'slotInEpoch', label: 'Slot' },
-  { key: 'slot', label: 'Full Slot' },
-  { key: 'pool', label: 'Pool' },
+  { key: 'epoch', label: 'Epoch', thClass: 'text-end', tdClass: 'text-end' },
+  { key: 'slotInEpoch', label: 'Slot', thClass: 'text-end', tdClass: 'text-end' },
+  { key: 'slot', label: 'Full Slot', thClass: 'text-end', tdClass: 'text-end' },
+  { key: 'pool', label: 'Stake Pool' },
   {
     key: 'hash',
     label: 'Block Hash',
@@ -394,13 +493,13 @@ const displayedBlocks = computed(() => {
   return filteredBlocks.value.filter((b: Block) => b.status === statusFilter.value)
 })
 
-const statusCards = computed(() => [
-  { key: 'all' as const, label: 'Total', count: totalRows.value, color: 'var(--jm-text-primary)', icon: null },
-  { key: 'pending' as const, label: 'Pending', count: pendingRows.value, color: '#cbd5e1', icon: ['fas', 'clock'] as [string, string] },
-  { key: 'completed' as const, label: 'Completed', count: completedRows.value, color: 'var(--jm-cyan)', icon: ['fas', 'cube'] as [string, string] },
-  { key: 'forged' as const, label: 'Forged', count: forgedRows.value, color: 'var(--jm-emerald)', icon: ['fas', 'hammer'] as [string, string] },
-  { key: 'orphaned' as const, label: 'Orphaned', count: orphanedRows.value, color: 'var(--jm-amber)', icon: ['fas', 'ghost'] as [string, string] },
-  { key: 'missed' as const, label: 'Missed', count: missedRows.value, color: 'var(--jm-rose)', icon: ['fas', 'dumpster-fire'] as [string, string] }
+const statusTabs = computed(() => [
+  { key: 'all' as const, label: 'All', count: totalRows.value, countClass: 'opacity-75' },
+  { key: 'pending' as const, label: 'Pending', count: pendingRows.value, countClass: 'opacity-75' },
+  { key: 'completed' as const, label: 'Completed', count: completedRows.value, countClass: 'jm-text-cyan' },
+  { key: 'forged' as const, label: 'Forged', count: forgedRows.value, countClass: 'jm-text-emerald' },
+  { key: 'orphaned' as const, label: 'Orphaned', count: orphanedRows.value, countClass: 'jm-text-amber' },
+  { key: 'missed' as const, label: 'Missed', count: missedRows.value, countClass: 'jm-text-rose' }
 ])
 
 function pct(count: number): string {
@@ -408,38 +507,89 @@ function pct(count: number): string {
 }
 
 function showLeaderLogsModal() {
+  resetScheduleModal()
   showLeaderLogs.value = true
 }
 
-async function handleLeaderLogs() {
+function clearScheduleAuthError() {
+  scheduleAuthError.value = null
+  scheduleAuthErrorKind.value = null
+}
+
+function clearScheduleValidationError() {
+  if (scheduleAuthErrorKind.value === 'validation') {
+    clearScheduleAuthError()
+  }
+}
+
+function resetScheduleModal() {
+  scheduleStep.value = 1
+  scheduleBusy.value = false
+  clearScheduleAuthError()
+  pendingScheduleTarget.value = ''
+  pendingScheduleSummary.value = ''
+}
+
+function advanceToScheduleAuth() {
   const poolNames = coreNodeOptions.value
     .map(opt => String((opt as { text?: string }).text ?? '').trim())
     .filter(Boolean)
-  const targetLabel = poolNames.length > 0 ? poolNames.join(', ') : 'All Core Pools'
+  pendingScheduleTarget.value = poolNames.length > 0 ? poolNames.join(', ') : 'All Stake Pools'
   const requestType = formLeaderLogs.value.requestType
   const isFuture = requestType === 'futureEpoch'
   const epochDesc = isFuture
     ? `Future epoch${liveEpoch.value != null ? ` (${liveEpoch.value + 1})` : ''}`
     : `Current epoch${liveEpoch.value != null ? ` (${liveEpoch.value})` : ''}`
   const poolCountDesc = poolNames.length > 0
-    ? `${poolNames.length} pool${poolNames.length === 1 ? '' : 's'}`
-    : 'active pools'
+    ? `${poolNames.length} stake pool${poolNames.length === 1 ? '' : 's'}`
+    : 'active stake pools'
+  pendingScheduleSummary.value = `${epochDesc} VRF slot schedule (${poolCountDesc})`
+  clearScheduleAuthError()
+  scheduleStep.value = 2
+}
 
-  await modalStore.requestConfirmation({
-    action: 'leader-logs',
-    actionLabel: 'Calculate Leader Logs',
-    targetLabel,
-    summaryLabel: 'Epoch Scope',
-    summaryValue: `${epochDesc} VRF slot schedule (${poolCountDesc})`,
-    summaryTone: 'cyan',
-    onAuthorize: async (password) => {
-      await store.requestLeaderLogs({
-        requestType,
-        spendingPassword: password
-      })
-      showLeaderLogs.value = false
-    }
-  })
+async function submitInlineScheduleAuth(rawPassword: string) {
+  if (scheduleBusy.value) return
+  if (rawPassword.trim().length === 0) {
+    scheduleAuthErrorKind.value = 'validation'
+    scheduleAuthError.value = 'Enter your spending password to continue.'
+    authStepRef.value?.focusInput()
+    return
+  }
+
+  scheduleBusy.value = true
+  clearScheduleAuthError()
+  try {
+    await store.requestLeaderLogs({
+      requestType: formLeaderLogs.value.requestType,
+      spendingPassword: rawPassword
+    })
+    showLeaderLogs.value = false
+    resetScheduleModal()
+  } catch (error) {
+    const classified = classifyAuthorizationError(error, '')
+    scheduleAuthErrorKind.value = classified.kind
+    scheduleAuthError.value = classified.message
+    authStepRef.value?.focusInput()
+  } finally {
+    scheduleBusy.value = false
+  }
+}
+
+function isStatusException(value: string): boolean {
+  return value === 'orphaned' || value === 'missed' || !['pending', 'forged', 'completed'].includes(value)
+}
+
+function blockExceptionPillClass(value: string): string {
+  return value === 'orphaned' ? 'jm-pill-amber' : 'jm-pill-rose'
+}
+
+function blockStatusTextClass(value: string): string {
+  switch (value) {
+    case 'forged': return 'jm-text-emerald'
+    case 'completed': return 'jm-text-cyan'
+    default: return 'text-secondary'
+  }
 }
 
 function blockIcon(value: string): [string, string] {
@@ -453,94 +603,74 @@ function blockIcon(value: string): [string, string] {
   }
 }
 
-function blockPillClass(value: string): string {
-  switch (value) {
-    case 'pending': return 'jm-pill-slate'
-    case 'forged': return 'jm-pill-emerald'
-    case 'orphaned': return 'jm-pill-amber'
-    case 'completed': return 'jm-pill-cyan'
-    case 'missed':
-    default: return 'jm-pill-rose'
-  }
-}
-
-function blockTooltip(value: string): string {
-  return startCase(value)
-}
-
 onMounted(() => {
   store.requestBlocks()
   store.requestNodes()
 })
 
 onUnmounted(() => {
-  modalStore.cancelIfAction('leader-logs')
+  resetScheduleModal()
 })
 </script>
 
 <style scoped>
-.jm-blocks-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin-block-end: 1rem;
-}
-
-.jm-block-stat-btn {
-  appearance: none;
-  text-align: left;
-  background: var(--jm-bg-surface);
-  border: 1px solid var(--jm-border-subtle);
-  border-radius: var(--jm-radius-md);
-  padding: 0.85rem 1rem;
-  cursor: pointer;
+.jm-blocks-toolbar {
   display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  transition: border-color 0.15s ease, transform 0.15s ease, background-color 0.15s ease;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-block-end: 1rem;
+  flex-wrap: wrap;
 }
 
-.jm-block-stat-btn:hover {
-  border-color: var(--jm-border-strong);
-  transform: translateY(-1px);
+.jm-blocks-selects {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
 }
 
-.jm-block-stat-btn.active {
-  border-color: var(--jm-cyan);
-  background: rgba(56, 189, 248, 0.08);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+.jm-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
-.jm-block-stat-label {
-  font-size: 0.73rem;
+.jm-inline-label {
+  font-size: 0.8rem;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  color: var(--jm-text-secondary);
+  white-space: nowrap;
+  margin: 0;
 }
 
-.jm-block-stat-val {
-  font-size: 1.4rem;
-  font-weight: 700;
+.jm-inline-select {
+  width: auto;
+  min-width: 130px;
+}
+
+.jm-blocks-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
 }
 
 .jm-dist-bar {
-  height: 10px;
-  border-radius: 99px;
+  width: 120px;
+  height: 8px;
+  border-radius: var(--jm-radius-pill);
   overflow: hidden;
   display: flex;
   gap: 2px;
   background: var(--jm-bg-input);
 }
 
-@media (max-width: 1080px) {
-  .jm-blocks-kpi-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 640px) {
-  .jm-blocks-kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.jm-block-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.84rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 </style>

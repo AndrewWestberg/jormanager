@@ -51,7 +51,7 @@
 
       <button
         type="button"
-        class="jm-reconnect-btn jm-mono"
+        class="jm-reconnect-btn"
         @click="handleReconnectNow"
       >
         <font-awesome-icon
@@ -167,10 +167,10 @@ onUnmounted(() => {
 .jm-conn-banner-icon {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.28);
-  color: #fbbf24;
+  border-radius: var(--jm-radius-sm);
+  background: var(--jm-amber-soft);
+  border: 1px solid var(--jm-border-amber);
+  color: var(--jm-amber);
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -189,7 +189,7 @@ onUnmounted(() => {
 
 .jm-conn-banner-headline {
   font-weight: 600;
-  color: #fcd34d;
+  color: var(--jm-amber-text);
 }
 
 .jm-conn-banner-detail {
@@ -197,7 +197,7 @@ onUnmounted(() => {
 }
 
 .jm-conn-banner-countdown {
-  color: #fcd34d;
+  color: var(--jm-amber-text);
   font-weight: 700;
 }
 
@@ -211,23 +211,23 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.42rem;
-  padding: 0.34rem 0.78rem;
-  border-radius: 7px;
-  border: 1px solid rgba(125, 211, 252, 0.5);
-  background: linear-gradient(180deg, #38bdf8, #0284c7);
-  color: #041320;
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  padding: 0.375rem 0.75rem;
+  border-radius: var(--jm-radius-sm);
+  border: 1px solid var(--jm-cyan);
+  background: var(--jm-cyan);
+  color: var(--jm-cyan-ink);
+  font-family: var(--jm-font-sans);
+  font-size: 0.8rem;
+  font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.26);
-  transition: filter 0.15s ease, transform 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .jm-reconnect-btn:hover {
-  filter: brightness(1.08);
+  background: var(--jm-cyan-hover);
+  border-color: var(--jm-cyan-hover);
 }
 
 .jm-conn-spin {

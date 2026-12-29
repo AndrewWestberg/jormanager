@@ -1,32 +1,26 @@
 <template>
   <div id="add_wallet">
     <div class="jm-page-header">
-      <div>
-        <h1 class="jm-page-title">
-          Create Wallet Entry
-        </h1>
-        <p class="jm-page-subtitle">
-          Add a watch-only address, payment wallet, stake account, or pledge-only entry
-        </p>
-      </div>
+      <h1 class="jm-page-title">
+        Add wallet
+      </h1>
       <BButton
-        variant="outline-secondary"
+        variant="secondary"
         @click="handleBack"
       >
         <font-awesome-icon
           :icon="['fas', 'arrow-left']"
-          class="me-1"
           aria-hidden="true"
         />
-        Back to Wallet
+        Back to wallet
       </BButton>
     </div>
 
     <div class="jm-card">
       <div class="p-4">
-        <div class="jm-sub-panel mb-3">
+        <div class="mb-4">
           <h2 class="jm-sub-panel-title">
-            1. Entry Identity &amp; Type
+            Wallet details
           </h2>
           <BFormGroup
             label="Name"
@@ -75,10 +69,10 @@
 
         <div
           v-if="formWallet.type === 'address' || formWallet.type === 'pledge'"
-          class="jm-sub-panel mb-3"
+          class="jm-section-divider mb-4"
         >
           <h2 class="jm-sub-panel-title">
-            2. Cardano Address
+            Cardano address
           </h2>
           <BFormGroup
             label="Address"
@@ -100,7 +94,7 @@
 
         <div
           v-if="formWallet.type != null && formWallet.type !== 'address'"
-          class="jm-sub-panel mb-3"
+          class="jm-section-divider mb-4"
         >
           <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
             <h2 class="jm-sub-panel-title mb-0">
@@ -201,7 +195,7 @@
             :disabled="submitting || !connected"
             @click="handleNext"
           >
-            Create Wallet Entry
+            Add wallet
           </BButton>
         </div>
       </div>
@@ -313,11 +307,11 @@ function handleFileUpload(event: Event, field: string) {
 
 function walletActionLabel(type: 'address' | 'payment' | 'stake' | 'pledge' | null): string {
   switch (type) {
-    case 'stake': return 'Create Stake Wallet'
-    case 'payment': return 'Create Payment Wallet'
-    case 'pledge': return 'Create Pledge Wallet'
-    case 'address': return 'Create Watch-Only Entry'
-    default: return 'Create Wallet Entry'
+    case 'stake': return 'Add stake wallet'
+    case 'payment': return 'Add payment wallet'
+    case 'pledge': return 'Add pledge wallet'
+    case 'address': return 'Add watch-only wallet'
+    default: return 'Add wallet'
   }
 }
 

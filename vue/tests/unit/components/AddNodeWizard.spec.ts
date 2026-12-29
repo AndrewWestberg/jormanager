@@ -99,7 +99,7 @@ describe('node file selection', () => {
     void state.onComplete()
     await flushPromises()
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Create Relay Node')
+    expect(modalStore.actionLabel).toBe('Create Relay')
     expect(modalStore.summaryValue).toContain('0.0.0.0:3001')
 
     const firstAttempt = modalStore.submitPassword('secret')
@@ -237,11 +237,11 @@ describe('node file selection', () => {
     const state = wrapper.vm as unknown as WizardState
     state.formNode.host = 1
     await nextTick()
-    expect(wrapper.find('[data-testid="wizard-sudo-status-badge"]').text()).toBe('NOPASSWD Sudo Ready')
+    expect(wrapper.find('[data-testid="wizard-sudo-status-badge"]').text()).toBe('Passwordless sudo')
 
     state.formNode.host = 2
     await nextTick()
-    expect(wrapper.find('[data-testid="wizard-sudo-status-badge"]').text()).toBe('Sudo Password Required')
+    expect(wrapper.find('[data-testid="wizard-sudo-status-badge"]').text()).toBe('Sudo password required')
     wrapper.unmount()
   })
 

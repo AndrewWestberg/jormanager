@@ -1,19 +1,13 @@
 <template>
   <div class="topology-page">
     <!-- Page Header -->
-    <div class="topology-header">
-      <div>
-        <h1 class="topology-title mb-1">
-          Node Topology
-        </h1>
-        <p class="topology-subtitle mb-0">
-          Interactive P2P network graph and live <span class="jm-mono">topology.json</span> management.
-        </p>
-      </div>
-      <div class="topology-header-actions">
+    <div class="jm-page-header">
+      <h1 class="jm-page-title">
+        Topology
+      </h1>
+      <div class="jm-action-group">
         <BButton
-          variant="outline-secondary"
-          size="sm"
+          variant="secondary"
           :disabled="loading"
           data-testid="topology-refresh-btn"
           @click="refreshTopology"
@@ -21,43 +15,36 @@
           <font-awesome-icon
             :icon="['fas', 'rotate']"
             :class="{ 'fa-spin': loading }"
-            class="me-1"
             aria-hidden="true"
           />
           Refresh
         </BButton>
         <BButton
-          variant="outline-secondary"
-          size="sm"
+          variant="secondary"
           :disabled="managedSnapshots.length < 2"
           data-testid="topology-link-nodes-btn"
           @click="openLinkNodesModal()"
         >
           <font-awesome-icon
             :icon="['fas', 'link']"
-            class="me-1"
             aria-hidden="true"
           />
-          + Link Nodes
+          Link nodes
         </BButton>
         <BButton
-          variant="outline-secondary"
-          size="sm"
+          variant="secondary"
           :disabled="managedSnapshots.length === 0"
           data-testid="topology-external-peer-btn"
           @click="openExternalPeerModal"
         >
           <font-awesome-icon
             :icon="['fas', 'plus']"
-            class="me-1"
             aria-hidden="true"
           />
-          + External Peer
+          Add external peer
         </BButton>
         <BButton
-          variant="warning"
-          size="sm"
-          class="topology-apply-btn"
+          :variant="pendingReloadNodes.length > 0 ? 'primary' : 'secondary'"
           :disabled="pendingReloadNodes.length === 0 || applying"
           data-testid="topology-apply-changes-btn"
           @click="requestApplyChanges"
@@ -65,10 +52,11 @@
           <font-awesome-icon
             :icon="['fas', 'rotate']"
             :class="{ 'fa-spin': applying }"
-            class="me-1"
             aria-hidden="true"
           />
-          Apply Changes ({{ pendingReloadNodes.length }} Pending)
+          Reload topology<template v-if="pendingReloadNodes.length > 0">
+            ({{ pendingReloadNodes.length }})
+          </template>
         </BButton>
       </div>
     </div>
@@ -112,15 +100,15 @@
           <div class="topology-legend">
             <span class="topology-legend-item">
               <span class="legend-dot legend-dot--cyan" />
-              Active P2P
+              Active peer
             </span>
             <span class="topology-legend-item">
               <span class="legend-dot legend-dot--amber" />
-              Dirty
+              Pending reload
             </span>
             <span class="topology-legend-item">
               <span class="legend-dot legend-dot--indigo" />
-              External Root
+              External root
             </span>
           </div>
 
@@ -135,29 +123,47 @@
             </span>
             <BButton
               size="sm"
-              variant="outline-light"
-              class="py-0 px-2"
+              variant="secondary"
               @click="linkSourceNodeId = null"
             >
               Cancel
             </BButton>
           </div>
 
-          <!-- Loading State -->
+          <!-- Single Layout-Matched Loading Skeleton -->
           <div
             v-if="loading && managedSnapshots.length === 0"
-            class="topology-empty-state"
+            class="topology-columns"
+            aria-busy="true"
+            aria-label="Loading topology"
           >
-            <font-awesome-icon
-              :icon="['fas', 'rotate']"
-              class="fa-spin mb-2 fs-4 text-info"
-              aria-hidden="true"
-            />
-            <div class="fw-semibold">
-              Fetching live topology over SSH…
-            </div>
-            <div class="small text-secondary">
-              Reading topology.json, PeerSharing config, and peer-snapshot.json from managed hosts.
+            <div
+              v-for="col in 3"
+              :key="col"
+              class="topology-column"
+            >
+              <div
+                class="jm-skeleton-block"
+                style="height: 14px; width: 45%;"
+              />
+              <div
+                v-for="card in 2"
+                :key="card"
+                class="jm-card p-3"
+              >
+                <div
+                  class="jm-skeleton-block mb-2"
+                  style="height: 14px; width: 40%;"
+                />
+                <div
+                  class="jm-skeleton-block mb-2"
+                  style="height: 20px; width: 70%;"
+                />
+                <div
+                  class="jm-skeleton-block"
+                  style="height: 14px; width: 55%;"
+                />
+              </div>
             </div>
           </div>
 
@@ -172,10 +178,10 @@
               aria-hidden="true"
             />
             <div class="fw-semibold">
-              No managed core or relay nodes found
+              No managed Block Producers or Relays found
             </div>
             <div class="small text-secondary">
-              Create a core or relay node on the Nodes page to manage P2P topology.
+              Add a Block Producer or Relay on the Nodes screen to configure peer topology.
             </div>
           </div>
 
@@ -199,7 +205,7 @@
               >
                 <path
                   d="M 0 1 L 10 5 L 0 9 z"
-                  fill="#38bdf8"
+                  fill="var(--jm-cyan)"
                 />
               </marker>
               <marker
@@ -213,7 +219,7 @@
               >
                 <path
                   d="M 0 1 L 10 5 L 0 9 z"
-                  fill="#f59e0b"
+                  fill="var(--jm-amber)"
                 />
               </marker>
               <marker
@@ -227,7 +233,7 @@
               >
                 <path
                   d="M 0 1 L 10 5 L 0 9 z"
-                  fill="#818cf8"
+                  fill="var(--jm-indigo)"
                 />
               </marker>
             </defs>
@@ -252,7 +258,7 @@
                   :width="edge.labelWidth"
                   height="20"
                   rx="10"
-                  fill="#0b1120"
+                  fill="var(--jm-bg-input)"
                   :stroke="edge.stroke"
                   stroke-width="1"
                   stroke-opacity="0.7"
@@ -260,7 +266,7 @@
                 <text
                   text-anchor="middle"
                   dominant-baseline="central"
-                  fill="#e2e8f0"
+                  fill="var(--jm-text-primary)"
                   font-size="10"
                   class="jm-mono"
                 >
@@ -275,7 +281,7 @@
             v-if="managedSnapshots.length > 0"
             class="topology-columns"
           >
-            <!-- Column 1: Block Producers (Core) -->
+            <!-- Column 1: Block Producers -->
             <div class="topology-column">
               <div class="topology-column-label">
                 Block Producers
@@ -294,10 +300,11 @@
               >
                 <div class="topology-card-top">
                   <span class="topology-role-tag topology-role-tag--core">
-                    BLOCK PRODUCER
+                    Block Producer
                   </span>
                   <span
-                    class="topology-status-pill"
+                    v-if="isStatusException(snap)"
+                    class="jm-pill"
                     :class="statusBadgeClass(snap)"
                   >
                     {{ statusBadgeText(snap) }}
@@ -306,7 +313,8 @@
                 <div class="topology-node-name">
                   <span
                     class="topology-color-dot"
-                    :style="{ backgroundColor: snap.color || '#38bdf8' }"
+                    :style="{ backgroundColor: snap.color || 'var(--jm-cyan)' }"
+                    aria-hidden="true"
                   />
                   {{ snap.nodeName }}
                 </div>
@@ -314,18 +322,18 @@
                   {{ snap.hostname }}:{{ snap.port }}
                 </div>
                 <div class="topology-node-meta">
-                  <span class="topology-meta-chip">
-                    PeerSharing: {{ formatPeerSharing(snap.configPeerSharing) }}
+                  <span class="topology-meta-plain">
+                    PeerSharing {{ formatPeerSharing(snap.configPeerSharing) }}
                   </span>
                   <span
                     v-if="snap.dbHashMismatch"
-                    class="topology-meta-chip topology-meta-chip--amber"
+                    class="jm-pill jm-pill-amber"
                   >
                     DB Drift
                   </span>
                   <span
                     v-if="snap.relayDrift.length > 0"
-                    class="topology-meta-chip topology-meta-chip--amber"
+                    class="jm-pill jm-pill-amber"
                   >
                     Relay Drift ({{ snap.relayDrift.length }})
                   </span>
@@ -337,9 +345,9 @@
                   <span
                     v-for="pool in snap.childPools"
                     :key="pool.id"
-                    class="topology-pool-badge jm-mono"
+                    class="small jm-text-indigo"
                   >
-                    Pool: {{ pool.name }}
+                    Stake Pool: <span class="jm-mono">{{ pool.name }}</span>
                   </span>
                 </div>
                 <div class="topology-card-footer">
@@ -353,7 +361,7 @@
                       class="me-1"
                       aria-hidden="true"
                     />
-                    Link Peer
+                    Link peer
                   </button>
                   <span
                     v-if="hasUnsavedDraft(snap.nodeId)"
@@ -367,14 +375,14 @@
                 v-if="coreSnapshots.length === 0"
                 class="topology-column-empty"
               >
-                No core nodes
+                No Block Producers
               </div>
             </div>
 
             <!-- Column 2: Relays -->
             <div class="topology-column">
               <div class="topology-column-label">
-                Managed Relays
+                Relays
               </div>
               <div
                 v-for="snap in relaySnapshots"
@@ -390,10 +398,11 @@
               >
                 <div class="topology-card-top">
                   <span class="topology-role-tag topology-role-tag--relay">
-                    RELAY
+                    Relay
                   </span>
                   <span
-                    class="topology-status-pill"
+                    v-if="isStatusException(snap)"
+                    class="jm-pill"
                     :class="statusBadgeClass(snap)"
                   >
                     {{ statusBadgeText(snap) }}
@@ -402,7 +411,8 @@
                 <div class="topology-node-name">
                   <span
                     class="topology-color-dot"
-                    :style="{ backgroundColor: snap.color || '#818cf8' }"
+                    :style="{ backgroundColor: snap.color || 'var(--jm-indigo)' }"
+                    aria-hidden="true"
                   />
                   {{ snap.nodeName }}
                 </div>
@@ -410,12 +420,12 @@
                   {{ snap.hostname }}:{{ snap.port }}
                 </div>
                 <div class="topology-node-meta">
-                  <span class="topology-meta-chip">
-                    PeerSharing: {{ formatPeerSharing(snap.configPeerSharing) }}
+                  <span class="topology-meta-plain">
+                    PeerSharing {{ formatPeerSharing(snap.configPeerSharing) }}
                   </span>
                   <span
                     v-if="snap.dbHashMismatch"
-                    class="topology-meta-chip topology-meta-chip--amber"
+                    class="jm-pill jm-pill-amber"
                   >
                     DB Drift
                   </span>
@@ -431,7 +441,7 @@
                       class="me-1"
                       aria-hidden="true"
                     />
-                    Link Peer
+                    Link peer
                   </button>
                   <span
                     v-if="hasUnsavedDraft(snap.nodeId)"
@@ -445,7 +455,7 @@
                 v-if="relaySnapshots.length === 0"
                 class="topology-column-empty"
               >
-                No relay nodes
+                No Relays
               </div>
             </div>
 
@@ -514,16 +524,18 @@
         <template v-if="selectedSnapshot && selectedDraft">
           <div class="topology-inspector-header">
             <div class="min-w-0">
-              <div class="topology-inspector-title jm-mono text-truncate">
-                {{ selectedSnapshot.nodeName }} · topology.json
+              <div class="topology-inspector-title text-truncate">
+                <span class="jm-mono">{{ selectedSnapshot.nodeName }}</span>
+                <span class="topology-inspector-file jm-mono ms-2">topology.json</span>
               </div>
-              <div class="topology-inspector-sub jm-mono">
-                {{ selectedSnapshot.hostname }}:{{ selectedSnapshot.port }}
-                · {{ selectedSnapshot.nodeType }}
+              <div class="topology-inspector-sub">
+                <span class="jm-mono">{{ selectedSnapshot.hostname }}:{{ selectedSnapshot.port }}</span>
+                <span class="ms-2">{{ formatNodeRole(selectedSnapshot.nodeType) }}</span>
               </div>
             </div>
             <span
-              class="topology-status-pill flex-shrink-0"
+              v-if="isStatusException(selectedSnapshot)"
+              class="jm-pill flex-shrink-0"
               :class="statusBadgeClass(selectedSnapshot)"
             >
               {{ statusBadgeText(selectedSnapshot) }}
@@ -535,25 +547,25 @@
             <div class="topology-telemetry-grid mb-3">
               <div class="topology-telemetry-cell">
                 <span class="topology-telemetry-label">Source</span>
-                <span class="topology-telemetry-value jm-mono">
+                <span class="topology-telemetry-value">
                   {{ formatSourceLabel(selectedSnapshot.source) }}
                 </span>
               </div>
               <div class="topology-telemetry-cell">
                 <span class="topology-telemetry-label">PeerSharing</span>
-                <span class="topology-telemetry-value jm-mono">
+                <span class="topology-telemetry-value">
                   {{ formatPeerSharing(selectedSnapshot.configPeerSharing) }}
                 </span>
               </div>
               <div class="topology-telemetry-cell">
                 <span class="topology-telemetry-label">Peer Snapshot</span>
-                <span class="topology-telemetry-value jm-mono">
+                <span class="topology-telemetry-value">
                   {{
                     selectedSnapshot.peerSnapshotPresent === true
                       ? 'Present'
                       : selectedSnapshot.peerSnapshotPresent === false
                         ? 'Missing'
-                        : 'N/A'
+                        : '—'
                   }}
                 </span>
               </div>
@@ -614,22 +626,34 @@
                 </div>
                 <BButton
                   size="sm"
-                  variant="outline-warning"
-                  class="flex-shrink-0 py-0 px-2"
+                  variant="secondary"
+                  class="flex-shrink-0"
                   @click="addDriftedRelaysToLocalRoots"
                 >
-                  Add
+                  Add missing relays
                 </BButton>
               </div>
             </div>
 
-            <!-- useLedgerAfterSlot -->
+            <!-- useLedgerAfterSlot (literal cardano-node JSON key kept per user preference; hint in tooltip) -->
             <div class="topology-section mb-3">
               <label
                 for="useLedgerAfterSlotInput"
                 class="topology-section-label"
               >
                 useLedgerAfterSlot
+                <span
+                  v-b-tooltip.hover.top="'Set to -1 on Block Producers; a non-negative slot enables ledger peers.'"
+                  class="jm-help-tip"
+                  tabindex="0"
+                  role="img"
+                  aria-label="Set to -1 on Block Producers; a non-negative slot enables ledger peers"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'circle-question']"
+                    aria-hidden="true"
+                  />
+                </span>
               </label>
               <BFormInput
                 id="useLedgerAfterSlotInput"
@@ -641,9 +665,6 @@
                 data-testid="topology-use-ledger-input"
                 @update:model-value="updateUseLedgerAfterSlot"
               />
-              <div class="form-text text-secondary small">
-                Set to <span class="jm-mono">-1</span> on block producers; non-negative slot enables ledger peers.
-              </div>
             </div>
 
             <!-- localRoots -->
@@ -1050,37 +1071,55 @@
           <!-- Sticky Inspector Footer -->
           <div class="topology-inspector-footer">
             <BButton
-              variant="outline-secondary"
+              variant="secondary"
               size="sm"
               data-testid="topology-view-json-btn"
               @click="showJsonModal = true"
             >
               <font-awesome-icon
                 :icon="['fas', 'eye']"
-                class="me-1"
                 aria-hidden="true"
               />
               View JSON
             </BButton>
             <BButton
-              variant="info"
+              :variant="pendingReloadNodes.length > 0 ? 'secondary' : 'primary'"
               size="sm"
-              class="flex-grow-1 fw-semibold"
+              class="flex-grow-1"
               :disabled="saving || validationErrors.length > 0"
               data-testid="topology-save-btn"
               @click="requestSaveTopology"
             >
-              {{ saving ? 'Saving…' : 'Save Topology' }}
+              {{ saving ? 'Saving…' : 'Save topology' }}
             </BButton>
           </div>
         </template>
+
+        <div
+          v-else-if="loading && managedSnapshots.length === 0"
+          class="p-4"
+          aria-busy="true"
+        >
+          <div
+            class="jm-skeleton-block mb-3"
+            style="height: 20px; width: 60%;"
+          />
+          <div
+            class="jm-skeleton-block mb-3"
+            style="height: 54px; width: 100%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 180px; width: 100%;"
+          />
+        </div>
 
         <div
           v-else
           class="topology-empty-state"
         >
           <div class="small text-secondary">
-            Select a managed core or relay node to inspect and edit its <span class="jm-mono">topology.json</span>.
+            Select a Block Producer or Relay to edit its <span class="jm-mono">topology.json</span>.
           </div>
         </div>
       </aside>
@@ -1150,11 +1189,11 @@
           Cancel
         </BButton>
         <BButton
-          variant="info"
+          variant="primary"
           data-testid="confirm-link-nodes-btn"
           @click="confirmLinkNodes"
         >
-          Add Link to Draft
+          Add peer link
         </BButton>
       </div>
     </BModal>
@@ -1226,11 +1265,11 @@
           Cancel
         </BButton>
         <BButton
-          variant="info"
+          variant="primary"
           data-testid="confirm-external-peer-btn"
           @click="confirmAddExternalPeer"
         >
-          Add Peer
+          Add external peer
         </BButton>
       </div>
     </BModal>
@@ -1238,7 +1277,7 @@
     <!-- View JSON & Diff Modal -->
     <BModal
       v-model="showJsonModal"
-      :title="`${selectedSnapshot?.nodeName ?? 'Node'} · topology.json`"
+      :title="`${selectedSnapshot?.nodeName ?? 'Node'} topology.json`"
       size="lg"
       no-footer
     >
@@ -1316,7 +1355,6 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import {
   BButton,
@@ -1327,6 +1365,7 @@ import {
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
+import { useQueryState } from '@/composables/useQueryState'
 import { generateUUID } from '@/utils/filters'
 import {
   computeJsonDiff,
@@ -1364,7 +1403,6 @@ interface RenderedEdge {
   labelWidth: number
 }
 
-const route = useRoute()
 const store = useJorManagerStore()
 const modalStore = useSpendingPasswordModalStore()
 const { topologySnapshots, connected } = storeToRefs(store)
@@ -1374,7 +1412,13 @@ const loadError = ref<string | null>(null)
 const saving = ref(false)
 const applying = ref(false)
 
-const selectedNodeId = ref<number | null>(null)
+const selectedNodeId = useQueryState<number | null>('nodeId', {
+  defaultValue: null,
+  parse: (raw) => {
+    const num = Number(raw)
+    return Number.isFinite(num) ? num : null
+  }
+})
 const drafts = ref<Record<number, TopologyDocument>>({})
 const dirtyDraftIds = ref<Set<number>>(new Set())
 const showBootstrapPeers = ref(false)
@@ -1430,10 +1474,14 @@ const pendingReloadNodes = computed(() =>
   managedSnapshots.value.filter((snap) => snap.dirty)
 )
 
+function formatNodeRole(type: string): string {
+  return type === 'core' ? 'Block Producer' : 'Relay'
+}
+
 const managedNodeOptions = computed(() =>
   managedSnapshots.value.map((snap) => ({
     value: snap.nodeId,
-    text: `${snap.nodeName} (${snap.nodeType} · ${snap.hostname}:${snap.port})`
+    text: `${snap.nodeName} (${formatNodeRole(snap.nodeType)}, ${snap.hostname}:${snap.port})`
   }))
 )
 
@@ -1631,7 +1679,7 @@ const renderedEdges = computed<RenderedEdge[]>(() => {
     const labelX = (startX + endX) / 2
     const labelY = (startY + endY) / 2 + curveOffset * 0.4
     const stroke =
-      kind === 'dirty' ? '#f59e0b' : kind === 'external' ? '#818cf8' : '#38bdf8'
+      kind === 'dirty' ? 'var(--jm-amber)' : kind === 'external' ? 'var(--jm-indigo)' : 'var(--jm-cyan)'
     const marker =
       kind === 'dirty' ? 'arrow-amber' : kind === 'external' ? 'arrow-indigo' : 'arrow-cyan'
 
@@ -1666,7 +1714,7 @@ const renderedEdges = computed<RenderedEdge[]>(() => {
             `managed-${snap.nodeId}-${target.nodeId}-${ap.port}`,
             `node-${snap.nodeId}`,
             `node-${target.nodeId}`,
-            `:${ap.port} · V${group.valency}`,
+            `:${ap.port} (V${group.valency})`,
             edgeKind,
             isSelected || selectedNodeId.value === target.nodeId,
             curve
@@ -1681,7 +1729,7 @@ const renderedEdges = computed<RenderedEdge[]>(() => {
               `ext-${snap.nodeId}-${extKey}`,
               `node-${snap.nodeId}`,
               extKey,
-              `:${ap.port} · Valency ${group.valency}`,
+              `:${ap.port} (V${group.valency})`,
               'external',
               isSelected
             )
@@ -1699,8 +1747,8 @@ const renderedEdges = computed<RenderedEdge[]>(() => {
       const firstPort = group.accessPoints[0]?.port ?? 3001
       const label =
         group.valency != null
-          ? `:${firstPort} · V${group.valency}`
-          : `:${firstPort} · Public`
+          ? `:${firstPort} (V${group.valency})`
+          : `:${firstPort} (Public)`
       pushEdge(
         `pub-${snap.nodeId}-${extKey}`,
         `node-${snap.nodeId}`,
@@ -1721,7 +1769,7 @@ const renderedEdges = computed<RenderedEdge[]>(() => {
           `boot-${snap.nodeId}-${extKey}`,
           `node-${snap.nodeId}`,
           extKey,
-          `:${doc.bootstrapPeers[0].port} · Bootstrap`,
+          `:${doc.bootstrapPeers[0].port} (Bootstrap)`,
           'external',
           isSelected
         )
@@ -1742,10 +1790,7 @@ function syncDraftsFromSnapshots(snapshots: NodeTopologySnapshot[]) {
   }
   drafts.value = nextDrafts
 
-  const queryNodeId = Number(route.query.nodeId)
-  if (Number.isFinite(queryNodeId) && snapshots.some((s) => s.nodeId === queryNodeId)) {
-    selectedNodeId.value = queryNodeId
-  } else if (
+  if (
     selectedNodeId.value === null ||
     !snapshots.some((s) => s.nodeId === selectedNodeId.value)
   ) {
@@ -1793,9 +1838,20 @@ function nodeCardClasses(snap: NodeTopologySnapshot) {
   }
 }
 
+function isStatusException(snap: NodeTopologySnapshot): boolean {
+  return (
+    snap.source === 'unreachable' ||
+    snap.dirty ||
+    hasUnsavedDraft(snap.nodeId) ||
+    snap.source === 'missing_remote' ||
+    snap.dbHashMismatch ||
+    snap.relayDrift.length > 0
+  )
+}
+
 function statusBadgeText(snap: NodeTopologySnapshot): string {
-  if (snap.source === 'unreachable') return 'Unreachable'
-  if (snap.dirty) return 'Dirty'
+  if (snap.source === 'unreachable') return 'Offline'
+  if (snap.dirty) return 'Pending Reload'
   if (hasUnsavedDraft(snap.nodeId)) return 'Draft'
   if (snap.source === 'missing_remote') return 'Missing'
   if (snap.dbHashMismatch || snap.relayDrift.length > 0) return 'Drift'
@@ -1803,11 +1859,11 @@ function statusBadgeText(snap: NodeTopologySnapshot): string {
 }
 
 function statusBadgeClass(snap: NodeTopologySnapshot): string {
-  if (snap.source === 'unreachable') return 'topology-status-pill--rose'
+  if (snap.source === 'unreachable') return 'jm-pill-rose'
   if (snap.dirty || hasUnsavedDraft(snap.nodeId) || snap.source === 'missing_remote' || snap.dbHashMismatch || snap.relayDrift.length > 0) {
-    return 'topology-status-pill--amber'
+    return 'jm-pill-amber'
   }
-  return 'topology-status-pill--emerald'
+  return 'jm-pill-emerald'
 }
 
 function formatPeerSharing(value?: boolean | null): string {
@@ -2119,10 +2175,10 @@ function requestSaveTopology() {
 
   modalStore.requestConfirmation({
     action: 'save-topology',
-    actionLabel: 'Save topology.json',
+    actionLabel: 'Save topology',
     targetLabel: `${snap.nodeName} (${snap.hostname})`,
-    summaryLabel: 'Write Mode',
-    summaryValue: 'Atomic SSH write (marks Dirty for SIGHUP)',
+    summaryLabel: 'Write mode',
+    summaryValue: 'Atomic SSH write (marks pending reload)',
     summaryTone: 'amber',
     onAuthorize: async (spendingPassword: string) => {
       saving.value = true
@@ -2148,10 +2204,10 @@ function requestApplyChanges() {
 
   modalStore.requestConfirmation({
     action: 'apply-topology-sighup',
-    actionLabel: 'Apply Changes (SIGHUP)',
+    actionLabel: 'Reload topology',
     targetLabel: dirtyNodes.map((n) => n.nodeName).join(', '),
-    summaryLabel: 'Reload Signal',
-    summaryValue: `kill -HUP on ${dirtyNodes.length} node(s) (no restart)`,
+    summaryLabel: 'Reload scope',
+    summaryValue: `Reload topology on ${dirtyNodes.length} node(s) without restarting`,
     summaryTone: 'amber',
     onAuthorize: async (spendingPassword: string) => {
       applying.value = true
@@ -2205,48 +2261,13 @@ onUnmounted(() => {
 
 <style scoped>
 .topology-page {
-  padding: 1.5rem 1.75rem 2rem;
-  max-width: 1680px;
-  margin: 0 auto;
-}
-
-.topology-header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.topology-title {
-  font-size: 1.5rem;
-  font-weight: 700;
-  color: var(--jm-text-primary, #f1f5f9);
-  letter-spacing: -0.02em;
-}
-
-.topology-subtitle {
-  font-size: 0.875rem;
-  color: var(--jm-text-secondary, #94a3b8);
-}
-
-.topology-header-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.topology-apply-btn {
-  font-weight: 600;
-  box-shadow: 0 0 18px rgba(245, 158, 11, 0.28);
+  width: 100%;
 }
 
 .topology-split {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(340px, 1fr);
-  gap: 1.25rem;
+  gap: 1rem;
   align-items: start;
 }
 
@@ -2258,21 +2279,21 @@ onUnmounted(() => {
 
 /* Canvas Panel */
 .topology-canvas-panel {
-  border-radius: 12px;
-  border: 1px solid var(--jm-border, rgba(148, 163, 184, 0.14));
-  background: var(--jm-bg-canvas, #080c14);
+  border-radius: var(--jm-radius-lg);
+  border: 1px solid var(--jm-border-subtle);
+  background: var(--jm-bg-canvas);
   overflow: hidden;
 }
 
 .topology-canvas {
   position: relative;
-  min-height: 620px;
-  padding: 3.75rem 1.5rem 2rem;
+  min-height: 600px;
+  padding: 3.5rem 1.5rem 2rem;
   overflow-x: auto;
 }
 
 .bg-graph-grid {
-  background-color: #080c14;
+  background-color: var(--jm-bg-canvas);
   background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
   background-size: 24px 24px;
 }
@@ -2286,17 +2307,17 @@ onUnmounted(() => {
   align-items: center;
   gap: 1rem;
   padding: 0.375rem 0.75rem;
-  border-radius: 999px;
+  border-radius: var(--jm-radius-pill);
   background: rgba(15, 22, 36, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--jm-border-subtle);
   font-size: 0.75rem;
-  color: #cbd5e1;
+  color: var(--jm-text-slate);
 }
 
 .topology-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.375rem;
 }
 
 .legend-dot {
@@ -2306,18 +2327,15 @@ onUnmounted(() => {
 }
 
 .legend-dot--cyan {
-  background: #38bdf8;
-  box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+  background: var(--jm-cyan);
 }
 
 .legend-dot--amber {
-  background: #f59e0b;
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
+  background: var(--jm-amber);
 }
 
 .legend-dot--indigo {
-  background: #818cf8;
-  box-shadow: 0 0 8px rgba(129, 140, 248, 0.65);
+  background: var(--jm-indigo);
 }
 
 .topology-link-banner {
@@ -2328,11 +2346,11 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.4rem 0.8rem;
-  border-radius: 8px;
-  background: rgba(56, 189, 248, 0.18);
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  color: #e0f2fe;
+  padding: 0.375rem 0.75rem;
+  border-radius: var(--jm-radius-sm);
+  background: var(--jm-cyan-soft);
+  border: 1px solid var(--jm-border-accent);
+  color: var(--jm-text-primary);
   font-size: 0.8rem;
 }
 
@@ -2348,7 +2366,7 @@ onUnmounted(() => {
   z-index: 2;
   display: grid;
   grid-template-columns: repeat(3, minmax(190px, 1fr));
-  gap: 5rem;
+  gap: 4.5rem;
   align-items: start;
 }
 
@@ -2359,57 +2377,57 @@ onUnmounted(() => {
 }
 
 .topology-column-label {
-  font-size: 0.7rem;
-  font-weight: 700;
+  font-size: 0.72rem;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: #64748b;
-  margin-bottom: 0.15rem;
+  color: var(--jm-text-muted);
+  margin-bottom: 0.25rem;
 }
 
 .topology-column-empty {
-  border: 1px dashed rgba(148, 163, 184, 0.18);
-  border-radius: 10px;
+  border: 1px dashed var(--jm-border-subtle);
+  border-radius: var(--jm-radius-md);
   padding: 1.25rem 1rem;
   text-align: center;
   font-size: 0.8rem;
-  color: #64748b;
+  color: var(--jm-text-muted);
 }
 
 .topology-node-card {
-  border-radius: 12px;
+  border-radius: var(--jm-radius-md);
   background: rgba(15, 22, 36, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  padding: 0.9rem 1rem;
+  border: 1px solid var(--jm-border-subtle);
+  padding: 0.875rem 1rem;
   cursor: pointer;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
 .topology-node-card:hover {
-  border-color: rgba(56, 189, 248, 0.5);
+  border-color: var(--jm-border-accent);
   transform: translateY(-1px);
 }
 
 .topology-node-card--selected {
-  border-color: #38bdf8;
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.55), 0 10px 24px rgba(8, 12, 20, 0.55);
+  border-color: var(--jm-cyan);
+  box-shadow: 0 0 0 1px var(--jm-border-accent), var(--jm-shadow-card);
 }
 
 .topology-node-card--dirty {
-  border-color: rgba(245, 158, 11, 0.65);
+  border-color: var(--jm-border-amber);
 }
 
 .topology-node-card--dirty.topology-node-card--selected {
-  border-color: #f59e0b;
-  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.65), 0 10px 24px rgba(8, 12, 20, 0.55);
+  border-color: var(--jm-amber);
+  box-shadow: 0 0 0 1px var(--jm-border-amber), var(--jm-shadow-card);
 }
 
 .topology-node-card--unreachable {
-  border-color: rgba(244, 63, 94, 0.65);
+  border-color: var(--jm-border-rose);
 }
 
 .topology-node-card--link-source {
-  box-shadow: 0 0 0 2px #38bdf8, 0 0 20px rgba(56, 189, 248, 0.4);
+  box-shadow: 0 0 0 2px var(--jm-cyan);
 }
 
 .topology-card-top {
@@ -2417,60 +2435,35 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   gap: 0.5rem;
-  margin-bottom: 0.45rem;
+  margin-bottom: 0.4rem;
 }
 
 .topology-role-tag {
-  font-size: 0.65rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
 .topology-role-tag--core {
-  color: #38bdf8;
+  color: var(--jm-emerald-text);
 }
 
 .topology-role-tag--relay {
-  color: #a5b4fc;
+  color: var(--jm-text-secondary);
 }
 
 .topology-role-tag--external {
-  color: #818cf8;
-}
-
-.topology-status-pill {
-  font-size: 0.68rem;
-  font-weight: 600;
-  padding: 0.15rem 0.5rem;
-  border-radius: 999px;
-}
-
-.topology-status-pill--emerald {
-  background: rgba(16, 185, 129, 0.15);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.35);
-}
-
-.topology-status-pill--amber {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.4);
-}
-
-.topology-status-pill--rose {
-  background: rgba(244, 63, 94, 0.16);
-  color: #fb7185;
-  border: 1px solid rgba(244, 63, 94, 0.4);
+  color: var(--jm-indigo-text);
 }
 
 .topology-node-name {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  font-size: 1rem;
+  font-size: 0.98rem;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--jm-text-primary);
 }
 
 .topology-color-dot {
@@ -2482,107 +2475,86 @@ onUnmounted(() => {
 
 .topology-node-endpoint {
   font-size: 0.78rem;
-  color: #94a3b8;
+  color: var(--jm-text-secondary);
   margin-top: 0.15rem;
 }
 
 .topology-node-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
-  margin-top: 0.55rem;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
 }
 
-.topology-meta-chip {
-  font-size: 0.68rem;
-  padding: 0.12rem 0.45rem;
-  border-radius: 6px;
-  background: rgba(30, 41, 59, 0.9);
-  color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-}
-
-.topology-meta-chip--amber {
-  background: rgba(245, 158, 11, 0.12);
-  color: #fcd34d;
-  border-color: rgba(245, 158, 11, 0.3);
+.topology-meta-plain {
+  font-size: 0.74rem;
+  color: var(--jm-text-secondary);
 }
 
 .topology-child-pools {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
-  margin-top: 0.55rem;
-}
-
-.topology-pool-badge {
-  font-size: 0.7rem;
-  padding: 0.15rem 0.5rem;
-  border-radius: 6px;
-  background: rgba(129, 140, 248, 0.15);
-  color: #c7d2fe;
-  border: 1px solid rgba(129, 140, 248, 0.35);
+  gap: 0.375rem;
+  margin-top: 0.5rem;
 }
 
 .topology-card-footer {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 0.65rem;
+  margin-top: 0.625rem;
   padding-top: 0.5rem;
-  border-top: 1px solid rgba(148, 163, 184, 0.1);
+  border-top: 1px solid var(--jm-border-subtle);
 }
 
 .topology-quick-link-btn {
   border: none;
   background: transparent;
-  color: #38bdf8;
-  font-size: 0.74rem;
+  color: var(--jm-cyan-text);
+  font-size: 0.76rem;
   font-weight: 600;
   padding: 0;
   cursor: pointer;
 }
 
 .topology-quick-link-btn:hover {
-  color: #7dd3fc;
+  color: var(--jm-cyan);
 }
 
 .topology-unsaved-tag {
-  font-size: 0.68rem;
-  color: #fbbf24;
+  font-size: 0.72rem;
+  color: var(--jm-amber-text);
 }
 
 .topology-external-card {
-  border-radius: 12px;
+  border-radius: var(--jm-radius-md);
   background: rgba(15, 22, 36, 0.72);
-  border: 1px dashed rgba(129, 140, 248, 0.45);
+  border: 1px dashed var(--jm-border-indigo);
   padding: 0.85rem 0.95rem;
 }
 
 .topology-external-card--active {
-  border-color: #818cf8;
-  background: rgba(30, 27, 75, 0.38);
+  border-color: var(--jm-indigo);
+  background: var(--jm-indigo-soft);
 }
 
 .topology-external-title {
   font-size: 0.82rem;
   font-weight: 600;
-  color: #e2e8f0;
+  color: var(--jm-text-primary);
   word-break: break-all;
 }
 
 .topology-external-endpoints {
   margin-top: 0.35rem;
   font-size: 0.72rem;
-  color: #94a3b8;
+  color: var(--jm-text-secondary);
 }
 
 .topology-valency-chip {
-  font-size: 0.68rem;
-  color: #c7d2fe;
-  background: rgba(129, 140, 248, 0.15);
-  padding: 0.1rem 0.45rem;
-  border-radius: 6px;
+  font-size: 0.7rem;
+  color: var(--jm-indigo-text);
 }
 
 .topology-empty-state {
@@ -2597,13 +2569,14 @@ onUnmounted(() => {
 
 /* Inspector Panel */
 .topology-inspector-panel {
-  border-radius: 12px;
-  border: 1px solid var(--jm-border, rgba(148, 163, 184, 0.14));
-  background: var(--jm-bg-surface, #0f1624);
+  border-radius: var(--jm-radius-lg);
+  border: 1px solid var(--jm-border-subtle);
+  background: var(--jm-bg-surface);
   display: flex;
   flex-direction: column;
   max-height: 760px;
   overflow: hidden;
+  box-shadow: var(--jm-shadow-card);
 }
 
 .topology-inspector-header {
@@ -2611,25 +2584,31 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: flex-start;
   gap: 0.75rem;
-  padding: 1rem 1.15rem;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-  background: var(--jm-bg-elevated, #151e30);
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--jm-border-subtle);
+  background: var(--jm-bg-elevated);
 }
 
 .topology-inspector-title {
   font-size: 0.95rem;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--jm-text-primary);
+}
+
+.topology-inspector-file {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--jm-text-muted);
 }
 
 .topology-inspector-sub {
-  font-size: 0.75rem;
-  color: #94a3b8;
-  margin-top: 0.15rem;
+  font-size: 0.76rem;
+  color: var(--jm-text-secondary);
+  margin-top: 0.2rem;
 }
 
 .topology-inspector-body {
-  padding: 1rem 1.15rem;
+  padding: 1rem 1.25rem;
   overflow-y: auto;
   flex: 1 1 auto;
 }
@@ -2637,10 +2616,10 @@ onUnmounted(() => {
 .topology-inspector-footer {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
-  padding: 0.85rem 1.15rem;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
-  background: var(--jm-bg-elevated, #151e30);
+  gap: 0.5rem;
+  padding: 0.875rem 1.25rem;
+  border-top: 1px solid var(--jm-border-subtle);
+  background: var(--jm-bg-elevated);
 }
 
 .topology-telemetry-grid {
@@ -2650,26 +2629,25 @@ onUnmounted(() => {
 }
 
 .topology-telemetry-cell {
-  border-radius: 8px;
-  background: rgba(8, 12, 20, 0.65);
-  border: 1px solid rgba(148, 163, 184, 0.12);
-  padding: 0.45rem 0.6rem;
+  border-radius: var(--jm-radius-sm);
+  background: var(--jm-bg-input);
+  padding: 0.5rem 0.625rem;
   display: flex;
   flex-direction: column;
 }
 
 .topology-telemetry-label {
-  font-size: 0.65rem;
+  font-size: 0.68rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #64748b;
+  color: var(--jm-text-muted);
 }
 
 .topology-telemetry-value {
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 600;
-  color: #e2e8f0;
-  margin-top: 0.1rem;
+  color: var(--jm-text-primary);
+  margin-top: 0.15rem;
 }
 
 .topology-section-header {
@@ -2682,28 +2660,25 @@ onUnmounted(() => {
 .topology-section-label {
   display: block;
   font-size: 0.76rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: #cbd5e1;
-  margin-bottom: 0.35rem;
+  font-weight: 600;
+  color: var(--jm-text-slate);
+  margin-bottom: 0.375rem;
 }
 
 .topology-empty-box {
-  border: 1px dashed rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
-  padding: 0.65rem;
+  border: 1px dashed var(--jm-border-subtle);
+  border-radius: var(--jm-radius-sm);
+  padding: 0.625rem;
   font-size: 0.78rem;
-  color: #64748b;
+  color: var(--jm-text-muted);
   text-align: center;
 }
 
 .topology-group-card {
-  border-radius: 10px;
-  background: rgba(8, 12, 20, 0.55);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: var(--jm-radius-sm);
+  background: var(--jm-bg-input);
   padding: 0.75rem;
-  margin-bottom: 0.65rem;
+  margin-bottom: 0.625rem;
 }
 
 .topology-group-header {
@@ -2737,8 +2712,8 @@ onUnmounted(() => {
 
 .topology-mini-label {
   display: block;
-  font-size: 0.68rem;
-  color: #94a3b8;
+  font-size: 0.7rem;
+  color: var(--jm-text-secondary);
   margin-bottom: 0.2rem;
 }
 
@@ -2747,15 +2722,15 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  border-radius: 8px;
-  background: rgba(8, 12, 20, 0.45);
+  border: 1px solid var(--jm-border-subtle);
+  border-radius: var(--jm-radius-sm);
+  background: var(--jm-bg-input);
   padding: 0.5rem 0.75rem;
   cursor: pointer;
 }
 
 .topology-chevron {
-  color: #94a3b8;
+  color: var(--jm-text-secondary);
   transition: transform 0.15s ease;
 }
 
@@ -2768,25 +2743,25 @@ onUnmounted(() => {
 }
 
 .text-indigo {
-  color: #a5b4fc;
+  color: var(--jm-indigo-text);
 }
 
 .topology-json-pre {
-  background: #080c14;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
+  background: var(--jm-bg-canvas);
+  border: 1px solid var(--jm-border-subtle);
+  border-radius: var(--jm-radius-sm);
   padding: 1rem;
   max-height: 440px;
   overflow: auto;
   font-size: 0.8rem;
-  color: #e2e8f0;
+  color: var(--jm-text-primary);
   margin-bottom: 0;
 }
 
 .topology-diff-box {
-  background: #080c14;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
+  background: var(--jm-bg-canvas);
+  border: 1px solid var(--jm-border-subtle);
+  border-radius: var(--jm-radius-sm);
   padding: 0.75rem 0;
   max-height: 440px;
   overflow: auto;
@@ -2799,17 +2774,17 @@ onUnmounted(() => {
 }
 
 .topology-diff-line--added {
-  background: rgba(16, 185, 129, 0.16);
-  color: #6ee7b7;
+  background: var(--jm-emerald-soft);
+  color: var(--jm-emerald-text);
 }
 
 .topology-diff-line--removed {
-  background: rgba(244, 63, 94, 0.16);
-  color: #fda4af;
+  background: var(--jm-rose-soft);
+  color: var(--jm-rose-text);
 }
 
 .topology-diff-line--same {
-  color: #94a3b8;
+  color: var(--jm-text-secondary);
 }
 
 .topology-diff-prefix {

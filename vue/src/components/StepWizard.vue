@@ -91,7 +91,7 @@
           </BButton>
           <BButton
             v-else
-            variant="success"
+            variant="primary"
             :disabled="busy || finishDisabled"
             @click="handleFinish"
           >
@@ -291,7 +291,7 @@ defineExpose({
 .jm-wizard-step.done .jm-wizard-circle {
   background: var(--jm-emerald);
   border-color: var(--jm-emerald);
-  color: #031f16;
+  color: var(--jm-emerald-ink);
 }
 
 .jm-wizard-title {
@@ -303,11 +303,12 @@ defineExpose({
 
 .jm-wizard-step.active .jm-wizard-title {
   color: var(--jm-text-primary);
-  font-weight: 600;
+  /* Constant font-weight across active state to prevent layout shift */
+  font-weight: 500;
 }
 
 .jm-wizard-step.done .jm-wizard-title {
-  color: #6ee7b7;
+  color: var(--jm-emerald-text);
 }
 
 .jm-wizard-body {

@@ -158,7 +158,7 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
     expect(wrapper.find('#header .jm-conn-pill').exists()).toBe(false)
 
     // Open AddNodeWizard inside Nodes route
-    const addNodeButton = wrapper.findAll('button').find(b => b.text().includes('Node'))!
+    const addNodeButton = wrapper.findAll('button').find(b => b.text().includes('Add node'))!
     await addNodeButton.trigger('click')
     await flushPromises()
 
@@ -325,7 +325,7 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
     })
     wrappers.push(walletWizard, passwordModal)
 
-    const createBtn = walletWizard.findAll('button').find(b => b.text().includes('Create Wallet Entry'))!
+    const createBtn = walletWizard.findAll('button').find(b => b.text().includes('Add wallet'))!
     expect(createBtn.attributes('disabled')).toBeDefined()
 
     // While offline, AddWalletEntryWizard stays open and does not dispatch

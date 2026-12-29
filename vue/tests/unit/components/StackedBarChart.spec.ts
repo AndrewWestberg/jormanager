@@ -57,7 +57,7 @@ function mountStackedBar(props: InstanceType<typeof StackedBarChart>['$props']) 
 }
 
 describe('StackedBarChart.vue', () => {
-  it('renders empty state when categories are empty and displays the 93d KES Window pill without Expired badge', () => {
+  it('renders empty state when categories are empty and displays inline legend without static window badge or Expired badge', () => {
     const wrapper = mountStackedBar({
       title: 'KES Days Remaining',
       categories: [],
@@ -69,11 +69,15 @@ describe('StackedBarChart.vue', () => {
     })
 
     expect(wrapper.find('.jm-chart-title').text()).toBe('KES Days Remaining')
-    expect(wrapper.text()).toContain('93d KES Window')
+    expect(wrapper.text()).toContain('Days')
+    expect(wrapper.text()).toContain('Critical')
+    expect(wrapper.text()).toContain('Warning')
+    expect(wrapper.text()).toContain('Healthy')
+    expect(wrapper.text()).not.toContain('93d KES Window')
     expect(wrapper.text()).not.toContain('Expired')
     expect(wrapper.findComponent(ApexChartStub).exists()).toBe(false)
     expect(wrapper.find('.jm-chart-empty').exists()).toBe(true)
-    expect(wrapper.find('.jm-chart-empty').text()).toContain('No core node KES metrics reported yet…')
+    expect(wrapper.find('.jm-chart-empty').text()).toContain('Awaiting Block Producer KES telemetry')
   })
 
   it('passes healthy series unchanged and configures horizontal stacked 93-day bar options', () => {

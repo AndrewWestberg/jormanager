@@ -13,9 +13,10 @@ const BModalStub = defineComponent({
   props: {
     modelValue: { type: Boolean, default: false },
     title: { type: String, default: '' },
-    okTitle: { type: String, default: 'OK' }
+    okTitle: { type: String, default: 'OK' },
+    noFooter: { type: Boolean, default: false }
   },
-  emits: ['update:modelValue', 'ok'],
+  emits: ['update:modelValue', 'ok', 'hidden'],
   setup(props, { slots, emit }) {
     const onOk = () => {
       const event = new Event('ok', { cancelable: true })
@@ -26,7 +27,9 @@ const BModalStub = defineComponent({
         ? h('div', { 'data-testid': 'bmodal-stub' }, [
             h('h5', { 'data-testid': 'modal-title' }, props.title),
             slots.default?.(),
-            h('button', { type: 'button', 'data-testid': 'modal-ok-btn', onClick: onOk }, props.okTitle)
+            !props.noFooter
+              ? h('button', { type: 'button', 'data-testid': 'modal-ok-btn', onClick: onOk }, props.okTitle)
+              : null
           ])
         : null
   }
@@ -72,6 +75,7 @@ function mountHostModal(hosts: Host[] = [], localUser = '') {
   const wrapper = mount(AddEditHostModal, {
     global: {
       plugins: [pinia],
+      directives: { 'b-tooltip': {} },
       stubs: {
         'font-awesome-icon': true,
         BModal: BModalStub
@@ -82,8 +86,14 @@ function mountHostModal(hosts: Host[] = [], localUser = '') {
   return { wrapper, store, modalStore }
 }
 
+async function submitInlinePassword(wrapper: ReturnType<typeof mount>, password: string) {
+  await wrapper.get('#spending-password-input').setValue(password)
+  await wrapper.get('#modal-confirm').trigger('click')
+  await flushPromises()
+}
+
 describe('AddEditHostModal.vue', () => {
-  it('opens in create mode via add-host event, requests host defaults when localUser is empty, and shows Auto-Pin TOFU pill', async () => {
+  it('opens in create mode via add-host event, requests host defaults when localUser is empty, and shows auto-record status', async () => {
     const { wrapper, store } = mountHostModal([], '')
     const defaultsSpy = vi.spyOn(store, 'requestHostDefaults')
 
@@ -93,8 +103,8 @@ describe('AddEditHostModal.vue', () => {
     await flushPromises()
 
     expect(defaultsSpy).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('[data-testid="modal-title"]').text()).toBe('Add Host')
-    expect(wrapper.text()).toContain('Auto-Pin on First Connect')
+    expect(wrapper.get('[data-testid="modal-title"]').text()).toBe('Add host')
+    expect(wrapper.text()).toContain('Recorded on first connect')
     expect(wrapper.find('[data-testid="saved-ssh-fingerprint-input"]').exists()).toBe(false)
     expect((wrapper.get('#ssh-port-input').element as HTMLInputElement).value).toBe('22')
     expect(wrapper.find('#ssh-key-input').exists()).toBe(true)
@@ -111,23 +121,20 @@ describe('AddEditHostModal.vue', () => {
     emitter.emit('edit-host', storeHostProxy)
     await flushPromises()
 
-    // localUser was already populated, so requestHostDefaults is skipped
     expect(defaultsSpy).not.toHaveBeenCalled()
-    expect(wrapper.get('[data-testid="modal-title"]').text()).toBe('Host Details & Edit')
-    expect(wrapper.text()).toContain('Database-Pinned')
+    expect(wrapper.get('[data-testid="modal-title"]').text()).toBe('Edit host')
+    expect(wrapper.text()).toContain('Verified')
 
     await wrapper.get('#hostname-input').setValue('mutated-host.stakepool.io')
     await wrapper.get('#ssh-user-input').setValue('ubuntu')
     await wrapper.get('#ssh-port-input').setValue('2022')
     await flushPromises()
 
-    // Underlying store state remains untouched until submitted
     expect(store.hosts[0].hostname).toBe('relay-eu.stakepool.io')
     expect(store.hosts[0].sshUser).toBe('cardano')
     expect(store.hosts[0].sshPort).toBe(2222)
     expect(addHostSpy).not.toHaveBeenCalled()
 
-    // Also clones standalone Vue reactive() objects with null fingerprint (Pending TOFU)
     const pendingHost = reactive<Host>({
       ...sampleRemoteHost,
       id: 12,
@@ -138,7 +145,7 @@ describe('AddEditHostModal.vue', () => {
     emitter.emit('edit-host', pendingHost)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Pending TOFU')
+    expect(wrapper.text()).toContain('Unverified')
     await wrapper.get('#hostname-input').setValue('changed.stakepool.io')
     expect(pendingHost.hostname).toBe('unpinned.stakepool.io')
   })
@@ -151,7 +158,6 @@ describe('AddEditHostModal.vue', () => {
     emitter.emit('add-host')
     await flushPromises()
 
-    // Stub native HTMLFormElement checkValidity / reportValidity to verify failed native check blocks submission
     const formEl = wrapper.get('form').element as HTMLFormElement
     const checkValiditySpy = vi.spyOn(formEl, 'checkValidity').mockReturnValueOnce(false)
     const reportValiditySpy = vi.spyOn(formEl, 'reportValidity').mockImplementation(() => false)
@@ -161,7 +167,6 @@ describe('AddEditHostModal.vue', () => {
     expect(reportValiditySpy).toHaveBeenCalledTimes(1)
     expect(addHostSpy).not.toHaveBeenCalled()
 
-    // Allow checkValidity to pass so custom blank hostname/user toastError guards are exercised
     checkValiditySpy.mockReturnValue(true)
     await wrapper.get('#hostname-input').setValue('   ')
     await wrapper.get('#ssh-user-input').setValue('   ')
@@ -172,17 +177,15 @@ describe('AddEditHostModal.vue', () => {
     })
     expect(addHostSpy).not.toHaveBeenCalled()
 
-    // Switch to Local mode -> hides SSH Port, SSH Key, and TOFU panel; auto-fills localhost & reactive localUser
     await wrapper.get('input[type="radio"][value="local"]').setValue(true)
     await flushPromises()
 
     expect(wrapper.find('#ssh-port-input').exists()).toBe(false)
     expect(wrapper.find('#ssh-key-input').exists()).toBe(false)
     expect(wrapper.find('[data-testid="modal-ssh-trust-panel"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Runtime User')
+    expect(wrapper.text()).toContain('Runtime user')
     expect((wrapper.get('#hostname-input').element as HTMLInputElement).value).toBe('localhost')
 
-    // Local validation error message when runtime user is still blank
     store.toastError = null
     await wrapper.get('[data-testid="modal-ok-btn"]').trigger('click')
     expect(store.toastError).toEqual({
@@ -190,7 +193,6 @@ describe('AddEditHostModal.vue', () => {
       message: 'Hostname and local runtime user are required.'
     })
 
-    // Arriving store.localUser auto-populates sshUser while modal is visible
     store.localUser = '  cardano-svc  '
     await flushPromises()
     expect((wrapper.get('#ssh-user-input').element as HTMLInputElement).value).toBe('cardano-svc')
@@ -213,7 +215,6 @@ describe('AddEditHostModal.vue', () => {
       })
     )
 
-    // Receiving Host Saved toast closes modal, resets form, and refreshes hosts
     store.toastSuccess = { title: 'Host Saved', message: 'Saved localhost' }
     await flushPromises()
     expect(wrapper.find('[data-testid="bmodal-stub"]').exists()).toBe(false)
@@ -254,7 +255,7 @@ describe('AddEditHostModal.vue', () => {
     )
   })
 
-  it('authorizes accept, reset, and manual update SSH fingerprint actions via spending-password modal and copies fingerprint', async () => {
+  it('authorizes accept, reset, and manual update SSH fingerprint actions via inline SpendingPasswordStep without nesting modals', async () => {
     vi.useFakeTimers()
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
@@ -299,37 +300,35 @@ describe('AddEditHostModal.vue', () => {
     emitter.emit('edit-host', mismatchedHost)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Key Mismatch — Blocked')
+    expect(wrapper.text()).toContain('Key Mismatch')
     expect(wrapper.find('[data-testid="modal-mismatch-warning"]').exists()).toBe(true)
 
-    // Copy saved fingerprint button
     await wrapper.get('button[aria-label="Copy saved SSH fingerprint"]').trigger('click')
     await flushPromises()
     expect(writeText).toHaveBeenCalledWith(mismatchedHost.sshFingerprint)
     vi.advanceTimersByTime(1900)
     await flushPromises()
 
-    // 1. Accept mismatched key (with initial wrong password retry)
+    // 1. Accept mismatched key via inline step (no stacked global modal)
     await wrapper.get('[data-testid="modal-accept-key-btn"]').trigger('click')
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.action).toBe('modal-host-fingerprint-action')
-    expect(modalStore.actionLabel).toBe('Accept SSH Host Key')
-    expect(modalStore.targetLabel).toBe('relay-eu.stakepool.io:2222')
-    expect(modalStore.summaryTone).toBe('amber')
-    expect(modalStore.summaryValue).toBe(mismatchedHost.sshMismatchFingerprint)
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(false)
+    expect(wrapper.find('[data-testid="spending-password-step"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="spending-password-action"]').text()).toBe('Accept SSH host key')
+    expect(wrapper.get('[data-testid="spending-password-target"]').text()).toBe('relay-eu.stakepool.io:2222')
+    expect(wrapper.get('[data-testid="spending-password-detail"]').text()).toBe(mismatchedHost.sshMismatchFingerprint)
 
-    await expect(modalStore.submitPassword('wrong-pass')).resolves.toBe(false)
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.errorKind).toBe('password')
+    await submitInlinePassword(wrapper, 'wrong-pass')
+    expect(wrapper.find('[data-testid="spending-password-step"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="spending-password-error"]').attributes('data-error-kind')).toBe('password')
 
-    // Sync live store host when accept succeeds
     store.hosts[0] = {
       ...mismatchedHost,
       sshFingerprint: mismatchedHost.sshMismatchFingerprint,
       sshMismatchFingerprint: null
     }
-    await expect(modalStore.submitPassword('valid-pass')).resolves.toBe(true)
-    await flushPromises()
+    await submitInlinePassword(wrapper, 'valid-pass')
+    expect(wrapper.find('[data-testid="spending-password-step"]').exists()).toBe(false)
     expect(updateFpSpy).toHaveBeenNthCalledWith(2, expect.any(String), {
       hostId: 21,
       action: 'accept',
@@ -338,7 +337,7 @@ describe('AddEditHostModal.vue', () => {
     })
     expect(requestHostsSpy).toHaveBeenCalled()
 
-    // 2. Manual fingerprint update (disabled when blank, trims input, hides manual field on success)
+    // 2. Manual fingerprint update
     await wrapper.get('[data-testid="toggle-manual-fingerprint-btn"]').trigger('click')
     const saveManualBtn = wrapper.get('[data-testid="save-manual-fingerprint-btn"]')
     expect((saveManualBtn.element as HTMLButtonElement).disabled).toBe(true)
@@ -346,13 +345,13 @@ describe('AddEditHostModal.vue', () => {
     await wrapper.get('#manual-fingerprint-input').setValue('  SHA256:manualVerifiedKey222222222222222222222222222  ')
     expect((saveManualBtn.element as HTMLButtonElement).disabled).toBe(false)
     await saveManualBtn.trigger('click')
-
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Pin SSH Host Key')
-    expect(modalStore.summaryValue).toBe('SHA256:manualVerifiedKey222222222222222222222222222')
-
-    await expect(modalStore.submitPassword('valid-pass')).resolves.toBe(true)
     await flushPromises()
+
+    expect(modalStore.isVisible).toBe(false)
+    expect(wrapper.get('[data-testid="spending-password-action"]').text()).toBe('Update SSH host key')
+    expect(wrapper.get('[data-testid="spending-password-detail"]').text()).toBe('SHA256:manualVerifiedKey222222222222222222222222222')
+
+    await submitInlinePassword(wrapper, 'valid-pass')
     expect(updateFpSpy).toHaveBeenNthCalledWith(3, expect.any(String), {
       hostId: 21,
       action: 'update',
@@ -363,12 +362,11 @@ describe('AddEditHostModal.vue', () => {
 
     // 3. Reset pinned fingerprint
     await wrapper.get('[data-testid="modal-reset-pinned-btn"]').trigger('click')
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Reset SSH Host Key')
-    expect(modalStore.summaryValue).toContain('re-pin via TOFU on next connect')
-
-    await expect(modalStore.submitPassword('valid-pass')).resolves.toBe(true)
     await flushPromises()
+    expect(wrapper.get('[data-testid="spending-password-action"]').text()).toBe('Reset SSH host key')
+    expect(wrapper.get('[data-testid="spending-password-detail"]').text()).toContain('re-verified on next connect')
+
+    await submitInlinePassword(wrapper, 'valid-pass')
     expect(updateFpSpy).toHaveBeenNthCalledWith(4, expect.any(String), {
       hostId: 21,
       action: 'reset',
@@ -376,9 +374,6 @@ describe('AddEditHostModal.vue', () => {
       spendingPassword: 'valid-pass'
     })
 
-    // Unmount cancels any pending fingerprint confirmation and unsubscribes emitter listeners
-    const cancelSpy = vi.spyOn(modalStore, 'cancelIfAction')
     wrapper.unmount()
-    expect(cancelSpy).toHaveBeenCalledWith('modal-host-fingerprint-action')
   })
 })

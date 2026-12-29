@@ -20,6 +20,11 @@ interface CapturedChartOptions {
     labels: { formatter: (val: number) => string }
   }
   stroke: { curve: string; width: number }
+  legend: { show: boolean }
+  markers: {
+    size: number
+    discrete: Array<{ seriesIndex: number; dataPointIndex: number; fillColor: string; size: number }>
+  }
 }
 
 const ApexChartStub = defineComponent({
@@ -70,20 +75,22 @@ function mountChart(props: InstanceType<typeof NodeChart>['$props'], pinia?: Pin
 }
 
 describe('NodeChart.vue', () => {
-  it('renders empty state placeholder when series is empty and omits header pills', () => {
+  it('renders empty state placeholder when series is empty and omits inline legend', () => {
     const wrapper = mountChart({
       title: 'Block Height',
+      unit: 'Blocks',
       series: []
     })
 
     expect(wrapper.find('.jm-chart-title').text()).toBe('Block Height')
-    expect(wrapper.find('.jm-chart-pills').exists()).toBe(false)
+    expect(wrapper.find('.jm-chart-unit').text()).toBe('Blocks')
+    expect(wrapper.find('.jm-chart-legend').exists()).toBe(false)
     expect(wrapper.findComponent(ApexChartStub).exists()).toBe(false)
     expect(wrapper.find('.jm-chart-empty').exists()).toBe(true)
-    expect(wrapper.find('.jm-chart-empty').text()).toContain('Awaiting live node telemetry…')
+    expect(wrapper.find('.jm-chart-empty').text()).toContain('Awaiting telemetry')
   })
 
-  it('renders apexchart without pills when series entries have no data points yet', () => {
+  it('renders apexchart without inline legend entries when series entries have no data points yet', () => {
     const wrapper = mountChart({
       title: 'Outgoing Peers',
       series: [{ name: 'relay-1', data: [] }]
@@ -91,10 +98,10 @@ describe('NodeChart.vue', () => {
 
     expect(wrapper.findComponent(ApexChartStub).exists()).toBe(true)
     expect(wrapper.find('.jm-chart-empty').exists()).toBe(false)
-    expect(wrapper.find('.jm-chart-pills').exists()).toBe(false)
+    expect(wrapper.find('.jm-chart-legend').exists()).toBe(false)
   })
 
-  it('formats live latest values with locale separators and marks trailing null samples as Stale', () => {
+  it('formats live latest values with locale separators, renders inline legend without healthy pills, and marks trailing null samples as Stale', () => {
     const wrapper = mountChart({
       title: 'Chain Tip Height',
       series: [
@@ -107,19 +114,25 @@ describe('NodeChart.vue', () => {
       }
     })
 
-    const pills = wrapper.findAll('.jm-node-pill')
-    expect(pills).toHaveLength(2)
+    const entries = wrapper.findAll('.jm-legend-entry')
+    expect(entries).toHaveLength(2)
 
-    expect(pills[0].text()).toContain('core-1')
-    expect(pills[0].find('strong').text()).toBe((11482910).toLocaleString())
-    expect(pills[0].classes()).not.toContain('jm-node-pill-stale')
-    expect(pills[0].find('.jm-dot').attributes('style')).toContain('rgb(16, 185, 129)')
+    expect(entries[0].text()).toContain('core-1')
+    expect(entries[0].find('strong').text()).toBe((11482910).toLocaleString())
+    expect(entries[0].classes()).not.toContain('jm-pill-rose')
+    expect(entries[0].find('.jm-dot').attributes('style')).toContain('rgb(16, 185, 129)')
 
-    expect(pills[1].text()).toContain('relay-2')
-    expect(pills[1].find('strong').exists()).toBe(false)
-    expect(pills[1].text()).toContain('Stale')
-    expect(pills[1].classes()).toContain('jm-node-pill-stale')
-    expect(pills[1].classes()).toContain('jm-pill-rose')
+    expect(entries[1].text()).toContain('relay-2')
+    expect(entries[1].find('strong').exists()).toBe(false)
+    expect(entries[1].text()).toContain('Stale')
+    expect(entries[1].classes()).toContain('jm-pill-rose')
+
+    // Isolated lone reading before null gap gets a discrete marker so it is never invisible
+    const options = wrapper.findComponent(ApexChartStub).props('options') as CapturedChartOptions
+    expect(options.legend.show).toBe(false)
+    expect(options.markers.discrete).toEqual([
+      expect.objectContaining({ seriesIndex: 1, dataPointIndex: 0, fillColor: '#38bdf8', size: 4 })
+    ])
   })
 
   it('resolves colors following precedence: colorMap > colors record > store.nodeColorMap > colors array > fallbackPalette (including without Pinia)', () => {
@@ -144,12 +157,12 @@ describe('NodeChart.vue', () => {
     const noPiniaOptions = noPiniaWrapper.findComponent(ApexChartStub).props('options') as CapturedChartOptions
     expect(noPiniaOptions.colors).toEqual([
       '#111111', // props.colors[0]
-      '#a855f7', // fallbackPalette[1]
+      '#818cf8', // fallbackPalette[1]
       '#10b981', // fallbackPalette[2]
       '#f59e0b', // fallbackPalette[3]
       '#f43f5e', // fallbackPalette[4]
-      '#818cf8', // fallbackPalette[5]
-      '#38bdf8' // fallbackPalette[6 % 6 === 0]
+      '#38bdf8', // fallbackPalette[5 % 5 === 0]
+      '#818cf8' // fallbackPalette[6 % 5 === 1]
     ])
 
     // With active Pinia + colorMap + colors record
@@ -231,10 +244,10 @@ describe('NodeChart.vue', () => {
       curve: 'straight'
     })
 
-    const updatedPills = wrapper.findAll('.jm-node-pill')
-    expect(updatedPills).toHaveLength(2)
-    expect(updatedPills[0].text()).toContain('Stale')
-    expect(updatedPills[1].find('strong').text()).toBe('88')
+    const updatedEntries = wrapper.findAll('.jm-legend-entry')
+    expect(updatedEntries).toHaveLength(2)
+    expect(updatedEntries[0].text()).toContain('Stale')
+    expect(updatedEntries[1].find('strong').text()).toBe('88')
 
     const updatedOptions = apex.props('options') as CapturedChartOptions
     expect(updatedOptions.chart.id).toBe('node-chart-updated-metric')

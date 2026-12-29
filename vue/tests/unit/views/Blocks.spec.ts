@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createBootstrap, vBTooltip } from 'bootstrap-vue-next'
-import { flushPromises, mount, shallowMount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import Blocks from '@/views/Blocks.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
@@ -13,14 +13,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-type BlocksState = {
-  showLeaderLogs: boolean
-  formLeaderLogs: { requestType: string }
-  handleLeaderLogs: () => Promise<void>
-}
-
-describe('Blocks.vue leader logs authorization', () => {
-  it('renders .text-end filter labels and plain status tooltips without leaked variant attributes', async () => {
+describe('Blocks.vue block schedule authorization', () => {
+  it('renders right-aligned numeric columns and exception-only status pills', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
@@ -36,6 +30,16 @@ describe('Blocks.vue leader logs authorization', () => {
         pool: 'TICKR',
         status: 'forged',
         hash: 'abcdef1234567890'
+      },
+      {
+        id: 2,
+        at: '2026-12-06T00:05:00Z',
+        epoch: 512,
+        slotInEpoch: 1500,
+        slot: 10001500,
+        pool: 'TICKR',
+        status: 'missed',
+        hash: ''
       }
     ] as unknown as typeof store.blocks
     vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
@@ -51,22 +55,19 @@ describe('Blocks.vue leader logs authorization', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    expect(wrapper.findAll('.text-end').length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.findAll('.text-end').length).toBeGreaterThanOrEqual(4)
     expect(wrapper.findAll('.text-right')).toHaveLength(0)
 
-    const statusPill = wrapper.find('tbody .jm-pill')
-    statusPill.element.dispatchEvent(new Event('pointerenter'))
-    await flushPromises()
-
-    const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
-    expect(tooltips.some(el => el.textContent?.trim() === 'Forged')).toBe(true)
-    for (const tooltip of tooltips) {
-      expect(tooltip.getAttribute('variant')).toBeNull()
-    }
+    // Only abnormal status ('missed') renders a pill; normal 'forged' renders inline status text
+    const pills = wrapper.findAll('tbody .jm-pill')
+    expect(pills).toHaveLength(1)
+    expect(pills[0].text()).toContain('Missed')
+    expect(wrapper.find('tbody .jm-block-status-inline').text()).toContain('Forged')
   })
 
-  it('shows pool and epoch context in spending password modal and closes leader logs modal only after success', async () => {
-    setActivePinia(createPinia())
+  it('authorizes block schedule inline inside modal without nesting modals and closes only after success', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
     const store = useJorManagerStore()
     const modalStore = useSpendingPasswordModalStore()
     store.connected = true
@@ -77,45 +78,61 @@ describe('Blocks.vue leader logs authorization', () => {
     ] as unknown as typeof store.nodes
     const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
 
-    const wrapper = shallowMount(Blocks, {
+    const wrapper = mount(Blocks, {
+      attachTo: document.body,
       global: {
-        stubs: ['font-awesome-icon'],
+        plugins: [pinia, createBootstrap()],
+        stubs: { 'font-awesome-icon': true },
         directives: { 'b-tooltip': {} }
       }
     })
     wrappers.push(wrapper)
-    const state = wrapper.vm as unknown as BlocksState
-
-    state.showLeaderLogs = true
-    state.formLeaderLogs.requestType = 'futureEpoch'
-    void state.handleLeaderLogs()
-
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Calculate Leader Logs')
-    expect(modalStore.targetLabel).toBe('TICKR')
-    expect(modalStore.summaryLabel).toBe('Epoch Scope')
-    expect(modalStore.summaryValue).toContain('Future epoch (513) VRF slot schedule (1 pool)')
-
-    // Wrong password keeps both modals open for inline retry
-    const failed = modalStore.submitPassword('bad-pass')
-    store.handleMessage({ type: 'leaderlogs', exception: { message: 'Invalid spending password!' } })
-    await expect(failed).resolves.toBe(false)
     await flushPromises()
-    expect(state.showLeaderLogs).toBe(true)
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.errorKind).toBe('password')
 
-    // Valid retry closes both modals
-    const succeeded = modalStore.submitPassword('good-pass')
+    await wrapper.findAll('button').find(b => b.text().includes('Calculate block schedule'))!.trigger('click')
+    await flushPromises()
+
+    const modal = document.querySelector('#modal-leader-logs') as HTMLElement
+    const futureRadio = modal.querySelector<HTMLInputElement>('input[value="futureEpoch"]')!
+    futureRadio.click()
+    await flushPromises()
+
+    const okBtn = Array.from(modal.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Calculate block schedule')!
+    okBtn.click()
+    await flushPromises()
+
+    // Inline step rendered — global modalStore stays closed (no nested modal!)
+    expect(modalStore.isVisible).toBe(false)
+    expect(modal.querySelector('[data-testid="spending-password-step"]')).not.toBeNull()
+    expect(modal.querySelector('[data-testid="spending-password-action"]')?.textContent?.trim()).toBe('Calculate block schedule')
+    expect(modal.querySelector('[data-testid="spending-password-target"]')?.textContent?.trim()).toBe('TICKR')
+    expect(modal.querySelector('[data-testid="spending-password-detail"]')?.textContent).toContain('Future epoch (513) VRF slot schedule (1 stake pool)')
+
+    const submitInline = async (password: string) => {
+      const pwInput = modal.querySelector<HTMLInputElement>('#spending-password-input')!
+      pwInput.value = password
+      pwInput.dispatchEvent(new Event('input', { bubbles: true }))
+      modal.querySelector<HTMLButtonElement>('#modal-confirm')!.click()
+      await flushPromises()
+    }
+
+    // Wrong password keeps modal open with inline password error
+    const firstSubmit = submitInline('bad-pass')
+    store.handleMessage({ type: 'leaderlogs', exception: { message: 'Invalid spending password!' } })
+    await firstSubmit
+    expect(modal.querySelector('[data-testid="spending-password-step"]')).not.toBeNull()
+    expect(modal.querySelector('[data-testid="spending-password-error"]')?.getAttribute('data-error-kind')).toBe('password')
+
+    // Valid retry dispatches and closes modal
+    const secondSubmit = submitInline('good-pass')
     expect(send).toHaveBeenLastCalledWith('/jormanager/leaderlogs', {
       requestType: 'futureEpoch',
       spendingPassword: 'good-pass'
     })
     store.handleMessage({ type: 'leaderlogs', data: 'Calculating leader logs...' })
-    await expect(succeeded).resolves.toBe(true)
-    await flushPromises()
-    expect(state.showLeaderLogs).toBe(false)
-    expect(modalStore.isVisible).toBe(false)
+    await secondSubmit
+    expect(store.toastSuccess?.title).toBe('Block Schedule')
+    expect(modal.querySelector('[data-testid="spending-password-step"]')).toBeNull()
   })
 
   it('shows all blocks under Current epoch filter when no live epoch sample has arrived yet', async () => {
@@ -123,7 +140,6 @@ describe('Blocks.vue leader logs authorization', () => {
     setActivePinia(pinia)
     const store = useJorManagerStore()
     store.connected = true
-    // Initial state: epoch === 0, epochNodeName === null -> liveEpoch === null
     store.blocks = [
       {
         id: 1,

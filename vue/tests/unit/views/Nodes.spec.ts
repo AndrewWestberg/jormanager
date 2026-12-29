@@ -24,6 +24,7 @@ function makeStatEvent(overrides: Partial<NodeStatEvent> & Pick<NodeStatEvent, '
 
 const wrappers: { unmount: () => void }[] = []
 afterEach(() => { wrappers.splice(0).forEach(item => item.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks() })
+
 type NodeState = {
   poolChangeFeeAccount: number | null
   editMetadataForm: { name: string }
@@ -31,14 +32,23 @@ type NodeState = {
   editRelaysForm: { nodeId: number; relays: { addr: string; port: number }[] }
   retirePoolForm: { retireFeesAccount: number | null; retireEpoch: string | number }
   showColorModal: boolean
+  metadataStep: number
+  retireStep: number
+  pendingPoolAuth: { actionLabel: string; targetLabel: string; summaryValue: string } | null
+  poolAuthErrorKind: string | null
+  pendingRetirement: { nodeId: number; retireEpoch: string } | null
+  pendingRetirementSummary: string
   hasCoreNodes: boolean
   openColorModal: (nodeId: number, currentColor: string) => void
   handleSaveColor: () => void
   openRelaysModal: (nodeId: number) => void
   openMetadataModal: (nodeId: number) => void
-  handleSaveMetadata: () => Promise<void>
+  handleSaveMetadata: () => void
+  submitInlinePoolAuth: (password: string) => Promise<void>
+  resetInlinePoolAuth: () => void
   openRetireModal: (nodeId: number) => void
-  requestRetirement: () => Promise<void>
+  beginInlineRetirement: () => void
+  submitInlineRetirement: (password: string) => Promise<void>
   rotateKesKey: (nodeName: string) => Promise<void>
   addPool: (parentId: number) => void
   poolParentId: number | null
@@ -50,7 +60,6 @@ function setup() {
   const store = useJorManagerStore()
   const modalStore = useSpendingPasswordModalStore()
   store.connected = true
-  // The fixture only supplies fields the view reads.
   store.nodes = [{ id: 1, name: 'pool', type: 'core', hostId: 2 }] as unknown as typeof store.nodes
   store.nodeIndexStatus = { 1: { readState: { networkKey: 'test' } } } as unknown as typeof store.nodeIndexStatus
   store.networkReadStates = { test: { networkKey: 'test', walletReady: true } } as unknown as typeof store.networkReadStates
@@ -73,7 +82,7 @@ describe('direct pool actions', () => {
     expect(modalStore.isVisible).toBe(false)
   })
 
-  it('pre-populates relays modal from node relays and refreshes nodes after pool update succeeds', async () => {
+  it('pre-populates relays modal from node relays and uses inline spending-password step for pool updates without nesting modals', async () => {
     const { store, modalStore, state } = setup()
     store.nodes = [{
       id: 1,
@@ -97,11 +106,14 @@ describe('direct pool actions', () => {
     }
     await flushPromises()
     state.poolChangeFeeAccount = 7
-    void state.handleSaveMetadata()
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Update Pool Metadata')
-    expect(modalStore.targetLabel).toBe('pool')
-    expect(modalStore.summaryValue).toContain('Ticker POOL ("Pool")')
+    state.handleSaveMetadata()
+
+    // Inline step inside Metadata modal — global modalStore remains closed
+    expect(modalStore.isVisible).toBe(false)
+    expect(state.metadataStep).toBe(2)
+    expect(state.pendingPoolAuth?.actionLabel).toBe('Save metadata')
+    expect(state.pendingPoolAuth?.targetLabel).toBe('pool')
+    expect(state.pendingPoolAuth?.summaryValue).toContain('Ticker POOL ("Pool")')
 
     vi.spyOn(store, 'socketRequest').mockImplementation(async (_dest, _type, payload) => ({
       requestId: payload.requestId as string,
@@ -110,7 +122,7 @@ describe('direct pool actions', () => {
       state: 'submitted',
       txId: 'tx123'
     }) as never)
-    await expect(modalStore.submitPassword('secret')).resolves.toBe(true)
+    await state.submitInlinePoolAuth('secret')
     await flushPromises()
     expect(requestNodes).toHaveBeenCalled()
   })
@@ -130,7 +142,7 @@ describe('direct pool actions', () => {
     expect(state.hasCoreNodes).toBe(true)
   })
 
-  it('submits editable metadata after one password and retains its id after failure', async () => {
+  it('submits editable metadata via inline step and retains its request id after failure', async () => {
     const { store, modalStore, state } = setup()
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('connection lost'))
     state.openMetadataModal(1)
@@ -168,10 +180,11 @@ describe('direct pool actions', () => {
     }
     await flushPromises()
     state.poolChangeFeeAccount = 7
-    void state.handleSaveMetadata()
-    expect(modalStore.isVisible).toBe(true)
+    state.handleSaveMetadata()
+    expect(modalStore.isVisible).toBe(false)
+    expect(state.metadataStep).toBe(2)
 
-    await expect(modalStore.submitPassword('secret')).resolves.toBe(false)
+    await state.submitInlinePoolAuth('secret')
     await flushPromises()
     expect(socket).toHaveBeenCalledTimes(1)
     expect(socket.mock.calls[0][0]).toBe('/jormanager/leios/registration/submit')
@@ -217,33 +230,35 @@ describe('direct pool actions', () => {
     expect(firstPayload.metadata.extended.info.company?.vat_id).toBe('VAT-1')
     expect(firstPayload.changes).toEqual({})
     expect(firstPayload.spendingPassword).toBe('secret')
-    expect(modalStore.errorKind).toBe('uncertain')
+    expect(state.poolAuthErrorKind).toBe('uncertain')
 
-    await modalStore.submitPassword('secret')
+    await state.submitInlinePoolAuth('secret')
     await flushPromises()
     expect((socket.mock.calls[1][2] as { requestId: string }).requestId).toBe(firstPayload.requestId)
 
-    modalStore.cancel()
+    state.metadataStep = 1
+    state.resetInlinePoolAuth()
     state.editMetadataForm.name = 'Changed'
-    void state.handleSaveMetadata()
-    await modalStore.submitPassword('secret')
+    state.handleSaveMetadata()
+    await state.submitInlinePoolAuth('secret')
     await flushPromises()
     expect((socket.mock.calls[2][2] as { requestId: string }).requestId).not.toBe(firstPayload.requestId)
   })
 
-  it('dispatches retirement without wallet coverage readiness and shows target & epoch summary', async () => {
+  it('dispatches retirement inline without wallet coverage readiness and shows target & epoch summary', async () => {
     const { store, modalStore, state } = setup()
     const socket = vi.spyOn(store, 'socketRequest').mockRejectedValue(new Error('Rejected'))
     state.openRetireModal(1)
     state.retirePoolForm.retireFeesAccount = 7
     state.retirePoolForm.retireEpoch = '9007199254740993'
-    void state.requestRetirement()
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Retire Stake Pool')
-    expect(modalStore.summaryValue).toContain('9007199254740993')
+    state.beginInlineRetirement()
+
+    expect(modalStore.isVisible).toBe(false)
+    expect(state.retireStep).toBe(2)
+    expect(state.pendingRetirementSummary).toContain('9007199254740993')
 
     store.networkInvalidations.test = 1
-    await expect(modalStore.submitPassword('secret')).resolves.toBe(false)
+    await state.submitInlineRetirement('secret')
     await flushPromises()
     expect(socket).toHaveBeenCalledWith(
       '/jormanager/pool/retirement/submit',
@@ -252,13 +267,13 @@ describe('direct pool actions', () => {
     )
   })
 
-  it('authorizes KES rotation with target host context and inline retry', async () => {
+  it('authorizes standalone Rotate KES via top-level SpendingPasswordConfirmModal with target host context and inline retry', async () => {
     const { store, modalStore, state } = setup()
     store.hosts = [{ id: 2, hostname: 'bp1.stakepool.io' }] as unknown as typeof store.hosts
     const send = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
     void state.rotateKesKey('pool')
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Rotate KES Keys')
+    expect(modalStore.actionLabel).toBe('Rotate KES')
     expect(modalStore.targetLabel).toBe('pool @ bp1.stakepool.io')
     expect(modalStore.summaryValue).toContain('KES keypair')
 
@@ -282,7 +297,7 @@ describe('direct pool actions', () => {
   })
 })
 
-describe('KES Pending Restart indicator', () => {
+describe('KES Pending Restart indicator and row overflow menu', () => {
   function mountNodesTable() {
     setActivePinia(createPinia())
     const store = useJorManagerStore()
@@ -292,6 +307,7 @@ describe('KES Pending Restart indicator', () => {
 
     const wrapper = mount(Nodes, {
       global: {
+        plugins: [createBootstrap()],
         stubs: {
           'font-awesome-icon': true,
           LeiosKeyPanel: true,
@@ -309,7 +325,7 @@ describe('KES Pending Restart indicator', () => {
       store,
       vm: wrapper.vm as unknown as {
         isKesPendingRestart: (item: DisplayNode) => boolean
-        kesPillClass: (timestamp: number, item?: DisplayNode) => string
+        kesExceptionClass: (timestamp: number, item?: DisplayNode) => string | null
       }
     }
   }
@@ -342,17 +358,16 @@ describe('KES Pending Restart indicator', () => {
 
     await flushPromises()
 
-    // Both the rotated child pool and its parent core node require restarting cardano-node
     const displayItems = store.displayNodes
     expect(vm.isKesPendingRestart(displayItems[0])).toBe(true)
     expect(vm.isKesPendingRestart(displayItems[1])).toBe(true)
-    expect(vm.kesPillClass(nowSec + 93 * 86400, displayItems[0])).toBe('jm-pill-amber')
+    expect(vm.kesExceptionClass(nowSec + 93 * 86400, displayItems[0])).toBe('jm-pill-amber')
 
     const pendingPills = wrapper.findAll('.jm-pill-amber').filter(el => el.text() === 'Pending Restart')
     expect(pendingPills).toHaveLength(2)
   })
 
-  it('detects Pending Restart from live KES lag against kesExpireTimeSec and clears once aligned', async () => {
+  it('detects Pending Restart from live KES lag against kesExpireTimeSec and clears to no pill once aligned', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
     const futureExpiry = nowSec + 93 * 86400
     const { wrapper, store, vm } = mountNodesTable()
@@ -368,7 +383,6 @@ describe('KES Pending Restart indicator', () => {
       }
     ] as unknown as typeof store.nodes
 
-    // Live node still reports old KES key (2 periods = 3 days remaining while DB expiry is 93 days out)
     store.saveNodeStats([
       makeStatEvent({
         timestamp: 1000,
@@ -380,10 +394,9 @@ describe('KES Pending Restart indicator', () => {
     await flushPromises()
 
     expect(vm.isKesPendingRestart(store.displayNodes[0])).toBe(true)
-    expect(vm.kesPillClass(futureExpiry, store.displayNodes[0])).toBe('jm-pill-amber')
+    expect(vm.kesExceptionClass(futureExpiry, store.displayNodes[0])).toBe('jm-pill-amber')
     expect(wrapper.text()).toContain('Pending Restart')
 
-    // After cardano-node restarts, live remainingKESPeriods aligns with the rotated 62-period key
     store.saveNodeStats([
       makeStatEvent({
         timestamp: 2000,
@@ -395,25 +408,35 @@ describe('KES Pending Restart indicator', () => {
     await flushPromises()
 
     expect(vm.isKesPendingRestart(store.displayNodes[0])).toBe(false)
-    expect(vm.kesPillClass(futureExpiry, store.displayNodes[0])).toBe('jm-pill-emerald')
+    // Healthy KES expiry uses plain text (exception-only badges)
+    expect(vm.kesExceptionClass(futureExpiry, store.displayNodes[0])).toBeNull()
     expect(wrapper.text()).not.toContain('Pending Restart')
   })
 
-  it('renders plain tooltip text on node role pills and action buttons without leaked variant attributes', async () => {
+  it('renders canonical role labels without rose Relay pills and groups secondary row operations in an overflow menu', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
     store.connected = true
     store.hosts = [{ id: 2, hostname: 'prod-1.internal' }] as unknown as typeof store.hosts
-    store.nodes = [{
-      id: 1,
-      name: 'alpha-core',
-      type: 'core',
-      hostId: 2,
-      poolId: 'pool1alphacore000000000000000000000000',
-      color: '#38bdf8',
-      kesExpireTimeSec: Math.floor(Date.now() / 1000) + 30 * 86400
-    }] as unknown as typeof store.nodes
+    store.nodes = [
+      {
+        id: 1,
+        name: 'alpha-core',
+        type: 'core',
+        hostId: 2,
+        poolId: 'pool1alphacore000000000000000000000000',
+        color: '#38bdf8',
+        kesExpireTimeSec: Math.floor(Date.now() / 1000) + 30 * 86400
+      },
+      {
+        id: 2,
+        name: 'relay-1',
+        type: 'relay',
+        hostId: 2,
+        color: '#10b981'
+      }
+    ] as unknown as typeof store.nodes
     vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
 
     const wrapper = mount(Nodes, {
@@ -432,18 +455,18 @@ describe('KES Pending Restart indicator', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    wrapper.find('button[aria-label="Edit Metadata"]').element.dispatchEvent(new Event('pointerenter'))
-    await flushPromises()
+    expect(wrapper.text()).toContain('Block Producer')
+    expect(wrapper.text()).toContain('Relay')
+    expect(wrapper.findAll('tbody .jm-pill-rose')).toHaveLength(0)
 
-    const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
-    expect(tooltips.some(el => el.textContent?.trim() === 'Core Node')).toBe(true)
-    expect(tooltips.some(el => el.textContent?.trim() === 'Edit Metadata')).toBe(true)
-    for (const tooltip of tooltips) {
-      expect(tooltip.getAttribute('variant')).toBeNull()
-    }
+    // Primary visible row actions + overflow menu for Block Producer
+    expect(wrapper.find('[data-testid="rotate-kes-btn-1"]').text()).toContain('Rotate KES')
+    expect(wrapper.find('[data-testid="node-actions-menu-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="restart-node-btn-2"]').text()).toContain('Restart node')
+    expect(wrapper.find('[data-testid="node-actions-menu-2"]').exists()).toBe(false)
   })
 
-  it('normalizes -1 staking account sentinels to null when opening pool config modal', async () => {
+  it('normalizes -1 staking account sentinels to null when opening pool config modal from the overflow menu', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
@@ -482,7 +505,8 @@ describe('KES Pending Restart indicator', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    await wrapper.find('button[aria-label="Edit Pool Config"]').trigger('click')
+    const editConfigItem = wrapper.findAll('.dropdown-item').find(item => item.text().includes('Edit pool config'))!
+    await editConfigItem.trigger('click')
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {

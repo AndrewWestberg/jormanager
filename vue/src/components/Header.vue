@@ -79,7 +79,7 @@
                 <span
                   v-if="item.to === '/topology' && dirtyTopologyCount > 0"
                   class="jm-nav-dirty-badge jm-mono"
-                  :aria-label="`${dirtyTopologyCount} nodes pending SIGHUP reload`"
+                  :aria-label="`${dirtyTopologyCount} nodes pending topology reload`"
                 >
                   {{ dirtyTopologyCount }}
                 </span>
@@ -213,12 +213,8 @@ onMounted(() => {
 }
 
 .jm-version-pill {
-  font-size: 0.7rem;
-  color: var(--jm-text-secondary);
-  background: var(--jm-bg-elevated);
-  border: 1px solid var(--jm-border-subtle);
-  padding: 0.12rem 0.5rem;
-  border-radius: var(--jm-radius-pill);
+  font-size: 0.72rem;
+  color: var(--jm-text-muted);
 }
 
 .jm-nav-wrap {
@@ -257,11 +253,11 @@ onMounted(() => {
 }
 
 .jm-nav-link[aria-current='page'] {
-  color: #e0f2fe;
-  font-weight: 600;
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.2), rgba(56, 189, 248, 0.1));
-  border-color: rgba(56, 189, 248, 0.42);
-  box-shadow: 0 2px 10px rgba(56, 189, 248, 0.12);
+  color: var(--jm-cyan-text);
+  /* Keep constant font-weight across active state to prevent layout shift */
+  font-weight: 500;
+  background: var(--jm-cyan-soft);
+  border-color: var(--jm-border-accent);
 }
 
 .jm-nav-alert-badge {
@@ -273,7 +269,7 @@ onMounted(() => {
   padding-inline: 0.32rem;
   border-radius: var(--jm-radius-pill);
   background: var(--jm-rose);
-  color: #fff;
+  color: var(--jm-text-primary);
   font-size: 0.68rem;
   font-weight: 700;
   line-height: 1;
@@ -287,9 +283,9 @@ onMounted(() => {
   height: 18px;
   padding-inline: 0.32rem;
   border-radius: var(--jm-radius-pill);
-  background: rgba(245, 158, 11, 0.22);
-  border: 1px solid rgba(245, 158, 11, 0.55);
-  color: #fcd34d;
+  background: var(--jm-amber-soft);
+  border: 1px solid var(--jm-border-amber);
+  color: var(--jm-amber-text);
   font-size: 0.68rem;
   font-weight: 700;
   line-height: 1;

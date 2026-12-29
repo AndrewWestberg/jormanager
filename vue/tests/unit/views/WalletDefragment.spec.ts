@@ -102,8 +102,8 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
     })
     await nextTick()
 
-    expect(wrapper.text()).toContain('47 UTxOs')
-    expect(wrapper.text()).toContain('1 UTxO')
+    // Fragmented (>20 UTxOs) gets amber exception pill; single UTxO renders plain tabular number
+    expect(wrapper.find('tbody .jm-pill-amber').text().trim()).toBe('47')
     expect(wrapper.find('[data-testid="defragment-utxos-btn"]').exists()).toBe(false)
 
     store.connected = true
@@ -156,7 +156,8 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
     await nextTick()
     await nextTick()
 
-    expect(wrapper.find('[data-testid="modal-title"]').text()).toContain('Defragmenting: ₳120.000000')
+    expect(wrapper.find('[data-testid="modal-title"]').text()).toBe('Defragment UTxOs')
+    expect(wrapper.text()).toContain('₳120.000000')
     expect(wrapper.find('[data-testid="selection-mode-group"]').exists()).toBe(true)
 
     expect(send).toHaveBeenCalledWith('/jormanager/calculatefee', expect.objectContaining({
@@ -211,13 +212,16 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
     expect(summary.find('progress').attributes('value')).toBe('3840')
 
     await submit.trigger('click')
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Defragment Wallet UTxOs')
-    expect(modalStore.targetLabel).toBe('dusty-ops → dusty-ops (consolidate)')
-    expect(modalStore.summaryValue).toContain('64 → 3 UTxOs')
-    expect(modalStore.summaryValue).toContain('Fee ₳0.385000')
+    await nextTick()
+    expect(modalStore.isVisible).toBe(false)
+    expect(wrapper.find('[data-testid="spending-password-step"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="spending-password-action"]').text()).toBe('Defragment UTxOs')
+    expect(wrapper.get('[data-testid="spending-password-target"]').text()).toBe('dusty-ops → dusty-ops (consolidate)')
+    expect(wrapper.get('[data-testid="spending-password-detail"]').text()).toContain('64 → 3 UTxOs')
+    expect(wrapper.get('[data-testid="spending-password-detail"]').text()).toContain('fee ₳0.385000')
 
-    const pendingSubmit = modalStore.submitPassword('test-password')
+    await wrapper.get('#spending-password-input').setValue('test-password')
+    await wrapper.get('#modal-confirm').trigger('click')
     await nextTick()
 
     expect(send).toHaveBeenCalledWith('/jormanager/submittransaction', expect.objectContaining({
@@ -229,7 +233,7 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
       toAccounts: [expect.objectContaining({ account: 7, percent: 100, amount: '0' })]
     }))
     store.handleMessage({ type: 'submittransaction', data: 'Submitted' })
-    await expect(pendingSubmit).resolves.toBe(true)
+    await nextTick()
     wrapper.unmount()
   })
 

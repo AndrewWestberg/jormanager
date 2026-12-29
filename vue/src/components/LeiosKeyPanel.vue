@@ -1,444 +1,475 @@
 <template>
   <section class="jm-leios-panel">
-    <div class="jm-sub-panel mb-3 d-flex align-items-center justify-content-between flex-wrap gap-2">
-      <div>
-        <p
-          v-if="node"
-          class="mb-0"
-        >
-          Pool <strong class="jm-mono">{{ node.name }}</strong>
-          <span class="text-secondary small ms-2 jm-mono">(node {{ nodeId }}, host {{ node.hostId }}, pool ID {{ node.poolId || 'unavailable' }})</span>
-        </p>
-        <p
-          v-else
-          class="text-warning mb-0"
-        >
-          The selected node is no longer available.
-        </p>
-      </div>
-      <BButton
-        variant="outline-primary"
-        size="sm"
-        :disabled="!node || !store.connected"
-        @click="refresh"
-      >
-        Refresh status
-      </BButton>
-    </div>
+    <!-- Inline Spending-Password Step (no nested modal) -->
+    <SpendingPasswordStep
+      v-if="pendingAuth"
+      ref="authStepRef"
+      :action-label="pendingAuth.actionLabel"
+      :target-label="pendingAuth.targetLabel"
+      :summary-label="pendingAuth.summaryLabel"
+      :summary-value="pendingAuth.summaryValue"
+      :summary-tone="pendingAuth.summaryTone"
+      :busy="pending || registrationBusy"
+      :error-message="authErrorMessage"
+      :error-kind="authErrorKind"
+      cancel-label="Back"
+      :inline="true"
+      :show-header="true"
+      @submit="submitInlineAuth"
+      @cancel="cancelInlineAuth"
+      @clear-validation-error="clearInlineValidationError"
+    />
 
-    <div
-      v-if="!store.connected"
-      class="alert alert-warning py-2 small"
-      role="status"
-    >
-      Disconnected: status cannot be refreshed.
-    </div>
-    <div
-      v-if="store.leiosStatusError"
-      class="alert alert-danger py-2 small"
-      role="alert"
-    >
-      {{ store.leiosStatusError }}
-    </div>
-
-    <div
-      v-if="isNonDijkstraEra"
-      class="alert alert-info py-2 small"
-      role="status"
-    >
-      Leios voting keys require the Dijkstra era (current era: <strong class="jm-mono">{{ status?.era }}</strong>).
-      Pool registration and scheduled retirement cancellation remain available below.
-    </div>
-
-    <template v-if="status">
-      <div class="jm-sub-panel mb-3">
-        <div class="d-flex align-items-center justify-content-between mb-2 flex-wrap gap-2">
-          <h5 class="jm-sub-panel-title mb-0">
-            Observation
-          </h5>
-          <span
-            class="jm-pill"
-            :class="isNonDijkstraEra ? 'jm-pill-slate' : (statusHistorical ? 'jm-pill-amber' : 'jm-pill-emerald')"
+    <template v-else>
+      <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+        <div>
+          <p
+            v-if="node"
+            class="mb-0"
           >
-            {{ isNonDijkstraEra ? `inactive (${status.era})` : (statusHistorical ? 'historical / stale' : (status.readState?.status || 'unavailable')) }}
-          </span>
+            Stake Pool <strong class="jm-mono">{{ node.name }}</strong>
+            <span class="text-secondary small ms-2">
+              Node <span class="jm-mono">{{ nodeId }}</span>, host <span class="jm-mono">{{ node.hostId }}</span>, pool ID <span class="jm-mono">{{ node.poolId || 'unavailable' }}</span>
+            </span>
+          </p>
+          <p
+            v-else
+            class="jm-text-amber mb-0"
+          >
+            The selected node is no longer available.
+          </p>
         </div>
-        <dl class="jm-dl-grid mb-0">
-          <div>
-            <dt>Read state</dt>
-            <dd class="jm-mono">
-              {{ isNonDijkstraEra ? `inactive (${status.era})` : (statusHistorical ? 'historical / stale' : (status.readState?.status || 'unavailable')) }}
-            </dd>
-          </div>
-          <div>
-            <dt>As of</dt>
-            <dd class="jm-mono">
-              {{ status.readState?.asOf || 'not observed' }}
-            </dd>
-          </div>
-          <div>
-            <dt>Observed point</dt>
-            <dd class="jm-mono text-break">
-              {{ formatPoint(status.readState?.observedPoint) }}
-            </dd>
-          </div>
-          <div>
-            <dt>Last complete point</dt>
-            <dd class="jm-mono text-break">
-              {{ formatPoint(status.readState?.lastCompletePoint) }}
-            </dd>
-          </div>
-          <div>
-            <dt>Reason</dt>
-            <dd class="jm-mono">
-              {{ isNonDijkstraEra ? 'LEIOS_INACTIVE_IN_ERA' : (status.readState?.reasonCode || 'none reported') }}
-            </dd>
-          </div>
-          <div>
-            <dt>Affected data</dt>
-            <dd class="jm-mono">
-              {{ isNonDijkstraEra ? `none (inactive in ${status.era})` : formatAffectedData(status.readState?.affectedData) }}
-            </dd>
-          </div>
-        </dl>
+        <BButton
+          variant="secondary"
+          size="sm"
+          :disabled="!node || !store.connected"
+          @click="refresh"
+        >
+          Refresh status
+        </BButton>
       </div>
 
       <div
-        v-if="!isNonDijkstraEra || status.keys?.length"
-        class="jm-sub-panel mb-3"
+        v-if="!store.connected"
+        class="alert alert-warning py-2 small"
+        role="status"
       >
-        <h5 class="jm-sub-panel-title">
-          Public key history
-        </h5>
-        <p
-          v-if="!status.keys?.length"
-          class="text-secondary small mb-0"
-        >
-          No public keys returned.
-        </p>
-        <div
-          v-for="key in status.keys"
-          :key="key.keyId ?? key.publicKeyHex"
-          class="jm-key-entry mb-2"
-        >
-          <dl class="jm-dl-grid mb-2">
+        Disconnected: status cannot be refreshed.
+      </div>
+      <div
+        v-if="store.leiosStatusError"
+        class="alert alert-danger py-2 small"
+        role="alert"
+      >
+        {{ store.leiosStatusError }}
+      </div>
+
+      <div
+        v-if="isNonDijkstraEra"
+        class="alert alert-info py-2 small"
+        role="status"
+      >
+        Leios voting keys require the Dijkstra era (current era: <strong class="jm-mono">{{ status?.era }}</strong>).
+        Stake pool registration and scheduled retirement cancellation remain available below.
+      </div>
+
+      <template v-if="status">
+        <div class="jm-sub-panel mb-3">
+          <div class="d-flex align-items-center justify-content-between mb-2 flex-wrap gap-2">
+            <h2 class="jm-sub-panel-title mb-0">
+              Observation
+            </h2>
+            <span
+              v-if="isNonDijkstraEra || statusHistorical"
+              class="jm-pill"
+              :class="isNonDijkstraEra ? 'jm-pill-slate' : 'jm-pill-amber'"
+            >
+              {{ isNonDijkstraEra ? `Inactive (${status.era})` : 'Stale' }}
+            </span>
+            <span
+              v-else
+              class="small jm-text-emerald"
+            >
+              {{ status.readState?.status || 'Unavailable' }}
+            </span>
+          </div>
+          <dl class="jm-dl-grid mb-0">
             <div>
-              <dt>Key ID</dt>
+              <dt>As of</dt>
               <dd class="jm-mono">
-                {{ key.keyId }}
+                {{ status.readState?.asOf || 'not observed' }}
               </dd>
             </div>
             <div>
-              <dt>Proof validated</dt>
-              <dd>
-                <span
-                  class="jm-pill"
-                  :class="key.proofValidated ? 'jm-pill-emerald' : 'jm-pill-amber'"
-                >
-                  {{ key.proofValidated ? 'yes' : 'not verified' }}
-                </span>
-              </dd>
-            </div>
-            <div class="jm-dl-full">
-              <dt>Public key</dt>
+              <dt>Observed point</dt>
               <dd class="jm-mono text-break">
-                {{ key.publicKeyHex || 'unavailable' }}
+                {{ formatPoint(status.readState?.observedPoint) }}
               </dd>
             </div>
             <div>
-              <dt>Registration{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
+              <dt>Last complete point</dt>
               <dd class="jm-mono text-break">
-                {{ formatRegistration(key.registration) }}
-              </dd>
-            </div>
-            <template v-if="key.registration">
-              <div>
-                <dt>Effective epoch</dt>
-                <dd class="jm-mono">
-                  {{ key.registration.effectiveEpoch ?? 'unavailable' }}
-                </dd>
-              </div>
-              <div>
-                <dt>Registration epoch</dt>
-                <dd class="jm-mono">
-                  {{ key.registration.registrationEpoch ?? 'unavailable' }}
-                </dd>
-              </div>
-            </template>
-            <div>
-              <dt>Eligibility / snapshots{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
-              <dd class="jm-mono text-break">
-                {{ formatEligibility(key.eligibility) }}
+                {{ formatPoint(status.readState?.lastCompletePoint) }}
               </dd>
             </div>
             <div>
-              <dt>Installation / loaded fingerprint</dt>
-              <dd class="jm-mono text-break">
-                {{ formatInstallation(key.installation) }}
+              <dt>Reason</dt>
+              <dd class="jm-mono">
+                {{ isNonDijkstraEra ? 'LEIOS_INACTIVE_IN_ERA' : (status.readState?.reasonCode || 'none reported') }}
+              </dd>
+            </div>
+            <div>
+              <dt>Affected data</dt>
+              <dd class="jm-mono">
+                {{ isNonDijkstraEra ? `none (inactive in ${status.era})` : formatAffectedData(status.readState?.affectedData) }}
               </dd>
             </div>
           </dl>
-          <BButton
-            v-if="isDijkstraEra"
-            variant="outline-primary"
-            size="sm"
-            :disabled="key.keyId == null || !targetReady() || !!pending"
-            @click="requestKeyAction('install', key.keyId!)"
+        </div>
+
+        <div
+          v-if="!isNonDijkstraEra || status.keys?.length"
+          class="jm-sub-panel mb-3"
+        >
+          <h2 class="jm-sub-panel-title">
+            Public key history
+          </h2>
+          <p
+            v-if="!status.keys?.length"
+            class="text-secondary small mb-0"
           >
-            Install key
+            No public keys returned.
+          </p>
+          <div
+            v-for="key in status.keys"
+            :key="key.keyId ?? key.publicKeyHex"
+            class="jm-key-entry mb-2"
+          >
+            <dl class="jm-dl-grid mb-2">
+              <div>
+                <dt>Key ID</dt>
+                <dd class="jm-mono">
+                  {{ key.keyId }}
+                </dd>
+              </div>
+              <div>
+                <dt>Proof validated</dt>
+                <dd>
+                  <span
+                    v-if="key.proofValidated"
+                    class="small jm-text-emerald"
+                  >
+                    Verified
+                  </span>
+                  <span
+                    v-else
+                    class="jm-pill jm-pill-amber"
+                  >
+                    Not verified
+                  </span>
+                </dd>
+              </div>
+              <div class="jm-dl-full">
+                <dt>Public key</dt>
+                <dd class="jm-mono text-break">
+                  {{ key.publicKeyHex || 'unavailable' }}
+                </dd>
+              </div>
+              <div>
+                <dt>Registration{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
+                <dd class="jm-mono text-break">
+                  {{ formatRegistration(key.registration) }}
+                </dd>
+              </div>
+              <template v-if="key.registration">
+                <div>
+                  <dt>Effective epoch</dt>
+                  <dd class="jm-mono">
+                    {{ key.registration.effectiveEpoch ?? 'unavailable' }}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Registration epoch</dt>
+                  <dd class="jm-mono">
+                    {{ key.registration.registrationEpoch ?? 'unavailable' }}
+                  </dd>
+                </div>
+              </template>
+              <div>
+                <dt>Eligibility / snapshots{{ statusHistorical ? ' (historical, not current)' : '' }}</dt>
+                <dd class="jm-mono text-break">
+                  {{ formatEligibility(key.eligibility) }}
+                </dd>
+              </div>
+              <div>
+                <dt>Installation / loaded fingerprint</dt>
+                <dd class="jm-mono text-break">
+                  {{ formatInstallation(key.installation) }}
+                </dd>
+              </div>
+            </dl>
+            <BButton
+              v-if="isDijkstraEra"
+              variant="secondary"
+              size="sm"
+              :disabled="key.keyId == null || !targetReady() || !!pending"
+              @click="requestKeyAction('install', key.keyId!)"
+            >
+              Install key
+            </BButton>
+          </div>
+        </div>
+      </template>
+
+      <div
+        v-if="isDijkstraEra"
+        class="jm-sub-panel mb-3"
+      >
+        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+          <h2 class="jm-sub-panel-title mb-0">
+            Key preparation and import
+          </h2>
+          <span class="small text-secondary">
+            Era <span class="jm-mono text-light">{{ status?.era ?? 'unavailable' }}</span>, network <span class="jm-mono text-light">{{ status?.target?.networkKey ?? 'unavailable' }}</span>
+          </span>
+        </div>
+        <div class="mb-2">
+          <label
+            for="leios-signing-key"
+            class="form-label"
+          >Signing key envelope for import</label>
+          <textarea
+            id="leios-signing-key"
+            v-model="signingKey"
+            class="form-control jm-mono"
+            autocomplete="off"
+            rows="3"
+          />
+        </div>
+        <div class="row g-2 mb-3">
+          <div class="col-md-6">
+            <label
+              for="leios-public-key"
+              class="form-label"
+            >Claimed public key (optional)</label>
+            <input
+              id="leios-public-key"
+              v-model="publicKeyHex"
+              class="form-control jm-mono"
+            >
+          </div>
+          <div class="col-md-6">
+            <label
+              for="leios-proof"
+              class="form-label"
+            >Claimed proof (optional)</label>
+            <input
+              id="leios-proof"
+              v-model="proofOfPossessionHex"
+              class="form-control jm-mono"
+            >
+          </div>
+        </div>
+        <div class="jm-action-group">
+          <BButton
+            variant="secondary"
+            size="sm"
+            :disabled="!canAct()"
+            @click="requestKeyAction('prepare')"
+          >
+            Prepare key
+          </BButton>
+          <BButton
+            variant="secondary"
+            size="sm"
+            :disabled="!canAct() || !signingKey"
+            @click="requestKeyAction('import')"
+          >
+            Import key
           </BButton>
         </div>
+        <p
+          v-if="actionError"
+          class="jm-text-rose small mt-2 mb-0"
+        >
+          {{ actionError }}
+        </p>
+        <p
+          v-if="actionResult"
+          class="jm-text-emerald small mt-2 mb-0"
+        >
+          {{ actionResult }}
+        </p>
+      </div>
+
+      <div
+        v-if="isDijkstraEra"
+        class="jm-sub-panel mb-3"
+      >
+        <div
+          v-if="targetHost"
+          class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2"
+          data-testid="leios-host-preflight-readiness"
+        >
+          <span class="small text-secondary">
+            Target host: <code class="jm-mono text-light">{{ targetHost.hostname }}</code>
+          </span>
+          <div class="d-flex align-items-center gap-3 flex-wrap small">
+            <span
+              v-if="targetHost.reachable === true"
+              class="jm-text-emerald"
+            >
+              Reachable
+            </span>
+            <span
+              v-else-if="targetHost.reachable === false"
+              class="jm-pill jm-pill-rose"
+            >
+              Offline
+            </span>
+            <span
+              v-if="targetHost.systemdActive === true"
+              class="jm-text-emerald"
+            >
+              Systemd active
+            </span>
+            <span
+              v-else-if="targetHost.systemdActive === false"
+              class="jm-pill jm-pill-amber"
+            >
+              Systemd inactive
+            </span>
+            <span
+              v-if="targetHost.passwordlessSudo === true"
+              class="jm-text-emerald"
+              data-testid="leios-sudo-status-badge"
+            >
+              Passwordless sudo
+            </span>
+            <span
+              v-else-if="targetHost.passwordlessSudo === false"
+              class="jm-pill jm-pill-amber"
+              data-testid="leios-sudo-status-badge"
+            >
+              Sudo password required
+            </span>
+            <span
+              v-else
+              class="text-secondary"
+              data-testid="leios-sudo-status-badge"
+            >
+              Sudo unverified
+            </span>
+          </div>
+        </div>
+        <label class="form-label d-block mb-1">
+          Sudo password for installation (if needed)
+          <input
+            v-model="sudoPassword"
+            class="form-control mt-1"
+            type="password"
+            :placeholder="targetHost?.passwordlessSudo === true ? 'Optional (passwordless sudo verified)' : (targetHost?.passwordlessSudo === false ? 'Enter sudo password (required on this host)' : '')"
+            autocomplete="off"
+          >
+        </label>
+        <p
+          v-if="installResult"
+          class="small mt-2 mb-0 jm-mono"
+        >
+          Installation: {{ installResult.state }}; installed fingerprint: {{ installResult.installedFingerprint ?? 'unavailable' }}; loaded fingerprint: {{ installResult.loadedFingerprint ?? 'not observed' }}.
+        </p>
+        <p
+          v-if="installError"
+          class="jm-text-rose small mt-2 mb-0"
+        >
+          {{ installError }}
+        </p>
+      </div>
+
+      <div class="jm-sub-panel">
+        <h2 class="jm-sub-panel-title">
+          Registration, rotation and retirement cancellation
+        </h2>
+        <div class="row g-2">
+          <div class="col-md-4">
+            <label class="form-label d-block">Action
+              <select
+                v-model="registrationAction"
+                class="form-select mt-1"
+                :disabled="!!pending || registrationBusy"
+              >
+                <option value="register">Register stake pool</option>
+                <option
+                  v-if="status?.era === 'dijkstra'"
+                  value="rotate"
+                >
+                  Rotate voting key
+                </option>
+                <option value="cancel">Cancel scheduled retirement</option>
+              </select>
+            </label>
+          </div>
+          <div
+            v-if="registrationAction !== 'cancel' && status?.era === 'dijkstra'"
+            class="col-md-4"
+          >
+            <label class="form-label d-block">Prepared key
+              <select
+                v-model="registrationKeyId"
+                class="form-select mt-1"
+                :disabled="!!pending || registrationBusy"
+              >
+                <option :value="null">Select a key</option>
+                <option
+                  v-for="key in status?.keys?.filter(item => item.keyId != null && item.proofValidated)"
+                  :key="key.keyId!"
+                  :value="key.keyId"
+                >
+                  {{ key.keyId }} — {{ key.publicKeyHex }}
+                </option>
+              </select>
+            </label>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label d-block">Fee payer
+              <select
+                v-model="registrationPayer"
+                class="form-select mt-1"
+                :disabled="!!pending || registrationBusy"
+              >
+                <option :value="null">Select an account</option>
+                <option
+                  v-for="option in store.registrationFeesSelectOptions()"
+                  :key="option.value"
+                  :value="option.value"
+                >{{ option.text }}</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <BButton
+          class="mt-3"
+          variant="primary"
+          size="sm"
+          :disabled="!canSubmitRegistration"
+          @click="requestRegistration"
+        >
+          {{ registrationActionLabel(registrationAction) }}
+        </BButton>
+        <p
+          v-if="status && !status.era"
+          class="jm-text-amber small mt-2 mb-0"
+        >
+          Current chain era is unavailable from the observer node; registration actions are disabled until era evidence is established.
+        </p>
+        <p
+          v-if="registrationError"
+          class="jm-text-rose small mt-2 mb-0"
+        >
+          {{ registrationError }}
+        </p>
       </div>
     </template>
-
-    <div
-      v-if="isDijkstraEra"
-      class="jm-sub-panel mb-3"
-    >
-      <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
-        <h5 class="jm-sub-panel-title mb-0">
-          Key preparation and import
-        </h5>
-        <span class="jm-pill jm-pill-slate jm-mono">
-          Current era: {{ status?.era ?? 'unavailable' }} • Network: {{ status?.target?.networkKey ?? 'unavailable' }}
-        </span>
-      </div>
-      <div class="mb-2">
-        <label
-          for="leios-signing-key"
-          class="form-label"
-        >Signing key envelope for import</label>
-        <textarea
-          id="leios-signing-key"
-          v-model="signingKey"
-          class="form-control jm-mono"
-          autocomplete="off"
-          rows="3"
-        />
-      </div>
-      <div class="row g-2 mb-3">
-        <div class="col-md-6">
-          <label
-            for="leios-public-key"
-            class="form-label"
-          >Claimed public key (optional)</label>
-          <input
-            id="leios-public-key"
-            v-model="publicKeyHex"
-            class="form-control jm-mono"
-          >
-        </div>
-        <div class="col-md-6">
-          <label
-            for="leios-proof"
-            class="form-label"
-          >Claimed proof (optional)</label>
-          <input
-            id="leios-proof"
-            v-model="proofOfPossessionHex"
-            class="form-control jm-mono"
-          >
-        </div>
-      </div>
-      <div class="d-flex gap-2 flex-wrap">
-        <BButton
-          variant="outline-success"
-          size="sm"
-          :disabled="!canAct()"
-          @click="requestKeyAction('prepare')"
-        >
-          Prepare key
-        </BButton>
-        <BButton
-          variant="outline-success"
-          size="sm"
-          :disabled="!canAct() || !signingKey"
-          @click="requestKeyAction('import')"
-        >
-          Import key
-        </BButton>
-      </div>
-      <p
-        v-if="actionError"
-        class="text-danger small mt-2 mb-0"
-      >
-        {{ actionError }}
-      </p>
-      <p
-        v-if="actionResult"
-        class="text-success small mt-2 mb-0"
-      >
-        {{ actionResult }}
-      </p>
-    </div>
-
-    <div
-      v-if="isDijkstraEra"
-      class="jm-sub-panel mb-3"
-    >
-      <div
-        v-if="targetHost"
-        class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2"
-        data-testid="leios-host-preflight-readiness"
-      >
-        <span class="small text-secondary">
-          Target host: <code class="jm-mono">{{ targetHost.hostname }}</code>
-        </span>
-        <div class="d-flex align-items-center gap-2 flex-wrap">
-          <span
-            v-if="targetHost.reachable === true"
-            class="jm-pill jm-pill-emerald"
-          >
-            Reachable
-          </span>
-          <span
-            v-else-if="targetHost.reachable === false"
-            class="jm-pill jm-pill-rose"
-          >
-            Unreachable
-          </span>
-          <span
-            v-if="targetHost.systemdActive === true"
-            class="jm-pill jm-pill-emerald"
-          >
-            systemd Active
-          </span>
-          <span
-            v-else-if="targetHost.systemdActive === false"
-            class="jm-pill jm-pill-amber"
-          >
-            systemd Inactive
-          </span>
-          <span
-            v-if="targetHost.passwordlessSudo === true"
-            class="jm-pill jm-pill-emerald"
-            data-testid="leios-sudo-status-badge"
-          >
-            NOPASSWD Sudo Ready
-          </span>
-          <span
-            v-else-if="targetHost.passwordlessSudo === false"
-            class="jm-pill jm-pill-amber"
-            data-testid="leios-sudo-status-badge"
-          >
-            Sudo Password Required
-          </span>
-          <span
-            v-else
-            class="jm-pill jm-pill-slate"
-            data-testid="leios-sudo-status-badge"
-          >
-            Sudo Unverified
-          </span>
-        </div>
-      </div>
-      <label class="form-label d-block mb-1">
-        Sudo password for installation (if needed)
-        <input
-          v-model="sudoPassword"
-          class="form-control mt-1"
-          type="password"
-          :placeholder="targetHost?.passwordlessSudo === true ? 'Optional — NOPASSWD sudo verified' : (targetHost?.passwordlessSudo === false ? 'Enter sudo password (required on this host)' : '')"
-          autocomplete="off"
-        >
-      </label>
-      <p
-        v-if="installResult"
-        class="small mt-2 mb-0 jm-mono"
-      >
-        Installation: {{ installResult.state }}; installed fingerprint: {{ installResult.installedFingerprint ?? 'unavailable' }}; loaded fingerprint: {{ installResult.loadedFingerprint ?? 'not observed' }}.
-      </p>
-      <p
-        v-if="installError"
-        class="text-danger small mt-2 mb-0"
-      >
-        {{ installError }}
-      </p>
-    </div>
-
-    <div class="jm-sub-panel">
-      <h5 class="jm-sub-panel-title">
-        Registration, rotation and retirement cancellation
-      </h5>
-      <div class="row g-2">
-        <div class="col-md-4">
-          <label class="form-label d-block">Action
-            <select
-              v-model="registrationAction"
-              class="form-select mt-1"
-              :disabled="!!pending || registrationBusy"
-            >
-              <option value="register">Register pool</option>
-              <option
-                v-if="status?.era === 'dijkstra'"
-                value="rotate"
-              >
-                Rotate registered key
-              </option>
-              <option value="cancel">Cancel scheduled retirement</option>
-            </select>
-          </label>
-        </div>
-        <div
-          v-if="registrationAction !== 'cancel' && status?.era === 'dijkstra'"
-          class="col-md-4"
-        >
-          <label class="form-label d-block">Prepared key
-            <select
-              v-model="registrationKeyId"
-              class="form-select mt-1"
-              :disabled="!!pending || registrationBusy"
-            >
-              <option :value="null">Select a key</option>
-              <option
-                v-for="key in status?.keys?.filter(item => item.keyId != null && item.proofValidated)"
-                :key="key.keyId!"
-                :value="key.keyId"
-              >
-                {{ key.keyId }} — {{ key.publicKeyHex }}
-              </option>
-            </select>
-          </label>
-        </div>
-        <div class="col-md-4">
-          <label class="form-label d-block">Fee payer
-            <select
-              v-model="registrationPayer"
-              class="form-select mt-1"
-              :disabled="!!pending || registrationBusy"
-            >
-              <option :value="null">Select an account</option>
-              <option
-                v-for="option in store.registrationFeesSelectOptions()"
-                :key="option.value"
-                :value="option.value"
-              >{{ option.text }}</option>
-            </select>
-          </label>
-        </div>
-      </div>
-      <BButton
-        class="mt-2"
-        variant="success"
-        size="sm"
-        :disabled="!canSubmitRegistration"
-        @click="requestRegistration"
-      >
-        Submit
-      </BButton>
-      <p
-        v-if="status && !status.era"
-        class="text-warning small mt-2 mb-0"
-      >
-        Current chain era is unavailable from the observer node; registration actions are disabled until era evidence is established.
-      </p>
-      <p
-        v-if="registrationError"
-        class="text-danger small mt-2 mb-0"
-      >
-        {{ registrationError }}
-      </p>
-    </div>
   </section>
 </template>
 
@@ -446,13 +477,19 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { BButton } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
+import {
+  classifyAuthorizationError,
+  type SpendingPasswordErrorKind,
+  type SpendingPasswordSummaryTone
+} from '@/stores/spendingPasswordModal'
 import { generateUUID } from '@/utils/filters'
+import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
 import type { PoolRegistrationResult } from '@/types'
 
 const props = defineProps<{ nodeId: number }>()
 const store = useJorManagerStore()
-const modalStore = useSpendingPasswordModalStore()
+const authStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
+
 const node = computed(() => store.nodes.find(item => item.id === props.nodeId) as
   | (typeof store.nodes[number] & { hostId: number; poolId?: string | null })
   | undefined)
@@ -538,10 +575,11 @@ function formatInstallation(installation: unknown): string {
     if (inst.installedFingerprint) parts.push(`installed: ${inst.installedFingerprint.slice(0, 12)}…`)
     if (inst.loadedFingerprint) parts.push(`loaded: ${inst.loadedFingerprint.slice(0, 12)}…`)
     if (inst.error) parts.push(`error: ${inst.error}`)
-    return parts.length ? parts.join(' • ') : 'not observed'
+    return parts.length ? parts.join(', ') : 'not observed'
   }
   return String(installation)
 }
+
 const sudoPassword = ref('')
 const signingKey = ref('')
 const publicKeyHex = ref('')
@@ -549,6 +587,7 @@ const proofOfPossessionHex = ref('')
 const pending = ref(false)
 const actionError = ref('')
 const actionResult = ref('')
+
 type Target = { nodeId: number; hostId: number; poolId?: string; networkKey?: string }
 type KeyAction = {
   intent: 'prepare' | 'import' | 'install'; requestId: string; target: Target; generation: number
@@ -561,9 +600,11 @@ const installError = ref('')
 let lastIntent = ''
 let lastRequestId = ''
 let clearingSecrets = false
+
 watch([signingKey, publicKeyHex, proofOfPossessionHex], () => {
   if (!clearingSecrets) { lastIntent = ''; lastRequestId = '' }
 }, { flush: 'sync' })
+
 type RegistrationRequest = { requestId: string; nodeId: number; hostId: number; poolId: string | null; era: string; networkKey: string; generation: number; feePayerAccountId: number; keyId: number | null; action: 'register' | 'rotate' | 'cancel' }
 const registrationAction = ref<'register' | 'rotate' | 'cancel'>('register')
 const registrationKeyId = ref<number | null>(null)
@@ -571,14 +612,33 @@ const registrationPayer = ref<number | null>(null)
 const registrationBusy = ref(false)
 const registrationError = ref('')
 let registrationRequestId = generateUUID()
+
+interface PendingLeiosAuth {
+  kind: 'registration' | 'key'
+  actionLabel: string
+  targetLabel: string
+  summaryLabel: string
+  summaryValue: string
+  summaryTone: SpendingPasswordSummaryTone
+  preserveNote: string
+  registration?: RegistrationRequest
+  keyAction?: KeyAction
+}
+
+const pendingAuth = ref<PendingLeiosAuth | null>(null)
+const authErrorMessage = ref<string | null>(null)
+const authErrorKind = ref<SpendingPasswordErrorKind | null>(null)
+
 watch([registrationAction, registrationKeyId, registrationPayer, () => props.nodeId], () => {
   registrationRequestId = generateUUID()
 }, { flush: 'sync' })
+
 watch(() => status.value?.era, era => {
   if (era && era !== 'dijkstra' && registrationAction.value === 'rotate') {
     registrationAction.value = 'cancel'
   }
 }, { immediate: true })
+
 const canSubmitRegistration = computed(() => !!node.value && store.connected && !store.leiosStatusError && !pending.value && !registrationBusy.value &&
   ['dijkstra', 'conway'].includes(status.value?.era ?? '') && !!status.value?.target?.networkKey &&
   registrationPayer.value != null &&
@@ -588,13 +648,27 @@ const canSubmitRegistration = computed(() => !!node.value && store.connected && 
 
 function registrationActionLabel(action: RegistrationRequest['action']): string {
   switch (action) {
-    case 'rotate': return 'Rotate Leios Voting Key'
-    case 'cancel': return 'Cancel Scheduled Retirement'
-    default: return 'Register Stake Pool'
+    case 'rotate': return 'Rotate voting key'
+    case 'cancel': return 'Cancel retirement'
+    default: return 'Register stake pool'
   }
 }
 
-async function requestRegistration() {
+function cancelInlineAuth() {
+  if (pending.value || registrationBusy.value) return
+  pendingAuth.value = null
+  authErrorMessage.value = null
+  authErrorKind.value = null
+}
+
+function clearInlineValidationError() {
+  if (authErrorKind.value === 'validation') {
+    authErrorMessage.value = null
+    authErrorKind.value = null
+  }
+}
+
+function requestRegistration() {
   if (!canSubmitRegistration.value || !node.value || !status.value?.target?.networkKey || registrationPayer.value == null) return
   const networkKey = status.value.target.networkKey
   const data: RegistrationRequest = {
@@ -606,17 +680,21 @@ async function requestRegistration() {
   const poolSuffix = node.value.poolId ? `${node.value.poolId.slice(0, 12)}…` : `node ${props.nodeId}`
   const feePayerText = store.registrationFeesSelectOptions().find(opt => opt.value === data.feePayerAccountId)?.text || `Account #${data.feePayerAccountId}`
   const summaryValue = data.keyId != null
-    ? `Key #${data.keyId} • Era ${data.era} • Fee payer: ${feePayerText}`
-    : `Era ${data.era} • Fee payer: ${feePayerText}`
-  await modalStore.requestConfirmation({
-    action: 'submit-leios-registration',
+    ? `Key #${data.keyId}, era ${data.era}, fee payer ${feePayerText}`
+    : `Era ${data.era}, fee payer ${feePayerText}`
+
+  authErrorMessage.value = null
+  authErrorKind.value = null
+  pendingAuth.value = {
+    kind: 'registration',
     actionLabel: registrationActionLabel(data.action),
     targetLabel: `${node.value.name} (${poolSuffix})`,
     summaryLabel: 'Registration',
     summaryValue,
     summaryTone: data.action === 'cancel' ? 'amber' : 'cyan',
-    onAuthorize: (password) => submitRegistration(data, password)
-  })
+    preserveNote: '',
+    registration: data
+  }
 }
 
 async function submitRegistration(request: RegistrationRequest, password: string) {
@@ -635,6 +713,7 @@ async function submitRegistration(request: RegistrationRequest, password: string
     if (!['submitted', 'confirmed'].includes(result.state)) throw new Error(`Transaction outcome: ${result.state}`)
     store.toastSuccess = { title: 'Pool action submitted', message: result.txId }
     if (registrationRequestId === request.requestId) registrationRequestId = generateUUID()
+    pendingAuth.value = null
     refresh()
   } catch (error) {
     registrationError.value = error instanceof Error ? error.message : String(error)
@@ -659,9 +738,9 @@ function canAct() {
 
 function keyActionLabel(intent: KeyAction['intent']): string {
   switch (intent) {
-    case 'prepare': return 'Prepare Leios Key'
-    case 'import': return 'Import Leios Signing Key'
-    case 'install': return 'Install Leios Key'
+    case 'prepare': return 'Prepare Leios key'
+    case 'import': return 'Import Leios key'
+    case 'install': return 'Install Leios key'
   }
 }
 
@@ -676,7 +755,7 @@ function keyActionSummary(intent: KeyAction['intent'], target: Target, keyId?: n
   }
 }
 
-async function requestKeyAction(intent: KeyAction['intent'], keyId?: number) {
+function requestKeyAction(intent: KeyAction['intent'], keyId?: number) {
   const target = selectedTarget()
   if (!target || !canAct() || (intent === 'import' && !signingKey.value)) return
   const request: KeyAction = {
@@ -693,16 +772,19 @@ async function requestKeyAction(intent: KeyAction['intent'], keyId?: number) {
   }
   request.requestId = lastRequestId
   const nodeName = node.value?.name ?? `Node #${props.nodeId}`
-  await modalStore.requestConfirmation({
-    action: 'submit-leios-key',
+
+  authErrorMessage.value = null
+  authErrorKind.value = null
+  pendingAuth.value = {
+    kind: 'key',
     actionLabel: keyActionLabel(intent),
     targetLabel: `${nodeName} @ Host #${target.hostId}`,
-    summaryLabel: 'Key Material',
+    summaryLabel: 'Key material',
     summaryValue: keyActionSummary(intent, target, keyId),
     summaryTone: intent === 'install' ? 'amber' : 'emerald',
     preserveNote: intent === 'prepare' ? '' : 'Your staged key and sudo credentials remain intact.',
-    onAuthorize: (password) => submitKeyAction(request, password)
-  })
+    keyAction: request
+  }
 }
 
 async function submitKeyAction(request: KeyAction, password: string) {
@@ -742,6 +824,7 @@ async function submitKeyAction(request: KeyAction, password: string) {
     else if (intent === 'import') actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} imported.`
     else actionResult.value = `Key ${(result as KeyResult).key?.keyId ?? 'unavailable'} prepared.`
     lastIntent = ''; lastRequestId = ''
+    pendingAuth.value = null
     refresh()
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -750,6 +833,32 @@ async function submitKeyAction(request: KeyAction, password: string) {
     throw error
   } finally {
     pending.value = false
+  }
+}
+
+async function submitInlineAuth(rawPassword: string) {
+  if (!pendingAuth.value || pending.value || registrationBusy.value) return
+  if (rawPassword.trim().length === 0) {
+    authErrorKind.value = 'validation'
+    authErrorMessage.value = 'Enter your spending password to continue.'
+    authStepRef.value?.focusInput()
+    return
+  }
+
+  const auth = pendingAuth.value
+  authErrorMessage.value = null
+  authErrorKind.value = null
+  try {
+    if (auth.kind === 'registration' && auth.registration) {
+      await submitRegistration(auth.registration, rawPassword)
+    } else if (auth.kind === 'key' && auth.keyAction) {
+      await submitKeyAction(auth.keyAction, rawPassword)
+    }
+  } catch (error) {
+    const classified = classifyAuthorizationError(error, auth.preserveNote)
+    authErrorKind.value = classified.kind
+    authErrorMessage.value = classified.message
+    authStepRef.value?.focusInput()
   }
 }
 
@@ -763,8 +872,7 @@ onMounted(() => {
 })
 watch(() => store.connected, connected => { if (connected) refresh() })
 onUnmounted(() => {
-  modalStore.cancelIfAction('submit-leios-registration')
-  modalStore.cancelIfAction('submit-leios-key')
+  pendingAuth.value = null
   clearingSecrets = true
   signingKey.value = ''
   sudoPassword.value = ''
@@ -799,14 +907,7 @@ onUnmounted(() => {
 
 .jm-key-entry {
   background: var(--jm-bg-surface);
-  border: 1px solid var(--jm-border-subtle);
   border-radius: var(--jm-radius-sm);
-  padding: 0.9rem;
-}
-
-@media (max-width: 720px) {
-  .jm-dl-grid {
-    grid-template-columns: 1fr;
-  }
+  padding: 0.875rem;
 }
 </style>

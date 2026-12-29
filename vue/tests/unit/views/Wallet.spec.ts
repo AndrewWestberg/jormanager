@@ -42,22 +42,28 @@ describe('wallet', () => {
     select.value = '1'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await flushPromises()
-    Array.from(modal.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Submit')!.click()
+    Array.from(modal.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Register address')!.click()
     await flushPromises()
 
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Register Staking Address')
-    expect(modalStore.targetLabel).toContain('Stake')
-    expect(modalStore.summaryValue).toContain('2 ADA deposit + tx fee')
+    // Inline step inside modal — no stacked SpendingPasswordConfirmModal
+    expect(modalStore.isVisible).toBe(false)
+    expect(modal.querySelector('[data-testid="spending-password-step"]')).not.toBeNull()
+    expect(modal.querySelector('[data-testid="spending-password-action"]')?.textContent?.trim()).toBe('Register address')
+    expect(modal.querySelector('[data-testid="spending-password-target"]')?.textContent).toContain('Stake')
+    expect(modal.querySelector('[data-testid="spending-password-detail"]')?.textContent).toContain('2 ADA deposit + tx fee')
 
-    const pendingStake = modalStore.submitPassword('secret')
+    const pwInput = modal.querySelector<HTMLInputElement>('#spending-password-input')!
+    pwInput.value = 'secret'
+    pwInput.dispatchEvent(new Event('input', { bubbles: true }))
+    modal.querySelector<HTMLButtonElement>('#modal-confirm')!.click()
+    await flushPromises()
+
     expect(send).toHaveBeenCalledWith('/jormanager/updatestakingaddress', { id: 1, stakingFeesAccount: 1, isRegistration: true, spendingPassword: 'secret' })
     store.handleMessage({ type: 'updatestakingaddress', exception: { message: 'Rejected' } })
-    await expect(pendingStake).resolves.toBe(false)
+    await flushPromises()
     expect(store.toastError?.message).toBe('Rejected')
     expect(store.stakingSubmitting).toBe(false)
-    expect(modalStore.isVisible).toBe(true)
-    modalStore.cancel()
+    expect(modal.querySelector('[data-testid="spending-password-step"]')).not.toBeNull()
     wrapper.unmount()
   })
 
@@ -105,26 +111,26 @@ describe('wallet', () => {
     })
     await flushPromises()
 
-    await wrapper.find('button[aria-label="Delete this Entry"]').trigger('click')
+    await wrapper.find('button[aria-label="Delete wallet tickr_owner"]').trigger('click')
     await flushPromises()
 
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Delete Wallet Entry')
+    expect(modalStore.actionLabel).toBe('Delete wallet')
     expect(modalStore.targetLabel).toBe('tickr_owner')
     expect(modalStore.summaryValue).toContain('₳25.000000')
 
-    // Wrong password rejects inline; walletItems MUST remain intact (never flashing "No wallet entries yet")
+    // Wrong password rejects inline; walletItems MUST remain intact (never flashing empty state)
     const failedDelete = modalStore.submitPassword('wrong-password')
     expect(store.walletItems).toHaveLength(1)
-    expect(wrapper.text()).not.toContain('No wallet entries yet')
+    expect(wrapper.text()).not.toContain('No wallets configured')
     store.handleMessage({ type: 'deletewalletentry', exception: { message: 'Invalid spending password!' } })
     await expect(failedDelete).resolves.toBe(false)
 
     expect(store.walletItems).toHaveLength(1)
     expect(wrapper.text()).toContain('tickr_owner')
-    expect(wrapper.text()).not.toContain('No wallet entries yet')
+    expect(wrapper.text()).not.toContain('No wallets configured')
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.errorMessage).toContain('Invalid spending password! Your wallet entries remain intact.')
+    expect(modalStore.errorMessage).toContain('Invalid spending password! Your wallets remain intact.')
 
     // Immediate retry with valid password succeeds
     const validDelete = modalStore.submitPassword('correct-password')
@@ -159,7 +165,7 @@ describe('wallet', () => {
     })
     await flushPromises()
 
-    const createBtn = wrapper.findAll('button').find(btn => btn.text().includes('+ Create Entry'))!
+    const createBtn = wrapper.findAll('button').find(btn => btn.text().includes('Add wallet'))!
     await createBtn.trigger('click')
     await flushPromises()
     expect(wrapper.find('#add_wallet').exists()).toBe(true)
@@ -179,12 +185,12 @@ describe('wallet', () => {
     setFile('#staking-vkey-file', makeKeyFile('staking.vkey', 'stake-vkey-cbor'))
     await flushPromises()
 
-    const submitWizardBtn = wrapper.findAll('#add_wallet button').find(btn => btn.text().includes('Create Wallet Entry'))!
+    const submitWizardBtn = wrapper.findAll('#add_wallet button').find(btn => btn.text().trim() === 'Add wallet')!
     await submitWizardBtn.trigger('click')
     await flushPromises()
 
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Create Stake Wallet')
+    expect(modalStore.actionLabel).toBe('Add stake wallet')
     expect(modalStore.targetLabel).toBe('tickr_owner')
     expect(modalStore.summaryLabel).toBe('Staged Keys')
     expect(modalStore.summaryValue).toBe('4 key files: payment.skey, payment.vkey, staking.skey, staking.vkey')
@@ -303,7 +309,6 @@ describe('wallet', () => {
     await flushPromises()
     const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
     expect(tooltips.some(el => el.textContent?.trim() === 'Defragment UTxOs')).toBe(true)
-    expect(tooltips.some(el => el.textContent?.trim() === '2 unspent UTxO(s)')).toBe(true)
     for (const tooltip of tooltips) {
       expect(tooltip.getAttribute('variant')).toBeNull()
     }
@@ -368,12 +373,12 @@ describe('wallet', () => {
     })
     await flushPromises()
 
-    const saveBackupBtn = wrapper.findAll('button').find(btn => btn.text().includes('Save Backup'))!
+    const saveBackupBtn = wrapper.findAll('button').find(btn => btn.text().includes('Download backup'))!
     await saveBackupBtn.trigger('click')
     await flushPromises()
 
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Download Key Backup')
+    expect(modalStore.actionLabel).toBe('Download backup')
     expect(modalStore.targetLabel).toBe('Encrypted Key Archive (jormanager_backup.tar.age)')
 
     // 1. HTTP 401 keeps SpendingPasswordConfirmModal open and shows inline password error
