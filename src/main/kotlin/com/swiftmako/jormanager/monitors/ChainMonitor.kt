@@ -129,6 +129,9 @@ class ChainMonitor(
                         .shelleyGenesisHash
                         .hexToByteArray()
                 require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
+                // Load intersection candidates before connecting so slow cold-start DB queries
+                // cannot exceed cardano-node's post-handshake protocolIdleTimeout.
+                val chainBlocks = getChainBlocksForSyncStart(chainRepository)
                 aSocket(selector)
                     .tcp()
                     .connect(InetSocketAddress(host.dialAddress(node.listen), node.port)) {
@@ -149,7 +152,7 @@ class ChainMonitor(
                                 ChainSyncProtocol(
                                     host = host,
                                     shelleyGenesisHash = genesisHash,
-                                    chainBlocks = getChainBlocksForSyncStart(chainRepository),
+                                    chainBlocks = chainBlocks,
                                     chainRepository = chainRepository,
                                     isPooltool = false,
                                     pooltoolService = pooltoolService,
@@ -253,6 +256,10 @@ class ChainMonitor(
                         .hexToByteArray()
                 require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
                 coordinator.registerNetwork(key, byronGenesisHash.lowercase(), genesisOutputs)
+                // Reestablish target metadata and load intersection points before connecting so slow
+                // startup queries or remote checks cannot exceed cardano-node's post-handshake protocolIdleTimeout.
+                cardanoRepository.reestablishTarget(host, node)
+                val intersectionPoints = coordinator.intersectionPoints(key)
                 aSocket(selector)
                     .tcp()
                     .connect(InetSocketAddress(host.dialAddress(node.listen), node.port)) {
@@ -269,7 +276,6 @@ class ChainMonitor(
                         coroutineScope {
                             var executionFailure: Throwable? = null
                             try {
-                                cardanoRepository.reestablishTarget(host, node)
                                 val active = requireNotNull(session)
                                 val leios = LeiosFetchProtocol(isCurrent = active::isCurrentGeneration)
                                 connectionMux.execute(
@@ -286,7 +292,7 @@ class ChainMonitor(
                                         active,
                                         node,
                                         cardanoRepository,
-                                        coordinator.intersectionPoints(key),
+                                        intersectionPoints,
                                         persistChainHeaders = !node.isDefault,
                                     ),
                                     BlockFetchProtocol(active, leios, this),

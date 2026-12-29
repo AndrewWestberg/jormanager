@@ -39,9 +39,12 @@ object JormanagerCbor {
             maxDocumentBytes = 16L * 1024L * 1024L,
         )
 
+    // Cardano ledger payloads (PlutusData, metadata, native scripts) have no consensus
+    // CBOR nesting depth cap beyond transaction/block byte size limits. All ledger decoders
+    // and projections are iterative, so nesting depth is bounded by maxDocumentBytes.
     val ledgerConstraints: CborStreamConstraints =
         CborStreamConstraints(
-            maxNestingDepth = 256,
+            maxNestingDepth = Int.MAX_VALUE,
             maxPreallocationBytes = 65_536,
             maxCollectionLength = 2_000_000L,
             maxStringBytes = 32L * 1024L * 1024L,
