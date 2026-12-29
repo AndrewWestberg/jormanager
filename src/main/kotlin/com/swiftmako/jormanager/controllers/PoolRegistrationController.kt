@@ -16,6 +16,7 @@ import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.PoolRegistrationCertificateBuilder
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
+import io.github.oshai.kotlinlogging.KotlinLogging
 import java.math.BigInteger
 import java.util.UUID
 import org.springframework.data.repository.findByIdOrNull
@@ -43,6 +44,7 @@ class PoolRegistrationController(
     private val relayRepository: RelayRepository,
     private val messages: SimpMessagingTemplate,
 ) {
+    private val log = KotlinLogging.logger("PoolRegistrationController")
     private val cli = AdminCliTransactionSupport(json, nodes, hosts, files, wallets, eras, parameters, walletUtils, builder, ledger)
 
     data class SubmitRequest(
@@ -371,6 +373,11 @@ class PoolRegistrationController(
         try {
             SocketResponse.Success("leios_registration_submitted", execute(input))
         } catch (e: Exception) {
+            if (e !is InvalidSpendingPasswordException) {
+                log.warn(e) {
+                    "Pool registration submission failed for node=${input.nodeId} action=${input.action} keyId=${input.keyId} requestId=${input.requestId}"
+                }
+            }
             SocketResponse.errorOrInvalidPassword("leios_registration_submitted", e, input.requestId) {
                 SocketResponse.PublicFailure(
                     e.javaClass.simpleName,

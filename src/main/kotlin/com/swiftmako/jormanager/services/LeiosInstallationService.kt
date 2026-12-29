@@ -1,8 +1,5 @@
 package com.swiftmako.jormanager.services
 
-import tools.jackson.databind.JsonNode
-import tools.jackson.databind.ObjectMapper
-import tools.jackson.databind.node.ArrayNode
 import com.swiftmako.jormanager.controllers.LeiosController
 import com.swiftmako.jormanager.controllers.utils.HostConnection
 import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
@@ -12,8 +9,6 @@ import com.swiftmako.jormanager.entities.KeyInstallation
 import com.swiftmako.jormanager.entities.LeiosVotingKey
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.ktx.hexToByteArray
-import com.swiftmako.jormanager.utils.JormanagerCbor
-import com.swiftmako.jormanager.utils.requireUntaggedBytes
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.LeiosInstallRequest
 import com.swiftmako.jormanager.repositories.CardanoRepository
@@ -22,12 +17,20 @@ import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.KeyInstallationRepository
 import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
+import com.swiftmako.jormanager.utils.JormanagerCbor
+import com.swiftmako.jormanager.utils.requireUntaggedBytes
+import io.github.oshai.kotlinlogging.KotlinLogging
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.databind.node.ArrayNode
 
 @Service
 class LeiosInstallationService(
@@ -40,7 +43,11 @@ class LeiosInstallationService(
     private val eras: CardanoRepository,
     private val jdbc: JdbcTemplate,
     private val json: ObjectMapper,
+    transactionManager: PlatformTransactionManager,
 ) {
+    private val log = KotlinLogging.logger("LeiosInstallationService")
+    private val transaction = TransactionTemplate(transactionManager)
+
     data class Result(
         val requestId: String,
         val target: LeiosController.Target,
@@ -129,18 +136,29 @@ class LeiosInstallationService(
         target: LeiosController.Target,
         keyId: Long
     ): Context {
-        val node = requireNotNull(nodes.findByIdOrNull(target.nodeId))
-        val host = requireNotNull(hosts.findByIdOrNull(target.hostId))
-        require(!node.isDeleted && node.hostId == host.id && node.type in setOf("core", "pool"))
-        val producer = if (node.type == "pool") requireNotNull(node.parentId?.let(nodes::findByIdOrNull)) else node
-        require(producer.type == "core" && !producer.isDeleted && producer.hostId == host.id)
+        val node = requireNotNull(nodes.findByIdOrNull(target.nodeId)) { "Node ${target.nodeId} not found" }
+        val host = requireNotNull(hosts.findByIdOrNull(target.hostId)) { "Host ${target.hostId} not found" }
+        require(!node.isDeleted && node.hostId == host.id && node.type in setOf("core", "pool")) {
+            "Node ${node.id} is not an active core/pool on host ${host.id}"
+        }
+        val producer =
+            if (node.type == "pool") {
+                requireNotNull(node.parentId?.let(nodes::findByIdOrNull)) { "Parent core node ${node.parentId} not found" }
+            } else {
+                node
+            }
+        require(producer.type == "core" && !producer.isDeleted && producer.hostId == host.id) {
+            "Producer node ${producer.id} is not an active core node on host ${host.id}"
+        }
         val network = eras.networkKey(node)
-        require(eras.networkKey(producer) == network)
-        val pool = requireNotNull(node.poolId)
-        require(target.poolId == null || target.poolId == pool)
-        require(target.networkKey == null || target.networkKey == network)
-        val key = requireNotNull(keys.findByIdOrNull(keyId))
-        require(key.networkKey == network && key.poolId == pool && key.signingFileId != null)
+        require(eras.networkKey(producer) == network) { "Producer network differs from target node network" }
+        val pool = requireNotNull(node.poolId) { "Node ${node.id} has no poolId" }
+        require(target.poolId == null || target.poolId == pool) { "Target poolId does not match node poolId" }
+        require(target.networkKey == null || target.networkKey == network) { "Target networkKey does not match node networkKey" }
+        val key = requireNotNull(keys.findByIdOrNull(keyId)) { "Leios voting key $keyId not found" }
+        require(key.networkKey == network && key.poolId == pool && key.signingFileId != null) {
+            "Leios voting key $keyId does not match pool/network or lacks signing key material"
+        }
         val era =
             LeiosObserverResolver
                 .resolve(
@@ -150,8 +168,11 @@ class LeiosInstallationService(
                     nodes = nodes,
                     hosts = hosts,
                     eras = eras,
+                    reestablishPreferDefault = true,
                 ).evidence
-        require(era != null && era.freshness == "current" && era.era == "dijkstra" && era.networkKey == network)
+        require(era != null && era.freshness == "current" && era.era == "dijkstra" && era.networkKey == network) {
+            "Current Dijkstra era evidence unavailable for node ${producer.id} (observed=${era?.era}/${era?.freshness})"
+        }
         checkedPath(host.cardanoCliPath)
         val connection = HostConnection(host, producer)
         val folder = checkedPath("${host.nodeHomePath}/${producer.name}")
@@ -249,21 +270,33 @@ class LeiosInstallationService(
         require(PoolDeploymentService.isValidBlsSigningEnvelope(envelope)) { "Invalid signing key" }
         val id = UUID.randomUUID().toString()
         val intent = "direct:" + json.writeValueAsString(listOf(request.target.poolId, request.target.networkKey, c.target.poolId, c.target.networkKey))
-        val inserted = jdbc.update(
-            "INSERT INTO leios_install_previews(id,request_id,node_id,host_id,key_id,configuration_fingerprint,installed_fingerprint,disruption,created_at,state) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (request_id) DO NOTHING",
-            id,
-            request.requestId,
-            c.node.id,
-            c.host.id,
-            c.key.id,
-            c.fingerprint,
-            digest(c.key.publicKey),
-            intent,
-            java.sql.Timestamp.from(Instant.now()),
-            "prepared"
-        )
-        if (inserted == 0) return recorded(request, requireNotNull(journal(request.requestId)))
-        require(jdbc.update("UPDATE leios_install_previews SET state='installing' WHERE id=? AND state='prepared'", id) == 1)
+        // HikariCP runs with isAutoCommit=false, so each journal transition must commit explicitly.
+        val claimed =
+            requireNotNull(
+                transaction.execute {
+                    val inserted =
+                        jdbc.update(
+                            "INSERT INTO leios_install_previews(id,request_id,node_id,host_id,key_id,configuration_fingerprint,installed_fingerprint,disruption,created_at,state) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (request_id) DO NOTHING",
+                            id,
+                            request.requestId,
+                            c.node.id,
+                            c.host.id,
+                            c.key.id,
+                            c.fingerprint,
+                            digest(c.key.publicKey),
+                            intent,
+                            java.sql.Timestamp.from(Instant.now()),
+                            "prepared",
+                        )
+                    if (inserted == 0) {
+                        false
+                    } else {
+                        require(jdbc.update("UPDATE leios_install_previews SET state='installing' WHERE id=? AND state='prepared'", id) == 1)
+                        true
+                    }
+                },
+            )
+        if (!claimed) return recorded(request, requireNotNull(journal(request.requestId)))
         var writesStarted = false
         try {
             require(context(request.target, request.keyId).fingerprint == c.fingerprint) { "Installation target configuration changed" }
@@ -384,22 +417,26 @@ class LeiosInstallationService(
             val owner = connection.command(listOf("id", "-un")).trim()
             require(ownerMode == "$owner:600") { "Installed credential ownership or permissions are incorrect" }
             val publicFingerprint = digest(c.key.publicKey)
-            installations.save(
-                KeyInstallation(
-                    keyId = request.keyId,
-                    nodeId = request.target.nodeId,
-                    hostId = request.target.hostId,
-                    configurationFingerprint = c.fingerprint,
-                    installedFingerprint = publicFingerprint,
-                    permissionResult = ownerMode,
-                    state = "installed",
-                    observedAt = Instant.now()
+            transaction.executeWithoutResult {
+                installations.save(
+                    KeyInstallation(
+                        keyId = request.keyId,
+                        nodeId = request.target.nodeId,
+                        hostId = request.target.hostId,
+                        configurationFingerprint = c.fingerprint,
+                        installedFingerprint = publicFingerprint,
+                        permissionResult = ownerMode,
+                        state = "installed",
+                        observedAt = Instant.now(),
+                    ),
                 )
-            )
-            jdbc.update("UPDATE leios_install_previews SET state='installed' WHERE id=?", id)
+                jdbc.update("UPDATE leios_install_previews SET state='installed' WHERE id=?", id)
+            }
             return Result(request.requestId, c.target, request.keyId, "installed", publicFingerprint, null)
         } catch (error: Exception) {
-            jdbc.update("UPDATE leios_install_previews SET state='failed' WHERE id=?", id)
+            log.warn(error) {
+                "Leios key install execution failed for node=${request.target.nodeId} host=${request.target.hostId} keyId=${request.keyId} requestId=${request.requestId} writesStarted=$writesStarted"
+            }
             val safeReasons = setOf(
                 "Installation target configuration changed",
                 "Signing key does not match the selected public key",
@@ -408,17 +445,20 @@ class LeiosInstallationService(
                 "Installed credential ownership or permissions are incorrect"
             )
             val reason = error.message?.takeIf { it in safeReasons } ?: "Installation failed; inspect the producer configuration before retrying"
-            installations.save(
-                KeyInstallation(
-                    keyId = request.keyId,
-                    nodeId = request.target.nodeId,
-                    hostId = request.target.hostId,
-                    configurationFingerprint = c.fingerprint,
-                    state = "failed",
-                    observedAt = Instant.now(),
-                    sanitizedError = reason
+            transaction.executeWithoutResult {
+                jdbc.update("UPDATE leios_install_previews SET state='failed' WHERE id=?", id)
+                installations.save(
+                    KeyInstallation(
+                        keyId = request.keyId,
+                        nodeId = request.target.nodeId,
+                        hostId = request.target.hostId,
+                        configurationFingerprint = c.fingerprint,
+                        state = "failed",
+                        observedAt = Instant.now(),
+                        sanitizedError = reason,
+                    ),
                 )
-            )
+            }
             throw InstallationFailure(reason, if (writesStarted) "wait" else "retry")
         }
     }
