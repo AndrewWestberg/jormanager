@@ -102,8 +102,23 @@ describe('Wallet Defragment UTxOs UI & SendAdaModal Coin Selection', () => {
     })
     await nextTick()
 
-    // Fragmented (>20 UTxOs) gets amber exception pill; single UTxO renders plain tabular number
-    expect(wrapper.find('tbody .jm-pill-amber').text().trim()).toBe('47')
+    // Fragmented (>20 UTxOs) gets amber exception pill; multi-UTxO (2..20) gets plain amber text; single UTxO stays muted
+    const amberPills = wrapper.findAll('tbody .jm-pill-amber')
+    expect(amberPills).toHaveLength(1)
+    expect(amberPills[0].text().trim()).toBe('47')
+
+    const amberTextCells = wrapper.findAll('tbody .jm-text-amber')
+    expect(amberTextCells).toHaveLength(1)
+    expect(amberTextCells[0].text().trim()).toBe('12')
+    expect(amberTextCells[0].classes()).not.toContain('jm-pill')
+
+    const utxoRows = wrapper.findAll('tbody tr')
+    const singleUtxoCell = utxoRows[1].findAll('td')[3].find('span')
+    expect(singleUtxoCell.text().trim()).toBe('1')
+    expect(singleUtxoCell.classes()).toContain('text-secondary')
+    expect(singleUtxoCell.classes()).not.toContain('jm-text-amber')
+    expect(singleUtxoCell.classes()).not.toContain('jm-pill-amber')
+
     expect(wrapper.find('[data-testid="defragment-utxos-btn"]').exists()).toBe(false)
 
     store.connected = true

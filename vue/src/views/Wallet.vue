@@ -262,6 +262,12 @@
                 {{ (item as WalletItem).paymentAddrUtxoCount }}
               </span>
               <span
+                v-else-if="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 1"
+                class="jm-mono jm-text-amber"
+              >
+                {{ (item as WalletItem).paymentAddrUtxoCount }}
+              </span>
+              <span
                 v-else-if="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 0"
                 class="jm-mono text-secondary"
               >
