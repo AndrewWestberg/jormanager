@@ -3,9 +3,19 @@
     id="app"
     class="jm-app-shell"
   >
+    <a
+      href="#main-content"
+      class="jm-skip-link"
+    >
+      Skip to main content
+    </a>
     <Header />
     <ConnectionStatusBanner v-if="!connected" />
-    <main class="jm-main">
+    <main
+      id="main-content"
+      class="jm-main"
+      tabindex="-1"
+    >
       <router-view v-slot="{ Component }">
         <Transition
           name="jm-fade"
@@ -78,6 +88,12 @@ function toastIcon(variant: ToastItem['variant']): [string, string] {
   }
 }
 
+const TOAST_DURATION_MS: Record<Exclude<ToastItem['variant'], 'danger'>, number> = {
+  success: 4000,
+  info: 4500,
+  warning: 7000
+}
+
 function addToast(data: { title: string; message: string } | null, variant: ToastItem['variant']) {
   if (!data) return
   const id = Date.now() + Math.random()
@@ -90,12 +106,12 @@ function addToast(data: { title: string; message: string } | null, variant: Toas
   }
   toasts.value.push(toast)
 
-  // Auto-dismiss for non-errors
+  // Auto-dismiss routine feedback per severity; errors stay sticky for manual dismiss
   if (variant !== 'danger') {
     setTimeout(() => {
       const t = toasts.value.find(item => item.id === id)
       if (t) t.visible = false
-    }, 5000)
+    }, TOAST_DURATION_MS[variant])
   }
 }
 
@@ -150,7 +166,7 @@ onUnmounted(() => {
 }
 
 .jm-toast .toast-body {
-  color: #cbd5e1 !important;
+  color: var(--jm-text-slate) !important;
   font-size: 0.85rem;
 }
 

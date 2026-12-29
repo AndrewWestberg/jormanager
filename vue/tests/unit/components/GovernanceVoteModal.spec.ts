@@ -10,7 +10,7 @@ import type { Host } from '@/types'
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks() })
 
 describe('governance submission', () => {
-  it('uses one password and retains the request ID after an uncertain outcome', async () => {
+  it('uses inline spending-password step without nesting modals and retains the request ID after an uncertain outcome', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
@@ -20,7 +20,7 @@ describe('governance submission', () => {
       host: { type: 'local', hostname: 'localhost', sshUser: 'cardano', sshPort: 22, sshPemPath: '', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', nodeHomePath: '/node' } }]
     store.walletItems = [{ id: 2, name: 'Fees', type: 'payment', hasPaymentKeys: true, paymentAddress: 'addr_fees', paymentAddrLovelace: '10000000', stakingAddrLovelace: '0', nativeAssetMap: {} }]
     const submit = vi.spyOn(store, 'submitGovernance').mockResolvedValue({ requestId: 'id', txId: 'tx', networkKey: 'network', era: 'conway', fee: '1', deposit: '0', refund: '0', state: 'submission_uncertain' })
-    const wrapper = mount(GovernanceVoteModal, { props: { modelValue: true }, attachTo: document.body, global: { plugins: [pinia, createBootstrap()], stubs: { FontAwesomeIcon: true } } })
+    const wrapper = mount(GovernanceVoteModal, { props: { modelValue: true }, attachTo: document.body, global: { plugins: [pinia, createBootstrap()], directives: { 'b-tooltip': {} }, stubs: { FontAwesomeIcon: true } } })
     await flushPromises()
     const modal = document.querySelector('.modal') as HTMLElement
     const fee = modal.querySelector('select') as HTMLSelectElement
@@ -33,26 +33,33 @@ describe('governance submission', () => {
     rationale.value = 'Because'
     rationale.dispatchEvent(new Event('input', { bubbles: true }))
     await flushPromises()
-    const button = Array.from(modal.querySelectorAll('button')).find(button => button.textContent?.includes('Submit Vote'))!
+    const button = Array.from(modal.querySelectorAll('button')).find(btn => btn.textContent?.includes('Cast vote'))!
     button.click()
     await flushPromises()
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Submit Governance Vote')
-    expect(modalStore.targetLabel).toContain('gov_action1')
-    expect(modalStore.summaryValue).toContain('Fees - ₳10.000000')
+
+    expect(modalStore.isVisible).toBe(false)
+    expect(modal.querySelector('[data-testid="spending-password-step"]')).not.toBeNull()
+    expect(modal.querySelector('[data-testid="spending-password-action"]')?.textContent?.trim()).toBe('Cast vote')
+    expect(modal.querySelector('[data-testid="spending-password-target"]')?.textContent).toContain('gov_action1')
+    expect(modal.querySelector('[data-testid="spending-password-detail"]')?.textContent).toContain('Fees - ₳10.000000')
     expect(submit).not.toHaveBeenCalled()
 
-    const succeeded = await modalStore.submitPassword('secret')
-    await flushPromises()
-    expect(succeeded).toBe(false)
-    expect(modalStore.errorKind).toBe('uncertain')
+    const submitInline = async (password: string) => {
+      const pwInput = modal.querySelector<HTMLInputElement>('#spending-password-input')!
+      pwInput.value = password
+      pwInput.dispatchEvent(new Event('input', { bubbles: true }))
+      modal.querySelector<HTMLButtonElement>('#modal-confirm')!.click()
+      await flushPromises()
+    }
+
+    await submitInline('secret')
+    expect(modal.querySelector('[data-testid="spending-password-error"]')?.getAttribute('data-error-kind')).toBe('uncertain')
     const firstRequestId = submit.mock.calls[0][0]
     expect(submit).toHaveBeenCalledWith(firstRequestId, expect.objectContaining({ rationale: 'Because', feesAccountId: 2 }), 'secret')
     expect(modal.textContent).toContain('submission_uncertain')
 
     // Retrying reuses the same requestId
-    await modalStore.submitPassword('secret')
-    await flushPromises()
+    await submitInline('secret')
     expect(submit.mock.calls[1][0]).toBe(firstRequestId)
     wrapper.unmount()
   })
@@ -69,7 +76,7 @@ describe('governance submission', () => {
       { id: 3, name: 'DeletedPool', type: 'core', poolId: 'pool3', color: '#222', status: 'Stopped', isDeleted: true, host },
       { id: 4, name: 'RelayNode', type: 'relay', poolId: '', color: '#333', status: 'Running', host }
     ]
-    const wrapper = mount(GovernanceVoteModal, { props: { modelValue: true }, attachTo: document.body, global: { plugins: [pinia, createBootstrap()], stubs: { FontAwesomeIcon: true } } })
+    const wrapper = mount(GovernanceVoteModal, { props: { modelValue: true }, attachTo: document.body, global: { plugins: [pinia, createBootstrap()], directives: { 'b-tooltip': {} }, stubs: { FontAwesomeIcon: true } } })
     await flushPromises()
     const modal = document.querySelector('.modal') as HTMLElement
     expect(modal.textContent).toContain('ActivePool')

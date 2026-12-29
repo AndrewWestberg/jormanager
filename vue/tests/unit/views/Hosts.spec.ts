@@ -105,20 +105,20 @@ function mountHostsView(hosts: Host[], nodes: Node[] = []) {
   return { store, modalStore, wrapper }
 }
 
-describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
-  it('displays pinned SSH fingerprint status without showing mismatch banner when all hosts match', () => {
+describe('Hosts.vue SSH fingerprint verification & mismatch alerts', () => {
+  it('displays verified SSH fingerprint status without showing mismatch banner or normal-state pills when all hosts match', () => {
     const { wrapper } = mountHostsView([pinnedHost])
     expect(wrapper.find('[data-testid="host-key-mismatch-banner"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Pinned')
-    expect(wrapper.text()).toContain('1 pinned (TOFU)')
+    expect(wrapper.text()).toContain('Verified')
     expect(wrapper.text()).toContain('SHA256:47DEQpj8HBSa')
+    expect(wrapper.findAll('tbody .jm-pill')).toHaveLength(0)
   })
 
   it('displays prominent security warning with stored and received fingerprints and dispatches authorized accept & reset', async () => {
     const { store, modalStore, wrapper } = mountHostsView([pinnedHost, mismatchedHost])
     const banner = wrapper.find('[data-testid="host-key-mismatch-banner"]')
     expect(banner.exists()).toBe(true)
-    expect(banner.text()).toContain('SSH Host Key Mismatch Detected')
+    expect(banner.text()).toContain('SSH Host Key Mismatch — Connections Blocked')
     expect(banner.text()).toContain('bp1.stakepool.io:22')
     expect(banner.text()).toContain(mismatchedHost.sshFingerprint!)
     expect(banner.text()).toContain(mismatchedHost.sshMismatchFingerprint!)
@@ -136,7 +136,7 @@ describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
 
     await wrapper.find('[data-testid="accept-mismatch-btn"]').trigger('click')
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Accept SSH Host Key')
+    expect(modalStore.actionLabel).toBe('Accept SSH host key')
     expect(modalStore.targetLabel).toBe('bp1.stakepool.io:22')
     expect(modalStore.summaryValue).toBe(mismatchedHost.sshMismatchFingerprint)
 
@@ -165,7 +165,7 @@ describe('Hosts.vue SSH fingerprint TOFU & mismatch alerts', () => {
     // Also verify Reset Fingerprint prompt & confirmation
     await wrapper.find('[data-testid="reset-mismatch-btn"]').trigger('click')
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Reset SSH Host Key')
+    expect(modalStore.actionLabel).toBe('Reset SSH host key')
     expect(modalStore.targetLabel).toBe('bp1.stakepool.io:22')
     expect(modalStore.summaryValue).toContain('SHA256:')
     await modalStore.submitPassword('operator-spending-password')
@@ -203,10 +203,10 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
     expect(diag.text()).toContain('cardano@relay1.stakepool.io:22')
     expect(diag.text()).toContain('Ubuntu 24.04.1 LTS')
     expect(diag.text()).toContain('Active (systemd 255)')
-    expect(diag.text()).toContain('Ready (sudo -n)')
+    expect(wrapper.find('[data-testid="diagnostics-sudo-value"]').text()).toBe('Ready')
     expect(diag.text()).toContain('cardano-node 10.1.4')
     expect(diag.text()).toContain('cardano-cli 10.1.1.0')
-    expect(diag.text()).toContain('5 / 5 Passed')
+    expect(diag.text()).toContain('5 / 5 passed')
 
     // Re-run single host preflight
     await wrapper.find('[data-testid="rerun-preflight-btn"]').trigger('click')
@@ -221,8 +221,8 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
     expect(wrapper.find('[data-testid="host-row-3"]').text()).toContain('Healthy')
     await wrapper.find('[data-testid="host-row-3"]').trigger('click')
-    expect(diag.text()).toContain('5 / 5 Passed')
-    expect(wrapper.find('[data-testid="diagnostics-sudo-value"]').text()).toBe('Password Required')
+    expect(diag.text()).toContain('5 / 5 passed')
+    expect(wrapper.find('[data-testid="diagnostics-sudo-value"]').text()).toBe('Password required')
 
     // Filter to Attention (mismatchedHost + degradedRemoteHost)
     await wrapper.find('[data-testid="filter-tab-attention"]').trigger('click')
@@ -247,7 +247,7 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
     await wrapper.find('[data-testid="host-row-1"]').trigger('click')
     const deleteBtnLocked = wrapper.find('[data-testid="delete-host-btn"]')
     expect((deleteBtnLocked.element as HTMLButtonElement).disabled).toBe(true)
-    expect(wrapper.find('[data-testid="diagnostics-delete-footer"]').text()).toContain('Deletion locked: 1 node is assigned')
+    expect(wrapper.find('[data-testid="diagnostics-delete-footer"]').text()).toContain('Deletion locked: 1 node assigned.')
 
     // Select host 3 (0 nodes) -> Delete Host is enabled and prompts for spending password
     await wrapper.find('[data-testid="host-row-3"]').trigger('click')
@@ -265,7 +265,7 @@ describe('Hosts.vue master-detail diagnostics, preflight actions & guarded delet
     await flushPromises()
     expect(modalStore.isVisible).toBe(true)
     expect(modalStore.action).toBe('hosts-view-delete-host')
-    expect(modalStore.actionLabel).toBe('Delete Host')
+    expect(modalStore.actionLabel).toBe('Delete host')
     expect(modalStore.targetLabel).toBe('localhost')
 
     await expect(modalStore.submitPassword('spending-password-123')).resolves.toBe(true)
@@ -293,6 +293,7 @@ describe('AddEditHostModal.vue host detail, sshUser requirement & ITN JCLI retir
 
     const wrapper = mount(AddEditHostModal, {
       global: {
+        directives: { 'b-tooltip': {} },
         stubs: {
           'font-awesome-icon': true,
           BModal: {
@@ -324,12 +325,14 @@ describe('AddEditHostModal.vue host detail, sshUser requirement & ITN JCLI retir
     expect(modalWarning.text()).toContain(mismatchedHost.sshMismatchFingerprint!)
 
     await wrapper.find('[data-testid="modal-accept-key-btn"]').trigger('click')
-    expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Accept SSH Host Key')
-    expect(modalStore.targetLabel).toBe('bp1.stakepool.io:22')
-    expect(modalStore.summaryValue).toBe(mismatchedHost.sshMismatchFingerprint)
+    await flushPromises()
+    expect(modalStore.isVisible).toBe(false)
+    expect(wrapper.get('[data-testid="spending-password-action"]').text()).toBe('Accept SSH host key')
+    expect(wrapper.get('[data-testid="spending-password-target"]').text()).toBe('bp1.stakepool.io:22')
+    expect(wrapper.get('[data-testid="spending-password-detail"]').text()).toBe(mismatchedHost.sshMismatchFingerprint)
 
-    await modalStore.submitPassword('modal-pass')
+    await wrapper.get('#spending-password-input').setValue('modal-pass')
+    await wrapper.get('#modal-confirm').trigger('click')
     await flushPromises()
     expect(updateSpy).toHaveBeenCalledWith(
       expect.any(String),
@@ -403,7 +406,7 @@ describe('AddEditHostModal.vue host detail, sshUser requirement & ITN JCLI retir
       const rows = wrapper.findAll('tbody tr')
       const alphaRow = rows.find(r => r.text().includes('alpha.stakepool.io'))
       expect(alphaRow).toBeDefined()
-      const alphaButton = alphaRow!.find('button[aria-label="View or Edit this Host"]')
+      const alphaButton = alphaRow!.find('button[aria-label="Edit host alpha.stakepool.io"]')
       expect(alphaButton.exists()).toBe(true)
       await alphaButton.trigger('click')
       expect(emitted).toHaveLength(1)
@@ -486,7 +489,7 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
       global: { stubs: { 'font-awesome-icon': true } }
     })
     wrappers.push(remotePanel)
-    expect(remotePanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('NOPASSWD Sudo Ready')
+    expect(remotePanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('Passwordless sudo')
 
     store.leiosStatus = {
       target: { nodeId: 12, hostId: 3, networkKey: 'test' },
@@ -499,7 +502,7 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
       global: { stubs: { 'font-awesome-icon': true } }
     })
     wrappers.push(localPanel)
-    expect(localPanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('Sudo Password Required')
+    expect(localPanel.find('[data-testid="leios-sudo-status-badge"]').text()).toBe('Sudo password required')
   })
 
   it('shows neutral clock capability icons for unprobed upgraded v11.4.0 hosts before first preflight', async () => {
@@ -552,7 +555,7 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
     }
   })
 
-  it('renders Host Details & Edit tooltip text without leaked variant attributes', async () => {
+  it('renders Edit host tooltip text without leaked variant attributes', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
@@ -574,11 +577,11 @@ describe('LeiosKeyPanel.vue sudo readiness badges', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    wrapper.find('button[aria-label="View or Edit this Host"]').element.dispatchEvent(new Event('pointerenter'))
+    wrapper.find('button[aria-label="Edit host relay1.stakepool.io"]').element.dispatchEvent(new Event('pointerenter'))
     await flushPromises()
 
     const tooltips = Array.from(document.querySelectorAll('[role="tooltip"]'))
-    expect(tooltips.some(el => el.textContent?.trim() === 'Host Details & Edit')).toBe(true)
+    expect(tooltips.some(el => el.textContent?.trim() === 'Edit host')).toBe(true)
     for (const tooltip of tooltips) {
       expect(tooltip.getAttribute('variant')).toBeNull()
     }

@@ -3,26 +3,29 @@
     <BModal
       id="modal-send-ada"
       v-model="isVisible"
-      :title="modalTitle"
+      :title="pendingSendAuth ? 'Authorize transaction' : modalTitle"
       size="xl"
       :no-close-on-backdrop="true"
+      :no-close-on-esc="reviewing"
+      :no-header-close="reviewing"
+      :no-footer="Boolean(pendingSendAuth)"
       @ok.prevent
       @hidden="clearFormSendAda"
     >
       <template #footer="{ cancel }">
         <div class="w-100 d-flex justify-content-between align-items-center flex-wrap gap-2">
           <BButton
-            variant="outline-primary"
+            variant="secondary"
             :disabled="reviewing || isDefragment"
             @click="addPaymentEntry"
           >
             <font-awesome-icon
               :icon="['fas', 'plus']"
-              class="me-1"
               aria-hidden="true"
-            />Add Entry
+            />
+            Add recipient
           </BButton>
-          <div class="d-flex gap-2">
+          <div class="jm-action-group">
             <BButton
               variant="secondary"
               @click="cancel()"
@@ -34,423 +37,459 @@
               :disabled="reviewing || !store.connected || !sourcesReady || !feeReady"
               @click="reviewSend"
             >
-              {{ reviewing ? 'Submitting…' : isDefragment ? 'Defragment UTxOs' : 'Send' }}
+              {{ reviewing ? 'Submitting…' : primaryActionLabel }}
             </BButton>
           </div>
         </div>
       </template>
 
-      <div
-        v-if="reviewError"
-        class="alert alert-danger"
-        role="alert"
-      >
-        {{ reviewError }}
-      </div>
+      <!-- Inline Spending-Password Step (no nested modal) -->
+      <SpendingPasswordStep
+        v-if="pendingSendAuth"
+        ref="sendAuthStepRef"
+        :action-label="pendingSendAuth.actionLabel"
+        :target-label="pendingSendAuth.targetLabel"
+        summary-label="Amount & fee"
+        :summary-value="pendingSendAuth.summaryValue"
+        summary-tone="cyan"
+        :busy="reviewing"
+        :error-message="sendAuthError"
+        :error-kind="sendAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlineSendAuth"
+        @cancel="cancelInlineSendAuth"
+        @clear-validation-error="clearSendValidationError"
+      />
 
-      <!-- Transaction Telemetry Summary Strip -->
-      <div class="jm-tx-strip mb-3">
-        <div class="jm-sub-panel jm-tx-stat">
-          <span class="jm-kpi-label">{{ formSendAda.isClaim ? 'Claiming Total' : 'Available Source' }}</span>
-          <span class="jm-mono fw-bold">{{ formatAda(sendingAmount) }}</span>
+      <template v-else>
+        <div
+          v-if="reviewError"
+          class="alert alert-danger"
+          role="alert"
+        >
+          {{ reviewError }}
         </div>
-        <div class="jm-sub-panel jm-tx-stat">
-          <span class="jm-kpi-label">Calculated Tx Fee</span>
-          <span
-            v-if="calculatingFee"
-            class="jm-mono fw-bold text-info"
-            data-testid="fee-calculating-label"
-          >Calculating…</span>
-          <span
-            v-else
-            class="jm-mono fw-bold text-warning"
-          >{{ formatAda(store.txFee) }}</span>
-        </div>
-        <div class="jm-sub-panel jm-tx-stat">
-          <span class="jm-kpi-label">Remaining Change</span>
-          <span class="jm-mono fw-bold text-success">{{ formatAda(calculateSpent(paymentEntries.length).remaining.ada || 0n) }}</span>
-        </div>
-      </div>
 
-      <div
-        v-if="formSendAda.isClaim && calculatingFee"
-        class="jm-sub-panel mb-3 small text-info"
-        data-testid="tx-plan-loading"
-        role="status"
-        aria-live="polite"
-      >
-        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-          <span>
-            <font-awesome-icon
-              :icon="['fas', 'layer-group']"
-              class="me-1"
-              aria-hidden="true"
-            />
-            <strong>Calculating claim fee…</strong>
-          </span>
-        </div>
-        <progress
-          class="jm-budget-progress mt-2"
-          aria-label="Calculating claim fee"
-        />
-      </div>
-
-      <BForm
-        ref="sendAdaForm"
-        @submit.stop.prevent
-      >
-        <fieldset :disabled="reviewing">
-          <div
-            v-if="!formSendAda.isClaim"
-            class="jm-sub-panel mb-3"
-          >
-            <BFormGroup
-              label="Coin Selection"
-              label-for="wallet-selection-mode"
-              label-cols-md="3"
-              label-align-md="end"
-              class="mb-1"
-            >
-              <BFormRadioGroup
-                id="wallet-selection-mode"
-                v-model="formSendAda.selectionMode"
-                aria-label="Coin selection"
-                class="pt-2"
-                data-testid="selection-mode-group"
-              >
-                <BFormRadio
-                  value="STANDARD"
-                  class="me-4"
-                >
-                  <font-awesome-icon
-                    :icon="['fas', 'dice-d20']"
-                    class="me-1 text-primary"
-                  />
-                  Standard (Random-Improve)
-                </BFormRadio>
-                <BFormRadio
-                  value="DEFRAGMENT"
-                  :disabled="!canDefragmentSource"
-                >
-                  <font-awesome-icon
-                    :icon="['fas', 'compress-arrows-alt']"
-                    class="me-1 text-info"
-                  />
-                  Defragment UTxOs (Unfrack)
-                </BFormRadio>
-              </BFormRadioGroup>
-              <small class="text-secondary d-block mt-1">
-                <span v-if="isDefragment">
-                  Sweeps 100% of the selected inputs back to {{ fromWalletItems[0]?.name || 'this wallet' }}, consolidating pure ADA into a single UTxO and grouping native tokens by policy.
-                </span>
-                <span v-else-if="!canDefragmentSource">
-                  Uses Cardano SDK Random-Improve with Largest-First fallback. This wallet already holds a single pure-ADA UTxO.
-                </span>
-                <span v-else>
-                  Uses Cardano SDK Random-Improve with Largest-First fallback to preserve wallet concurrency.
-                </span>
-              </small>
-            </BFormGroup>
-
-            <div
-              v-if="calculatingFee"
-              class="mt-3 pt-2 border-top small text-info"
-              data-testid="tx-plan-loading"
-              role="status"
-              aria-live="polite"
-            >
-              <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-                <span>
-                  <font-awesome-icon
-                    :icon="['fas', 'layer-group']"
-                    class="me-1"
-                    aria-hidden="true"
-                  />
-                  <strong>{{ isDefragment ? 'Planning UTxO defragmentation & fee…' : 'Calculating transaction plan & fee…' }}</strong>
-                </span>
-              </div>
-              <progress
-                class="jm-budget-progress mt-2"
-                :aria-label="isDefragment ? 'Planning UTxO defragmentation and fee' : 'Calculating transaction plan and fee'"
-              />
-            </div>
-
-            <div
-              v-else-if="feeReady && store.planInputCount > 0"
-              class="mt-3 pt-2 border-top small"
-              :class="store.planSelectionMode === 'DEFRAGMENT' ? 'text-info' : 'text-light'"
-              data-testid="tx-plan-summary"
-              role="status"
-              aria-live="polite"
-            >
-              <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-                <span>
-                  <font-awesome-icon
-                    :icon="['fas', 'layer-group']"
-                    class="me-1"
-                    aria-hidden="true"
-                  />
-                  <strong>Planned UTxOs:</strong>
-                  <span class="jm-mono ms-1">{{ store.planInputCount }} input{{ store.planInputCount === 1 ? '' : 's' }} &rarr; {{ store.planOutputCount }} output{{ store.planOutputCount === 1 ? '' : 's' }}</span>
-                </span>
-                <span
-                  class="jm-mono"
-                  title="Compared with the default transaction size limit"
-                >
-                  <strong>Estimated Tx Size:</strong> {{ store.planEstimatedTxSize.toLocaleString() }} / {{ defaultMaxTxBytes.toLocaleString() }} bytes
-                  ({{ txSizePercent.toFixed(1) }}%)
-                </span>
-              </div>
-              <progress
-                class="jm-budget-progress mt-2"
-                :class="txSizeBarClass"
-                :value="Math.min(defaultMaxTxBytes, store.planEstimatedTxSize)"
-                :max="defaultMaxTxBytes"
-                :aria-label="`Estimated transaction size: ${store.planEstimatedTxSize.toLocaleString()} of ${defaultMaxTxBytes.toLocaleString()} bytes`"
-              />
-            </div>
+        <!-- Transaction Telemetry Summary Strip (shown once here, not duplicated in modal title) -->
+        <div class="jm-tx-strip mb-3">
+          <div class="jm-sub-panel jm-tx-stat">
+            <span class="jm-kpi-label">{{ formSendAda.isClaim ? 'Claiming total' : 'Available source' }}</span>
+            <span class="jm-mono fw-bold">{{ formatAda(sendingAmount) }}</span>
           </div>
+          <div class="jm-sub-panel jm-tx-stat">
+            <span class="jm-kpi-label">Transaction fee</span>
+            <span
+              v-if="calculatingFee"
+              class="jm-mono fw-bold jm-text-cyan"
+              data-testid="fee-calculating-label"
+            >Calculating…</span>
+            <span
+              v-else
+              class="jm-mono fw-bold jm-text-amber"
+            >{{ formatAda(store.txFee) }}</span>
+          </div>
+          <div class="jm-sub-panel jm-tx-stat">
+            <span class="jm-kpi-label">Remaining change</span>
+            <span class="jm-mono fw-bold jm-text-emerald">{{ formatAda(calculateSpent(paymentEntries.length).remaining.ada || 0n) }}</span>
+          </div>
+        </div>
 
-          <div
-            class="accordion"
-            role="tablist"
-          >
-            <BCard
-              v-for="(toAccount, index) in isDefragment ? [] : formSendAda.toAccounts"
-              :key="index"
-              no-body
-              class="mb-3"
+        <div
+          v-if="formSendAda.isClaim && calculatingFee"
+          class="jm-sub-panel mb-3 small jm-text-cyan"
+          data-testid="tx-plan-loading"
+          role="status"
+          aria-live="polite"
+        >
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span>
+              <font-awesome-icon
+                :icon="['fas', 'layer-group']"
+                class="me-1"
+                aria-hidden="true"
+              />
+              <strong>Calculating claim fee…</strong>
+            </span>
+          </div>
+          <progress
+            class="jm-budget-progress mt-2"
+            aria-label="Calculating claim fee"
+          />
+        </div>
+
+        <BForm
+          ref="sendAdaForm"
+          @submit.stop.prevent
+        >
+          <fieldset :disabled="reviewing">
+            <div
+              v-if="!formSendAda.isClaim"
+              class="jm-sub-panel mb-3"
             >
-              <BCardHeader
-                tag="header"
-                class="p-0"
-                role="tab"
+              <BFormGroup
+                label-for="wallet-selection-mode"
+                label-cols-md="3"
+                label-align-md="end"
+                class="mb-0"
               >
-                <BButton
-                  :variant="headerVariant(index, toAccount)"
-                  class="text-start d-flex align-items-center justify-content-between w-100 p-2 px-3 text-wrap"
-                  @click="toggleAccordion(index)"
+                <template #label>
+                  <span>Coin selection</span>
+                  <span
+                    v-b-tooltip.hover.top="coinSelectionTooltip"
+                    class="jm-help-tip"
+                    tabindex="0"
+                    role="img"
+                    :aria-label="coinSelectionTooltip"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'circle-question']"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </template>
+                <BFormRadioGroup
+                  id="wallet-selection-mode"
+                  v-model="formSendAda.selectionMode"
+                  aria-label="Coin selection"
+                  class="pt-2"
+                  data-testid="selection-mode-group"
                 >
-                  <div class="d-flex align-items-center flex-wrap gap-2 me-3 jm-mono small">
-                    <span
-                      v-if="feePayerId === toAccount.account && toAccount.destination === 'account'"
-                      class="jm-pill jm-pill-cyan"
-                    >Fee payer</span>
-                    <span>Available: {{ entryAvailableLabel(index, toAccount.currency) }} | Remaining: {{ entryRemainingLabel(index, toAccount.currency) }}</span>
-                  </div>
-                  <div class="d-flex align-items-center">
-                    <span
-                      v-show="index > 0"
-                      class="clickable me-3"
-                      title="Remove Entry"
+                  <BFormRadio
+                    value="STANDARD"
+                    class="me-4"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'dice-d20']"
+                      class="me-1 jm-text-cyan"
+                      aria-hidden="true"
+                    />
+                    Standard
+                  </BFormRadio>
+                  <BFormRadio
+                    value="DEFRAGMENT"
+                    :disabled="!canDefragmentSource"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'compress-arrows-alt']"
+                      class="me-1 jm-text-cyan"
+                      aria-hidden="true"
+                    />
+                    Defragment UTxOs
+                  </BFormRadio>
+                </BFormRadioGroup>
+              </BFormGroup>
+
+              <div
+                v-if="calculatingFee"
+                class="mt-3 pt-2 border-top small jm-text-cyan"
+                data-testid="tx-plan-loading"
+                role="status"
+                aria-live="polite"
+              >
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                  <span>
+                    <font-awesome-icon
+                      :icon="['fas', 'layer-group']"
+                      class="me-1"
+                      aria-hidden="true"
+                    />
+                    <strong>{{ isDefragment ? 'Planning UTxO defragmentation & fee…' : 'Calculating transaction plan & fee…' }}</strong>
+                  </span>
+                </div>
+                <progress
+                  class="jm-budget-progress mt-2"
+                  :aria-label="isDefragment ? 'Planning UTxO defragmentation and fee' : 'Calculating transaction plan and fee'"
+                />
+              </div>
+
+              <div
+                v-else-if="feeReady && store.planInputCount > 0"
+                class="mt-3 pt-2 border-top small"
+                :class="store.planSelectionMode === 'DEFRAGMENT' ? 'jm-text-cyan' : 'text-light'"
+                data-testid="tx-plan-summary"
+                role="status"
+                aria-live="polite"
+              >
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                  <span>
+                    <font-awesome-icon
+                      :icon="['fas', 'layer-group']"
+                      class="me-1"
+                      aria-hidden="true"
+                    />
+                    <strong>Planned UTxOs:</strong>
+                    <span class="jm-mono ms-1">{{ store.planInputCount }} input{{ store.planInputCount === 1 ? '' : 's' }} &rarr; {{ store.planOutputCount }} output{{ store.planOutputCount === 1 ? '' : 's' }}</span>
+                  </span>
+                  <span
+                    class="jm-mono"
+                    title="Compared with the default transaction size limit"
+                  >
+                    <strong>Estimated size:</strong> {{ store.planEstimatedTxSize.toLocaleString() }} / {{ defaultMaxTxBytes.toLocaleString() }} bytes
+                    ({{ txSizePercent.toFixed(1) }}%)
+                  </span>
+                </div>
+                <progress
+                  class="jm-budget-progress mt-2"
+                  :class="txSizeBarClass"
+                  :value="Math.min(defaultMaxTxBytes, store.planEstimatedTxSize)"
+                  :max="defaultMaxTxBytes"
+                  :aria-label="`Estimated transaction size: ${store.planEstimatedTxSize.toLocaleString()} of ${defaultMaxTxBytes.toLocaleString()} bytes`"
+                />
+              </div>
+            </div>
+
+            <div
+              class="accordion"
+              role="tablist"
+            >
+              <BCard
+                v-for="(toAccount, index) in isDefragment ? [] : formSendAda.toAccounts"
+                :key="index"
+                no-body
+                class="mb-3 jm-accordion-card"
+              >
+                <BCardHeader
+                  tag="header"
+                  class="p-0"
+                  role="tab"
+                >
+                  <div class="d-flex align-items-center gap-2">
+                    <BButton
+                      :variant="headerVariant(index, toAccount)"
+                      class="text-start d-flex align-items-center justify-content-between flex-grow-1 p-2 px-3 text-wrap"
+                      @click="toggleAccordion(index)"
+                    >
+                      <div class="d-flex align-items-center flex-wrap gap-3 me-3 small">
+                        <span
+                          v-if="feePayerId === toAccount.account && toAccount.destination === 'account'"
+                          class="jm-pill jm-pill-cyan"
+                        >Fee payer</span>
+                        <span>Available <strong class="jm-mono">{{ entryAvailableLabel(index, toAccount.currency) }}</strong></span>
+                        <span>Remaining <strong class="jm-mono">{{ entryRemainingLabel(index, toAccount.currency) }}</strong></span>
+                      </div>
+                      <font-awesome-icon
+                        :icon="['fas', 'chevron-down']"
+                        class="transition-transform"
+                        :class="{ 'rotate-180': openIndex === index }"
+                        aria-hidden="true"
+                      />
+                    </BButton>
+                    <button
+                      v-if="index > 0"
+                      type="button"
+                      class="jm-icon-btn rose me-2"
+                      aria-label="Remove payment entry"
+                      title="Remove recipient"
                       @click.stop="removePaymentEntry(index)"
-                    >✕</span>
+                    >
+                      <font-awesome-icon
+                        :icon="['fas', 'times']"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                </BCardHeader>
+                <BCollapse
+                  :id="'accordion-' + index"
+                  :model-value="openIndex === index"
+                  role="tabpanel"
+                >
+                  <BCardBody>
+                    <BFormGroup
+                      label="Currency"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-3"
+                    >
+                      <BFormSelect
+                        v-model="toAccount.currency"
+                        :state="currencyState(toAccount.currency)"
+                        :options="currencyOptions"
+                        @change="onCurrencyChange(toAccount)"
+                      />
+                    </BFormGroup>
+
+                    <BFormGroup
+                      label="Destination"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-3"
+                    >
+                      <BFormRadioGroup
+                        v-model="toAccount.destination"
+                        :state="destinationState(toAccount.destination)"
+                        class="pt-2"
+                        @change="onDestinationChange(toAccount)"
+                      >
+                        <BFormRadio
+                          value="account"
+                          class="me-3"
+                        >
+                          Account
+                        </BFormRadio>
+                        <BFormRadio value="address">
+                          Address
+                        </BFormRadio>
+                      </BFormRadioGroup>
+                    </BFormGroup>
+
+                    <BFormGroup
+                      v-show="toAccount.destination === 'account'"
+                      label="To Account"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-3"
+                    >
+                      <BFormSelect
+                        v-model="toAccount.account"
+                        :state="accountState(toAccount)"
+                        :options="paymentOptions"
+                      >
+                        <template #first>
+                          <BFormSelectOption
+                            :value="null"
+                            disabled
+                          >
+                            -- Please select an option --
+                          </BFormSelectOption>
+                        </template>
+                      </BFormSelect>
+                    </BFormGroup>
+
+                    <BFormGroup
+                      v-show="toAccount.destination === 'address'"
+                      label="To Address"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-3"
+                    >
+                      <BFormInput
+                        v-model.trim="toAccount.address"
+                        :state="addressState(toAccount)"
+                        placeholder="e.g. addr1v805z8cn8z...xrrqj4t30l"
+                        class="jm-mono"
+                      />
+                      <BFormInvalidFeedback>Enter a valid wallet address.</BFormInvalidFeedback>
+                    </BFormGroup>
+
+                    <BFormGroup
+                      label="Entry Type"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-3"
+                    >
+                      <BFormRadioGroup
+                        v-model="toAccount.type"
+                        :state="typeState(toAccount.type)"
+                        class="pt-2"
+                        @change="onTypeChange(toAccount)"
+                      >
+                        <BFormRadio
+                          value="amount"
+                          class="me-3"
+                        >
+                          <font-awesome-icon :icon="['fas', 'weight-hanging']" />&nbsp;Amount
+                        </BFormRadio>
+                        <BFormRadio value="percent">
+                          <font-awesome-icon :icon="['fas', 'balance-scale-right']" />&nbsp;Percent
+                        </BFormRadio>
+                      </BFormRadioGroup>
+                    </BFormGroup>
+
+                    <BFormGroup
+                      v-show="toAccount.type === 'amount'"
+                      label="Amount"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-3"
+                    >
+                      <BFormInput
+                        v-model.trim="toAccount.amount"
+                        :state="amountState(index, toAccount.amount, toAccount.currency)"
+                        :placeholder="amountPlaceholder(toAccount.currency)"
+                        class="jm-mono"
+                      />
+                      <BFormInvalidFeedback>
+                        Enter an amount between {{ minAmountLabel(toAccount.currency) }} and {{ amountRemainingLabel(index, toAccount.currency) }}
+                      </BFormInvalidFeedback>
+                    </BFormGroup>
+
+                    <BFormGroup
+                      v-show="toAccount.type === 'percent'"
+                      label="Percent"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-3"
+                    >
+                      <BFormInput
+                        v-model="toAccount.percent"
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="1"
+                        :state="percentState(index, toAccount.percent, toAccount.currency)"
+                      />
+                      <p class="text-center jm-mono mt-2 mb-0">
+                        {{ percentLabel(index, toAccount.percent, toAccount.currency) }}
+                      </p>
+                    </BFormGroup>
+                  </BCardBody>
+                </BCollapse>
+              </BCard>
+
+              <!-- Metadata Card -->
+              <BCard
+                no-body
+                class="mb-1"
+              >
+                <BCardHeader
+                  tag="header"
+                  class="p-1"
+                  role="tab"
+                >
+                  <BButton
+                    :variant="metadataState ? 'outline-success' : 'outline-danger'"
+                    class="text-start d-flex align-items-center justify-content-between w-100 p-2 px-3"
+                    @click="toggleMetadata"
+                  >
+                    <span>Transaction Metadata (Optional JSON)</span>
                     <font-awesome-icon
                       :icon="['fas', 'chevron-down']"
                       class="transition-transform"
-                      :class="{ 'rotate-180': openIndex === index }"
+                      :class="{ 'rotate-180': metadataOpen }"
                     />
-                  </div>
-                </BButton>
-              </BCardHeader>
-              <BCollapse
-                :id="'accordion-' + index"
-                :model-value="openIndex === index"
-                role="tabpanel"
-              >
-                <BCardBody>
-                  <BFormGroup
-                    label="Currency"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-3"
-                  >
-                    <BFormSelect
-                      v-model="toAccount.currency"
-                      :state="currencyState(toAccount.currency)"
-                      :options="currencyOptions"
-                      @change="onCurrencyChange(toAccount)"
-                    />
-                  </BFormGroup>
-
-                  <BFormGroup
-                    label="Destination"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-3"
-                  >
-                    <BFormRadioGroup
-                      v-model="toAccount.destination"
-                      :state="destinationState(toAccount.destination)"
-                      class="pt-2"
-                      @change="onDestinationChange(toAccount)"
-                    >
-                      <BFormRadio
-                        value="account"
-                        class="me-3"
-                      >
-                        Account
-                      </BFormRadio>
-                      <BFormRadio value="address">
-                        Address
-                      </BFormRadio>
-                    </BFormRadioGroup>
-                  </BFormGroup>
-
-                  <BFormGroup
-                    v-show="toAccount.destination === 'account'"
-                    label="To Account"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-3"
-                  >
-                    <BFormSelect
-                      v-model="toAccount.account"
-                      :state="accountState(toAccount)"
-                      :options="paymentOptions"
-                    >
-                      <template #first>
-                        <BFormSelectOption
-                          :value="null"
-                          disabled
-                        >
-                          -- Please select an option --
-                        </BFormSelectOption>
-                      </template>
-                    </BFormSelect>
-                  </BFormGroup>
-
-                  <BFormGroup
-                    v-show="toAccount.destination === 'address'"
-                    label="To Address"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-3"
-                  >
-                    <BFormInput
-                      v-model.trim="toAccount.address"
-                      :state="addressState(toAccount)"
-                      placeholder="e.g. addr1v805z8cn8z...xrrqj4t30l"
-                      class="jm-mono"
-                    />
-                    <BFormInvalidFeedback>Enter a valid wallet address.</BFormInvalidFeedback>
-                  </BFormGroup>
-
-                  <BFormGroup
-                    label="Entry Type"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-3"
-                  >
-                    <BFormRadioGroup
-                      v-model="toAccount.type"
-                      :state="typeState(toAccount.type)"
-                      class="pt-2"
-                      @change="onTypeChange(toAccount)"
-                    >
-                      <BFormRadio
-                        value="amount"
-                        class="me-3"
-                      >
-                        <font-awesome-icon :icon="['fas', 'weight-hanging']" />&nbsp;Amount
-                      </BFormRadio>
-                      <BFormRadio value="percent">
-                        <font-awesome-icon :icon="['fas', 'balance-scale-right']" />&nbsp;Percent
-                      </BFormRadio>
-                    </BFormRadioGroup>
-                  </BFormGroup>
-
-                  <BFormGroup
-                    v-show="toAccount.type === 'amount'"
-                    label="Amount"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-3"
-                  >
-                    <BFormInput
-                      v-model.trim="toAccount.amount"
-                      :state="amountState(index, toAccount.amount, toAccount.currency)"
-                      :placeholder="amountPlaceholder(toAccount.currency)"
-                      class="jm-mono"
-                    />
-                    <BFormInvalidFeedback>
-                      Enter an amount between {{ minAmountLabel(toAccount.currency) }} and {{ amountRemainingLabel(index, toAccount.currency) }}
-                    </BFormInvalidFeedback>
-                  </BFormGroup>
-
-                  <BFormGroup
-                    v-show="toAccount.type === 'percent'"
-                    label="Percent"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-3"
-                  >
-                    <BFormInput
-                      v-model="toAccount.percent"
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="1"
-                      :state="percentState(index, toAccount.percent, toAccount.currency)"
-                    />
-                    <p class="text-center jm-mono mt-2 mb-0">
-                      {{ percentLabel(index, toAccount.percent, toAccount.currency) }}
-                    </p>
-                  </BFormGroup>
-                </BCardBody>
-              </BCollapse>
-            </BCard>
-
-            <!-- Metadata Card -->
-            <BCard
-              no-body
-              class="mb-1"
-            >
-              <BCardHeader
-                tag="header"
-                class="p-1"
-                role="tab"
-              >
-                <BButton
-                  :variant="metadataState ? 'outline-success' : 'outline-danger'"
-                  class="text-start d-flex align-items-center justify-content-between w-100 p-2 px-3"
-                  @click="toggleMetadata"
+                  </BButton>
+                </BCardHeader>
+                <BCollapse
+                  id="accordion-metadata"
+                  v-model="metadataOpen"
+                  role="tabpanel"
                 >
-                  <span>Transaction Metadata (Optional JSON)</span>
-                  <font-awesome-icon
-                    :icon="['fas', 'chevron-down']"
-                    class="transition-transform"
-                    :class="{ 'rotate-180': metadataOpen }"
-                  />
-                </BButton>
-              </BCardHeader>
-              <BCollapse
-                id="accordion-metadata"
-                v-model="metadataOpen"
-                role="tabpanel"
-              >
-                <BCardBody>
-                  <BFormGroup
-                    label="Metadata"
-                    label-cols-md="3"
-                    label-align-md="end"
-                    class="mb-0"
-                  >
-                    <BFormTextarea
-                      v-model="formSendAda.metadata"
-                      :state="metadataState"
-                      rows="5"
-                      class="jm-mono"
-                      :placeholder="metadataPlaceholder"
-                    />
-                    <BFormInvalidFeedback>{{ metadataError }}</BFormInvalidFeedback>
-                  </BFormGroup>
-                </BCardBody>
-              </BCollapse>
-            </BCard>
-          </div>
-        </fieldset>
-      </BForm>
+                  <BCardBody>
+                    <BFormGroup
+                      label="Metadata"
+                      label-cols-md="3"
+                      label-align-md="end"
+                      class="mb-0"
+                    >
+                      <BFormTextarea
+                        v-model="formSendAda.metadata"
+                        :state="metadataState"
+                        rows="5"
+                        class="jm-mono"
+                        :placeholder="metadataPlaceholder"
+                      />
+                      <BFormInvalidFeedback>{{ metadataError }}</BFormInvalidFeedback>
+                    </BFormGroup>
+                  </BCardBody>
+                </BCollapse>
+              </BCard>
+            </div>
+          </fieldset>
+        </BForm>
+      </template>
     </BModal>
   </div>
 </template>
@@ -477,9 +516,13 @@ import {
   BCollapse
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
+import {
+  classifyAuthorizationError,
+  type SpendingPasswordErrorKind
+} from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
 import { generateUUID } from '@/utils/filters'
+import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
 import type { SelectionMode, WalletItem } from '@/types'
 
 interface ToAccount {
@@ -496,23 +539,49 @@ const defaultMaxTxBytes = 16_384
 
 const store = useJorManagerStore()
 const { walletItems } = storeToRefs(store)
-const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
 const isVisible = ref(false)
 const reviewing = computed(() => store.walletSubmitting)
 const reviewError = ref('')
 
+const sendAuthStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
+const sendAuthError = ref<string | null>(null)
+const sendAuthErrorKind = ref<SpendingPasswordErrorKind | null>(null)
+interface PendingSendAuth {
+  expectedFeesUUID: string
+  actionLabel: string
+  targetLabel: string
+  summaryValue: string
+}
+const pendingSendAuth = ref<PendingSendAuth | null>(null)
+
 function formSignature() {
   const form = formSendAda.value
   return JSON.stringify([form.fromId, form.fromIds, form.isClaim, form.selectionMode, form.toAccounts, form.metadata])
 }
 
+const primaryActionLabel = computed(() => {
+  if (formSendAda.value.isClaim) return 'Claim rewards'
+  if (isDefragment.value) return 'Defragment UTxOs'
+  return 'Send ADA'
+})
+
+const coinSelectionTooltip = computed(() => {
+  if (isDefragment.value) {
+    return `Sweeps 100% of inputs back to ${fromWalletItems.value[0]?.name || 'this wallet'}, consolidating pure ADA into one UTxO and grouping native tokens by policy.`
+  }
+  if (!canDefragmentSource.value) {
+    return 'Standard coin selection preserves wallet concurrency. This wallet already holds a single pure-ADA UTxO.'
+  }
+  return 'Standard coin selection preserves wallet concurrency; Defragment UTxOs consolidates fragmented inputs back into this wallet.'
+})
+
 function buildSendActionLabel(): string {
-  if (formSendAda.value.isMultiClaim) return 'Claim Staking Rewards (Multi)'
-  if (formSendAda.value.isClaim) return 'Claim Staking Rewards'
-  if (isDefragment.value) return 'Defragment Wallet UTxOs'
-  return 'Send Transaction'
+  if (formSendAda.value.isMultiClaim) return 'Claim rewards'
+  if (formSendAda.value.isClaim) return 'Claim rewards'
+  if (isDefragment.value) return 'Defragment UTxOs'
+  return 'Send ADA'
 }
 
 function buildSendTargetLabel(): string {
@@ -535,9 +604,9 @@ function buildSendTargetLabel(): string {
 }
 
 function buildSendSummaryValue(): string {
-  const feeText = `Fee ${formatAda(store.txFee)}`
+  const feeText = `fee ${formatAda(store.txFee)}`
   if (isDefragment.value) {
-    return `Sweep ${formatAda(sendingAmount.value)} (${store.planInputCount} → ${store.planOutputCount} UTxOs) • ${feeText}`
+    return `Sweep ${formatAda(sendingAmount.value)} (${store.planInputCount} → ${store.planOutputCount} UTxOs), ${feeText}`
   }
   let totalAdaOut = 0n
   let tokenOutputs = 0
@@ -550,65 +619,100 @@ function buildSendSummaryValue(): string {
     }
   })
   if (totalAdaOut > 0n && tokenOutputs > 0) {
-    return `${formatAda(totalAdaOut)} + ${tokenOutputs} token output${tokenOutputs === 1 ? '' : 's'} • ${feeText}`
+    return `${formatAda(totalAdaOut)} + ${tokenOutputs} token output${tokenOutputs === 1 ? '' : 's'}, ${feeText}`
   }
   if (tokenOutputs > 0) {
-    return `${tokenOutputs} token output${tokenOutputs === 1 ? '' : 's'} • ${feeText}`
+    return `${tokenOutputs} token output${tokenOutputs === 1 ? '' : 's'}, ${feeText}`
   }
-  return `${formatAda(totalAdaOut)} • ${feeText}`
+  return `${formatAda(totalAdaOut)}, ${feeText}`
 }
 
-async function reviewSend() {
+function cancelInlineSendAuth() {
+  if (reviewing.value) return
+  pendingSendAuth.value = null
+  sendAuthError.value = null
+  sendAuthErrorKind.value = null
+}
+
+function clearSendValidationError() {
+  if (sendAuthErrorKind.value === 'validation') {
+    sendAuthError.value = null
+    sendAuthErrorKind.value = null
+  }
+}
+
+function reviewSend() {
   if (reviewing.value || !store.connected || !sourcesReady.value || !feeReady.value) return
   if (!metadataState.value || (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))) {
     reviewError.value = 'Complete all payment entries and correct any invalid metadata.'
     return
   }
   reviewError.value = ''
-  const expectedFeesUUID = store.responseFeesUUID
-  await modalStore.requestConfirmation({
-    action: 'submit-wallet-send',
+  sendAuthError.value = null
+  sendAuthErrorKind.value = null
+  pendingSendAuth.value = {
+    expectedFeesUUID: store.responseFeesUUID,
     actionLabel: buildSendActionLabel(),
     targetLabel: buildSendTargetLabel(),
-    summaryLabel: 'Amount & Fee',
-    summaryValue: buildSendSummaryValue(),
-    summaryTone: 'cyan',
-    onAuthorize: async (password) => {
-      if (
-        reviewing.value ||
-        !isVisible.value ||
-        !store.connected ||
-        !sourcesReady.value ||
-        !feeReady.value ||
-        store.responseFeesUUID !== expectedFeesUUID ||
-        !metadataState.value ||
-        (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))
-      ) {
-        reviewError.value = 'Transaction fee quote or wallet balances changed; review and submit again.'
-        throw new Error(reviewError.value)
-      }
-      const toAccounts = paymentEntries.value.map((entry, index) => ({
-        currency: entry.currency,
-        account: entry.destination === 'account' ? entry.account : -1,
-        address: entry.destination === 'address' ? entry.address : '',
-        type: entry.type,
-        amount: String(calculateSpent(index + 1).amount[entry.currency] || 0n),
-        percent: entry.type === 'percent' ? Number(entry.percent) : null,
-        tokenFee: store.tokenFees[index] || '0'
-      }))
-      await store.submitTransaction({
-        spendingPassword: password,
-        fromId: formSendAda.value.fromId,
-        fromIds: [...formSendAda.value.fromIds],
-        isClaim: formSendAda.value.isClaim,
-        selectionMode: formSendAda.value.selectionMode,
-        txFee: store.txFee,
-        tokenKeepFee: store.tokenKeepFee,
-        toAccounts,
-        metadata: formSendAda.value.metadata
-      })
-    }
-  })
+    summaryValue: buildSendSummaryValue()
+  }
+}
+
+async function submitInlineSendAuth(rawPassword: string) {
+  if (!pendingSendAuth.value || reviewing.value) return
+  if (rawPassword.trim().length === 0) {
+    sendAuthErrorKind.value = 'validation'
+    sendAuthError.value = 'Enter your spending password to continue.'
+    sendAuthStepRef.value?.focusInput()
+    return
+  }
+
+  const { expectedFeesUUID } = pendingSendAuth.value
+  if (
+    !isVisible.value ||
+    !store.connected ||
+    !sourcesReady.value ||
+    !feeReady.value ||
+    store.responseFeesUUID !== expectedFeesUUID ||
+    !metadataState.value ||
+    (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))
+  ) {
+    reviewError.value = 'Transaction fee quote or wallet balances changed; go back to review and submit again.'
+    sendAuthErrorKind.value = 'server'
+    sendAuthError.value = reviewError.value
+    return
+  }
+
+  sendAuthError.value = null
+  sendAuthErrorKind.value = null
+  try {
+    const toAccounts = paymentEntries.value.map((entry, index) => ({
+      currency: entry.currency,
+      account: entry.destination === 'account' ? entry.account : -1,
+      address: entry.destination === 'address' ? entry.address : '',
+      type: entry.type,
+      amount: String(calculateSpent(index + 1).amount[entry.currency] || 0n),
+      percent: entry.type === 'percent' ? Number(entry.percent) : null,
+      tokenFee: store.tokenFees[index] || '0'
+    }))
+    await store.submitTransaction({
+      spendingPassword: rawPassword,
+      fromId: formSendAda.value.fromId,
+      fromIds: [...formSendAda.value.fromIds],
+      isClaim: formSendAda.value.isClaim,
+      selectionMode: formSendAda.value.selectionMode,
+      txFee: store.txFee,
+      tokenKeepFee: store.tokenKeepFee,
+      toAccounts,
+      metadata: formSendAda.value.metadata
+    })
+    pendingSendAuth.value = null
+  } catch (error) {
+    const classified = classifyAuthorizationError(error, '')
+    sendAuthErrorKind.value = classified.kind
+    sendAuthError.value = classified.message
+    sendAuthStepRef.value?.focusInput()
+  }
 }
 
 watch(() => store.toastSuccess, toast => {
@@ -716,11 +820,12 @@ const sendingAmount = computed(() => formSendAda.value.isMultiClaim
   : integer(formSendAda.value.isClaim ? fromWalletItem.value.stakingAddrLovelace : fromWalletItem.value.paymentAddrLovelace))
 
 const modalTitle = computed(() => {
-  const prefix = formSendAda.value.isMultiClaim
-    ? `Claiming from ${fromWalletItems.value.length} addresses`
-    : formSendAda.value.isClaim ? 'Claiming' : isDefragment.value ? 'Defragmenting' : 'Sending'
-  const feeLabel = calculatingFee.value ? 'Calculating…' : formatAda(store.txFee)
-  return `${prefix}: ${formatAda(sendingAmount.value)}, TxFee: ${feeLabel}, Remaining: ${formatAda(calculateSpent(paymentEntries.value.length).remaining.ada || 0n)}`
+  if (formSendAda.value.isMultiClaim) {
+    return `Claim rewards (${fromWalletItems.value.length} accounts)`
+  }
+  if (formSendAda.value.isClaim) return 'Claim rewards'
+  if (isDefragment.value) return 'Defragment UTxOs'
+  return 'Send ADA'
 })
 
 // Pure computed metadata validation (resolves vue/no-side-effects-in-computed-properties warnings)
@@ -742,7 +847,9 @@ const openIndex = ref<number>(0)
 const metadataOpen = ref(false)
 
 function clearFormSendAda() {
-  modalStore.cancelIfAction('submit-wallet-send')
+  pendingSendAuth.value = null
+  sendAuthError.value = null
+  sendAuthErrorKind.value = null
   reviewError.value = ''
   formSendAda.value = {
     fromId: null,
@@ -1071,7 +1178,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  modalStore.cancelIfAction('submit-wallet-send')
+  pendingSendAuth.value = null
   emitter.off('show-send-ada-modal', onShowSendAdaModal)
 })
 </script>

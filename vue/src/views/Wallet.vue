@@ -2,385 +2,470 @@
   <div>
     <div v-if="!showAddWalletEntryWizard">
       <div class="jm-page-header">
-        <div>
-          <h1 class="jm-page-title">
-            Wallet &amp; Treasury
-          </h1>
-          <p class="jm-page-subtitle">
-            Exact lovelace balances, UTxO defragmentation, stake registrations, and reward claims
-          </p>
-        </div>
+        <h1 class="jm-page-title">
+          Wallet
+        </h1>
         <div class="jm-action-group">
           <BButton
             v-if="hasSelectedClaims"
             v-b-tooltip.hover.bottom.body="'Claim rewards from selected stake addresses'"
-            variant="success"
+            variant="outline-primary"
             @click="claimMultipleClick"
           >
             <font-awesome-icon
               :icon="['fas', 'cash-register']"
-              class="me-1"
               aria-hidden="true"
             />
-            Claim Selected ({{ visibleSelectedCount }})
+            Claim selected ({{ visibleSelectedCount }})
           </BButton>
           <BButton
-            v-b-tooltip.hover.bottom.body="'Download all of your wallet and pool keys.'"
+            v-b-tooltip.hover.bottom.body="'Download an encrypted backup of your wallet and stake pool keys'"
             variant="secondary"
             @click="backupClicked"
           >
             <font-awesome-icon
               :icon="['fas', 'file-archive']"
-              class="me-1"
               aria-hidden="true"
             />
-            Save Backup
+            Download backup
           </BButton>
           <BButton
-            v-b-tooltip.hover.bottom.body="'Create a new wallet entry.'"
+            v-b-tooltip.hover.bottom.body="'Add a payment, stake, pledge, or watch-only wallet'"
             variant="primary"
             @click="showAddWalletEntryWizard = true"
           >
             <font-awesome-icon
               :icon="['fas', 'plus']"
-              class="me-1"
               aria-hidden="true"
             />
-            Create Entry
+            Add wallet
           </BButton>
         </div>
       </div>
 
-      <!-- Exact BigInt Portfolio Summary Strip -->
-      <div
-        v-if="walletItems.length > 0"
-        class="jm-summary-grid-4"
-      >
-        <div class="jm-card jm-kpi-card">
-          <span class="jm-kpi-label">Total Balance</span>
-          <div class="jm-kpi-value jm-mono jm-summary-ada">
-            {{ totalPaymentBalanceFormatted }}
-          </div>
-          <span class="small text-secondary">Exact lovelace sum</span>
-        </div>
-        <div class="jm-card jm-kpi-card">
-          <span class="jm-kpi-label">Unclaimed Rewards</span>
-          <div class="jm-kpi-value jm-mono jm-summary-ada text-success">
-            {{ totalRewardsFormatted }}
-          </div>
-          <span class="small text-secondary">{{ claimableCount }} stake account{{ claimableCount === 1 ? '' : 's' }} claimable</span>
-        </div>
-        <div class="jm-card jm-kpi-card">
-          <span class="jm-kpi-label">Wallet Entries</span>
-          <div class="jm-kpi-value jm-mono">
-            {{ walletItems.length }}
-          </div>
-          <span
-            class="small"
-            :class="fragmentedCount > 0 ? 'text-warning' : 'text-secondary'"
-          >
-            {{ fragmentedCount > 0 ? `${fragmentedCount} multi-UTxO wallet${fragmentedCount === 1 ? '' : 's'}` : 'All UTxOs tidy' }}
-          </span>
-        </div>
-        <div class="jm-card jm-kpi-card">
-          <span class="jm-kpi-label">Native Assets</span>
-          <div
-            class="jm-kpi-value jm-mono"
-            style="color: var(--jm-indigo);"
-          >
-            {{ distinctNativeAssetCount }}
-          </div>
-          <span class="small text-secondary">Distinct policy assets</span>
-        </div>
-      </div>
-
-      <!-- Filter & Search Bar -->
-      <div class="jm-toolbar">
+      <!-- Single Layout-Matched Loading Skeleton -->
+      <template v-if="walletLoading && walletItems.length === 0">
         <div
-          class="jm-chip-group"
-          role="group"
-          aria-label="Filter wallet entries by type"
+          class="jm-summary-grid-3"
+          aria-busy="true"
+          aria-label="Loading wallets"
         >
-          <button
-            v-for="tab in typeFilterTabs"
-            :key="tab.value"
-            type="button"
-            class="jm-chip-btn"
-            :class="{ active: typeFilter === tab.value }"
-            @click="typeFilter = tab.value"
+          <div
+            v-for="n in 3"
+            :key="n"
+            class="jm-card jm-kpi-card"
           >
-            {{ tab.label }} ({{ tab.count }})
-          </button>
-        </div>
-        <div class="jm-wallet-search">
-          <BInputGroup size="sm">
-            <BFormInput
-              id="filter-input"
-              v-model="filter"
-              type="search"
-              placeholder="Search name, type, address…"
-              aria-label="Filter wallet entries"
+            <div
+              class="jm-skeleton-block"
+              style="height: 14px; width: 45%;"
             />
-            <template #append>
-              <BButton
-                variant="secondary"
-                :disabled="!filter"
-                @click="filter = ''"
-              >
-                Clear
-              </BButton>
-            </template>
-          </BInputGroup>
+            <div
+              class="jm-skeleton-block"
+              style="height: 28px; width: 70%;"
+            />
+            <div
+              class="jm-skeleton-block"
+              style="height: 14px; width: 50%;"
+            />
+          </div>
         </div>
-      </div>
+        <div class="jm-skeleton-table">
+          <div
+            v-for="n in 4"
+            :key="n"
+            class="jm-skeleton-row"
+          >
+            <div
+              class="jm-skeleton-block"
+              style="height: 18px; width: 60%;"
+            />
+            <div
+              class="jm-skeleton-block"
+              style="height: 18px; width: 50%;"
+            />
+            <div
+              class="jm-skeleton-block"
+              style="height: 18px; width: 75%;"
+            />
+            <div
+              class="jm-skeleton-block"
+              style="height: 18px; width: 55%;"
+            />
+            <div
+              class="jm-skeleton-block"
+              style="height: 18px; width: 45%;"
+            />
+          </div>
+        </div>
+      </template>
 
-      <div
-        v-show="walletItems.length > 0"
-        class="jm-table-wrapper"
-        tabindex="0"
-        role="region"
-        aria-label="Wallet Entries"
-      >
-        <BTable
-          small
-          hover
-          striped
-          :items="displayedWalletItems"
-          :fields="fields"
+      <template v-else>
+        <!-- Actionable Portfolio Summary Strip -->
+        <div
+          v-if="walletItems.length > 0"
+          class="jm-summary-grid-3"
         >
-          <template #cell(name)="{ value }">
-            <span class="jm-mono fw-semibold">{{ value }}</span>
-          </template>
-
-          <template #cell(type)="{ value }">
-            <span
-              class="jm-pill text-capitalize"
-              :class="walletTypePillClass(String(value))"
-            >
-              {{ value }}
-            </span>
-          </template>
-
-          <template #cell(paymentAddr)="{ value }">
-            <div class="jm-addr-chip jm-mono">
-              <span>{{ String(value).substring(0, 14) }}...</span>
-              <button
-                v-b-tooltip.hover.right.body="'Copy to clipboard'"
-                type="button"
-                class="jm-icon-btn cyan jm-mini-copy"
-                aria-label="Copy payment address"
-                @click="copyToClipboard(String(value))"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'copy']"
-                  aria-hidden="true"
-                />
-              </button>
+          <div class="jm-card jm-kpi-card">
+            <span class="jm-kpi-label">Total Balance</span>
+            <div class="jm-kpi-value jm-mono jm-summary-ada">
+              {{ totalPaymentBalanceFormatted }}
             </div>
-          </template>
-
-          <template #cell(paymentAddrUtxoCount)="{ item }">
-            <span
-              v-if="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 0"
-              v-b-tooltip.hover.bottom.body="`${(item as WalletItem).paymentAddrUtxoCount} unspent UTxO(s)`"
-              class="jm-pill jm-mono jm-utxo-pill"
-              :class="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 20 ? 'jm-pill-amber' : 'jm-pill-slate'"
-            >
-              {{ (item as WalletItem).paymentAddrUtxoCount }} UTxO{{ (item as WalletItem).paymentAddrUtxoCount === 1 ? '' : 's' }}
-            </span>
-            <span
-              v-else
-              class="text-secondary"
-            >—</span>
-          </template>
-
-          <template #cell(paymentAddrLovelace)="{ item, value }">
-            <div
-              class="jm-balance-row"
-              :class="{ 'jm-balance-row--has-actions': balanceActionSlots > 0 }"
-            >
-              <span class="jm-mono fw-semibold jm-balance-amount">{{ formatAda(value) }}</span>
+            <div class="jm-kpi-foot">
+              <span>
+                <span class="jm-mono">{{ walletItems.length }}</span> wallet{{ walletItems.length === 1 ? '' : 's' }}
+              </span>
               <span
-                v-if="balanceActionSlots > 0"
-                class="jm-balance-actions"
-                :class="{ 'jm-balance-actions--single': balanceActionSlots === 1 }"
+                v-if="distinctNativeAssetCount > 0"
+                class="jm-text-indigo"
               >
-                <button
-                  v-if="canSend(item)"
-                  v-b-tooltip.hover.bottom.body="'Send'"
-                  type="button"
-                  class="jm-icon-btn emerald jm-balance-action-send"
-                  aria-label="Send ADA"
-                  @click="sendAdaClick(item.name)"
-                >
-                  <font-awesome-icon
-                    :icon="['fas', 'hand-holding-usd']"
-                    aria-hidden="true"
-                  />
-                </button>
-                <button
-                  v-if="canDefragment(item)"
-                  v-b-tooltip.hover.bottom.body="'Defragment UTxOs'"
-                  type="button"
-                  class="jm-icon-btn cyan jm-balance-action-defrag"
-                  aria-label="Defragment UTxOs"
-                  data-testid="defragment-utxos-btn"
-                  @click="defragmentUtxosClick(item.name)"
-                >
-                  <font-awesome-icon
-                    :icon="['fas', 'compress-arrows-alt']"
-                    aria-hidden="true"
-                  />
-                </button>
+                <span class="jm-mono">{{ distinctNativeAssetCount }}</span> native asset{{ distinctNativeAssetCount === 1 ? '' : 's' }}
               </span>
             </div>
+          </div>
+
+          <div class="jm-card jm-kpi-card">
+            <span class="jm-kpi-label">Unclaimed Rewards</span>
             <div
-              v-if="hasNativeAssets(item.name)"
-              class="jm-assets-list mt-2 pt-2"
+              class="jm-kpi-value jm-mono jm-summary-ada"
+              :class="claimableCount > 0 ? 'jm-text-emerald' : ''"
             >
-              <div
-                v-for="(name, index) in getNativeAssetKeys(item.name)"
-                :key="index"
-                class="jm-pill jm-pill-indigo jm-mono"
+              {{ totalRewardsFormatted }}
+            </div>
+            <div class="jm-kpi-foot">
+              <span v-if="claimableCount > 0">
+                <span class="jm-mono">{{ claimableCount }}</span> stake account{{ claimableCount === 1 ? '' : 's' }} claimable
+              </span>
+              <span v-else>No rewards ready to claim</span>
+            </div>
+          </div>
+
+          <div class="jm-card jm-kpi-card">
+            <span class="jm-kpi-label">UTxO Health</span>
+            <div class="jm-kpi-value">
+              <template v-if="fragmentedCount > 0">
+                <span class="jm-mono jm-text-amber">{{ fragmentedCount }}</span>
+                <span class="jm-kpi-unit"> multi-UTxO</span>
+              </template>
+              <span
+                v-else
+                class="jm-text-emerald jm-kpi-status-text"
               >
-                <font-awesome-icon
-                  :icon="['fas', 'coins']"
-                  class="text-warning"
-                  aria-hidden="true"
-                />
-                <span>{{ hex2ascii(name.substring(name.indexOf('.') + 1)) }}</span>
-                <span class="opacity-75">({{ name.slice(0, 8) }}…)</span>
-                <strong>{{ getNativeAssetAmount(item.name, name) }}</strong>
+                Consolidated
+              </span>
+            </div>
+            <div class="jm-kpi-foot">
+              <span
+                v-if="fragmentedCount > 0"
+                class="jm-text-amber"
+              >
+                Eligible for UTxO defragmentation
+              </span>
+              <span v-else>All spendable wallets tidy</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- URL-Synced Filter & Search Bar -->
+        <div
+          v-if="walletItems.length > 0"
+          class="jm-toolbar"
+        >
+          <div
+            class="jm-chip-group"
+            role="group"
+            aria-label="Filter wallets by type"
+          >
+            <button
+              v-for="tab in typeFilterTabs"
+              :key="tab.value"
+              type="button"
+              class="jm-chip-btn"
+              :class="{ active: typeFilter === tab.value }"
+              @click="typeFilter = tab.value"
+            >
+              {{ tab.label }} <span class="jm-mono small opacity-75">{{ tab.count }}</span>
+            </button>
+          </div>
+          <div class="jm-wallet-search">
+            <BInputGroup size="sm">
+              <BFormInput
+                id="filter-input"
+                v-model="filter"
+                type="search"
+                placeholder="Search name, type, address…"
+                aria-label="Filter wallets"
+              />
+              <template #append>
+                <BButton
+                  variant="secondary"
+                  :disabled="!filter"
+                  @click="filter = ''"
+                >
+                  Clear
+                </BButton>
+              </template>
+            </BInputGroup>
+          </div>
+        </div>
+
+        <div
+          v-show="walletItems.length > 0"
+          class="jm-table-wrapper"
+          tabindex="0"
+          role="region"
+          aria-label="Wallets"
+        >
+          <BTable
+            small
+            hover
+            striped
+            :items="displayedWalletItems"
+            :fields="fields"
+          >
+            <template #cell(name)="{ value }">
+              <span class="jm-mono fw-semibold">{{ value }}</span>
+            </template>
+
+            <template #cell(type)="{ value }">
+              <span
+                class="jm-wallet-type-label text-capitalize"
+                :class="walletTypeTextClass(String(value))"
+              >
+                {{ value }}
+              </span>
+            </template>
+
+            <template #cell(paymentAddr)="{ value }">
+              <div class="jm-addr-chip jm-mono">
+                <span>{{ String(value).substring(0, 14) }}...</span>
+                <button
+                  v-b-tooltip.hover.right.body="'Copy address'"
+                  type="button"
+                  class="jm-icon-btn cyan jm-mini-copy"
+                  aria-label="Copy payment address"
+                  @click="copyToClipboard(String(value))"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'copy']"
+                    aria-hidden="true"
+                  />
+                </button>
               </div>
-            </div>
-          </template>
+            </template>
 
-          <template #cell(stakingAddr)="{ item, value }">
-            <div
-              v-if="value && String(value).length > 0"
-              class="d-inline-flex align-items-center gap-2 flex-wrap"
-            >
-              <span class="jm-addr-chip jm-mono">{{ String(value).substring(0, 15) }}...</span>
+            <template #cell(paymentAddrUtxoCount)="{ item }">
               <span
-                v-if="balanceReady(item) && item.stakingAddrRegistered === true"
-                v-b-tooltip.hover.bottom.body="'Registered on chain. Click to de-register.'"
-                class="jm-pill jm-pill-emerald clickable"
-                @click="deregisterStakingAddress(item.name)"
+                v-if="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 20"
+                v-b-tooltip.hover.bottom.body="`${(item as WalletItem).paymentAddrUtxoCount} unspent UTxOs — consider defragmenting`"
+                class="jm-pill jm-pill-amber jm-mono"
               >
-                <font-awesome-icon
-                  :icon="['fas', 'link']"
-                  aria-hidden="true"
-                />
-                Registered
+                {{ (item as WalletItem).paymentAddrUtxoCount }}
               </span>
               <span
-                v-if="balanceReady(item) && item.stakingAddrRegistered === false"
-                v-b-tooltip.hover.bottom.body="'Not registered on chain. Click to register.'"
-                class="jm-pill jm-pill-amber clickable"
-                @click="registerStakingAddress(item.name)"
+                v-else-if="((item as WalletItem).paymentAddrUtxoCount ?? 0) > 0"
+                class="jm-mono text-secondary"
               >
-                <font-awesome-icon
-                  :icon="['fas', 'unlink']"
-                  aria-hidden="true"
-                />
-                Unregistered
-              </span>
-            </div>
-            <div
-              v-else
-              class="text-secondary"
-            >
-              —
-            </div>
-          </template>
-
-          <template #cell(stakingAddrLovelace)="{ item, value }">
-            <div
-              class="jm-rewards-row"
-              :class="{ 'jm-rewards-row--has-actions': showRewardClaimSlots }"
-            >
-              <span
-                v-if="item.type === 'stake'"
-                class="jm-mono fw-semibold jm-balance-amount"
-                :class="positive(value) ? 'text-success' : 'text-secondary'"
-              >
-                {{ formatAda(value) }}
+                {{ (item as WalletItem).paymentAddrUtxoCount }}
               </span>
               <span
                 v-else
-                class="text-secondary jm-balance-amount"
+                class="text-secondary"
+              >—</span>
+            </template>
+
+            <template #cell(paymentAddrLovelace)="{ item, value }">
+              <div
+                class="jm-balance-row"
+                :class="{ 'jm-balance-row--has-actions': balanceActionSlots > 0 }"
               >
-                —
-              </span>
-              <span
-                v-if="showRewardClaimSlots"
-                class="jm-rewards-actions"
+                <span class="jm-mono fw-semibold jm-balance-amount">{{ formatAda(value) }}</span>
+                <span
+                  v-if="balanceActionSlots > 0"
+                  class="jm-balance-actions"
+                  :class="{ 'jm-balance-actions--single': balanceActionSlots === 1 }"
+                >
+                  <button
+                    v-if="canSend(item)"
+                    v-b-tooltip.hover.bottom.body="'Send ADA'"
+                    type="button"
+                    class="jm-icon-btn emerald jm-balance-action-send"
+                    aria-label="Send ADA"
+                    @click="sendAdaClick(item.name)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'hand-holding-usd']"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    v-if="canDefragment(item)"
+                    v-b-tooltip.hover.bottom.body="'Defragment UTxOs'"
+                    type="button"
+                    class="jm-icon-btn cyan jm-balance-action-defrag"
+                    aria-label="Defragment UTxOs"
+                    data-testid="defragment-utxos-btn"
+                    @click="defragmentUtxosClick(item.name)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'compress-arrows-alt']"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </span>
+              </div>
+              <div
+                v-if="hasNativeAssets(item.name)"
+                class="jm-assets-list mt-2 pt-2"
               >
-                <button
-                  v-if="canClaim(item)"
-                  v-b-tooltip.hover.bottom.body="'Claim Rewards'"
-                  type="button"
-                  class="jm-icon-btn emerald jm-rewards-action-claim"
-                  aria-label="Claim Rewards"
-                  @click="claimAdaClick(item.name)"
+                <div
+                  v-for="(name, index) in getNativeAssetKeys(item.name)"
+                  :key="index"
+                  class="jm-asset-tag jm-mono"
                 >
                   <font-awesome-icon
-                    :icon="['fas', 'cash-register']"
+                    :icon="['fas', 'coins']"
+                    class="jm-text-amber"
                     aria-hidden="true"
                   />
+                  <span>{{ hex2ascii(name.substring(name.indexOf('.') + 1)) }}</span>
+                  <span class="opacity-75">({{ name.slice(0, 8) }}…)</span>
+                  <strong>{{ getNativeAssetAmount(item.name, name) }}</strong>
+                </div>
+              </div>
+            </template>
+
+            <template #cell(stakingAddr)="{ item, value }">
+              <div
+                v-if="value && String(value).length > 0"
+                class="d-inline-flex align-items-center gap-2 flex-wrap"
+              >
+                <span class="jm-addr-chip jm-mono">{{ String(value).substring(0, 15) }}...</span>
+                <button
+                  v-if="balanceReady(item) && item.stakingAddrRegistered === true"
+                  v-b-tooltip.hover.bottom.body="'Registered on chain. Click to deregister.'"
+                  type="button"
+                  class="jm-btn-ghost jm-text-emerald jm-stake-state-btn"
+                  @click="deregisterStakingAddress(item.name)"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'link']"
+                    aria-hidden="true"
+                  />
+                  Registered
                 </button>
-                <BFormCheckbox
-                  v-if="canClaim(item)"
-                  v-b-tooltip.hover.bottom.body="'Select for multi-claim'"
-                  :model-value="selectedClaimIds.has(item.id)"
-                  class="rewards-checkbox jm-rewards-action-select"
-                  @update:model-value="toggleClaimSelection(item.id)"
+                <button
+                  v-if="balanceReady(item) && item.stakingAddrRegistered === false"
+                  v-b-tooltip.hover.bottom.body="'Not registered on chain. Click to register.'"
+                  type="button"
+                  class="jm-pill jm-pill-amber jm-stake-pill-btn"
+                  @click="registerStakingAddress(item.name)"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'unlink']"
+                    aria-hidden="true"
+                  />
+                  Unregistered
+                </button>
+              </div>
+              <div
+                v-else
+                class="text-secondary"
+              >
+                —
+              </div>
+            </template>
+
+            <template #cell(stakingAddrLovelace)="{ item, value }">
+              <div
+                class="jm-rewards-row"
+                :class="{ 'jm-rewards-row--has-actions': showRewardClaimSlots }"
+              >
+                <span
+                  v-if="item.type === 'stake'"
+                  class="jm-mono fw-semibold jm-balance-amount"
+                  :class="positive(value) ? 'jm-text-emerald' : 'text-secondary'"
+                >
+                  {{ formatAda(value) }}
+                </span>
+                <span
+                  v-else
+                  class="text-secondary jm-balance-amount"
+                >
+                  —
+                </span>
+                <span
+                  v-if="showRewardClaimSlots"
+                  class="jm-rewards-actions"
+                >
+                  <button
+                    v-if="canClaim(item)"
+                    v-b-tooltip.hover.bottom.body="'Claim rewards'"
+                    type="button"
+                    class="jm-icon-btn emerald jm-rewards-action-claim"
+                    aria-label="Claim rewards"
+                    @click="claimAdaClick(item.name)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'cash-register']"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <BFormCheckbox
+                    v-if="canClaim(item)"
+                    v-b-tooltip.hover.bottom.body="'Select for multi-claim'"
+                    :model-value="selectedClaimIds.has(item.id)"
+                    class="rewards-checkbox jm-rewards-action-select"
+                    @update:model-value="toggleClaimSelection(item.id)"
+                  />
+                </span>
+              </div>
+            </template>
+
+            <template #cell(edit)="{ item }">
+              <button
+                v-b-tooltip.hover.left.body="'Delete wallet'"
+                type="button"
+                class="jm-icon-btn rose"
+                :aria-label="`Delete wallet ${item.name}`"
+                @click="deleteItem(item.name)"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'trash-alt']"
+                  aria-hidden="true"
                 />
-              </span>
-            </div>
-          </template>
-
-          <template #cell(edit)="{ item }">
-            <button
-              v-b-tooltip.hover.left.body="'Delete this Entry'"
-              type="button"
-              class="jm-icon-btn rose"
-              aria-label="Delete this Entry"
-              @click="deleteItem(item.name)"
-            >
-              <font-awesome-icon
-                :icon="['fas', 'trash-alt']"
-                aria-hidden="true"
-              />
-            </button>
-          </template>
-        </BTable>
-      </div>
-
-      <div
-        v-if="walletItems.length === 0"
-        class="jm-card jm-empty-state"
-      >
-        <div class="jm-empty-icon">
-          <font-awesome-icon
-            :icon="['fas', 'wallet']"
-            aria-hidden="true"
-          />
+              </button>
+            </template>
+          </BTable>
         </div>
-        <h2 class="h6 mb-1">
-          No wallet entries yet
-        </h2>
-        <p class="small mb-3">
-          Create a payment, stake, pledge, or watch-only address entry to begin.
-        </p>
-        <BButton
-          variant="primary"
-          size="sm"
-          @click="showAddWalletEntryWizard = true"
+
+        <div
+          v-if="walletItems.length === 0"
+          class="jm-card jm-empty-state"
         >
-          + Create Entry
-        </BButton>
-      </div>
+          <div class="jm-empty-icon">
+            <font-awesome-icon
+              :icon="['fas', 'wallet']"
+              aria-hidden="true"
+            />
+          </div>
+          <h2 class="h6 mb-1">
+            No wallets configured
+          </h2>
+          <p class="small mb-3">
+            Add a payment, stake, pledge, or watch-only wallet to begin.
+          </p>
+          <BButton
+            variant="primary"
+            @click="showAddWalletEntryWizard = true"
+          >
+            <font-awesome-icon
+              :icon="['fas', 'plus']"
+              aria-hidden="true"
+            />
+            Add wallet
+          </BButton>
+        </div>
+      </template>
     </div>
 
     <AddWalletEntryWizard
@@ -390,11 +475,15 @@
 
     <SendAdaModal />
 
+    <!-- Stake Registration Modal (inline spending-password step, zero nesting) -->
     <BModal
       id="modal-staking-address"
       v-model="showStakingModal"
-      :title="stakingAddressModalTitle"
+      :title="stakingStep === 1 ? stakingAddressModalTitle : 'Authorize staking update'"
       :no-close-on-backdrop="true"
+      :no-close-on-esc="stakingBusy"
+      :no-header-close="stakingBusy"
+      :no-footer="stakingStep === 2"
       size="lg"
       @hidden="resetStaking"
     >
@@ -403,43 +492,73 @@
           variant="secondary"
           @click="showStakingModal = false"
         >
-          Close
+          Cancel
         </BButton>
         <BButton
           variant="primary"
           :disabled="stakingBusy || !store.connected || !stakingFeesAccountState"
-          @click="confirmStaking"
+          @click="advanceToStakingAuth"
         >
-          Submit
+          {{ stakingAddressForm.isRegistration ? 'Register address' : 'Deregister address' }}
         </BButton>
       </template>
-      <fieldset :disabled="stakingBusy">
-        <BFormGroup
-          label="Fees Account"
-          label-for="staking-fees-account-select"
-          label-cols-md="3"
-          label-align="end"
+
+      <template v-if="stakingStep === 1">
+        <div
+          v-if="!stakingAddressForm.isRegistration"
+          class="alert alert-warning py-2 small mb-3"
+          role="alert"
         >
-          <BFormSelect
-            v-model="stakingAddressForm.stakingFeesAccount"
-            aria-describedby="staking-fees-account-live-feedback"
-            :options="stakingFeesOptions"
-            :state="stakingFeesAccountState"
+          Ensure any 500 ADA stake pool deposits have already been refunded before deregistering this stake address.
+        </div>
+        <fieldset :disabled="stakingBusy">
+          <BFormGroup
+            label="Fees account"
+            label-for="staking-fees-account-select"
+            label-cols-md="3"
+            label-align="end"
           >
-            <template #first>
-              <BFormSelectOption
-                :value="null"
-                disabled
-              >
-                -- Please select an option --
-              </BFormSelectOption>
-            </template>
-          </BFormSelect>
-          <BFormInvalidFeedback id="staking-fees-account-live-feedback">
-            Account must hold enough to pay fees and/or deposit.
-          </BFormInvalidFeedback>
-        </BFormGroup>
-      </fieldset>
+            <BFormSelect
+              id="staking-fees-account-select"
+              v-model="stakingAddressForm.stakingFeesAccount"
+              aria-describedby="staking-fees-account-live-feedback"
+              :options="stakingFeesOptions"
+              :state="stakingFeesAccountState"
+            >
+              <template #first>
+                <BFormSelectOption
+                  :value="null"
+                  disabled
+                >
+                  -- Please select --
+                </BFormSelectOption>
+              </template>
+            </BFormSelect>
+            <BFormInvalidFeedback id="staking-fees-account-live-feedback">
+              Account must hold enough to pay fees and/or deposit.
+            </BFormInvalidFeedback>
+          </BFormGroup>
+        </fieldset>
+      </template>
+
+      <SpendingPasswordStep
+        v-else-if="pendingStakingAuth"
+        ref="stakingAuthStepRef"
+        :action-label="pendingStakingAuth.actionLabel"
+        :target-label="pendingStakingAuth.targetLabel"
+        summary-label="Deposit & fee"
+        :summary-value="pendingStakingAuth.summaryValue"
+        :summary-tone="pendingStakingAuth.summaryTone"
+        :busy="stakingBusy"
+        :error-message="stakingAuthError"
+        :error-kind="stakingAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlineStakingAuth"
+        @cancel="stakingStep = 1; clearStakingAuthError()"
+        @clear-validation-error="clearStakingValidationError"
+      />
     </BModal>
   </div>
 </template>
@@ -460,52 +579,122 @@ import {
   BFormCheckbox
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
+import {
+  classifyAuthorizationError,
+  useSpendingPasswordModalStore,
+  type SpendingPasswordErrorKind,
+  type SpendingPasswordSummaryTone
+} from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
+import { useQueryState } from '@/composables/useQueryState'
 import { hex2ascii } from '@/utils/filters'
 import AddWalletEntryWizard from '@/components/AddWalletEntryWizard.vue'
 import SendAdaModal from '@/components/SendAdaModal.vue'
+import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
 import type { WalletItem } from '@/types'
 
+type WalletTypeFilter = 'all' | 'payment' | 'stake' | 'pledge' | 'address'
+
 const store = useJorManagerStore()
-const { walletItems } = storeToRefs(store)
+const { walletItems, walletLoading } = storeToRefs(store)
 const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
 const showAddWalletEntryWizard = ref(false)
 const showStakingModal = ref(false)
+const stakingStep = ref<1 | 2>(1)
 const stakingAddressModalTitle = ref('')
-const filter = ref<string>('')
-const typeFilter = ref<'all' | 'payment' | 'stake' | 'pledge' | 'address'>('all')
+const stakingAuthStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
+const stakingAuthError = ref<string | null>(null)
+const stakingAuthErrorKind = ref<SpendingPasswordErrorKind | null>(null)
+
+interface PendingStakingAuth {
+  formSnapshot: { id: number; stakingFeesAccount: number | null; isRegistration: boolean }
+  actionLabel: string
+  targetLabel: string
+  summaryValue: string
+  summaryTone: SpendingPasswordSummaryTone
+}
+const pendingStakingAuth = ref<PendingStakingAuth | null>(null)
+
+const filter = useQueryState<string>('q', {
+  defaultValue: ''
+})
+const typeFilter = useQueryState<WalletTypeFilter>('type', {
+  defaultValue: 'all',
+  parse: (raw) => {
+    const allowed: WalletTypeFilter[] = ['all', 'payment', 'stake', 'pledge', 'address']
+    return allowed.includes(raw as WalletTypeFilter) ? (raw as WalletTypeFilter) : 'all'
+  }
+})
 const filterOn = ref<string[]>(['name', 'type', 'paymentAddr', 'stakingAddr'])
 const selectedClaimIds = ref<Set<number>>(new Set())
 const stakingBusy = computed(() => store.stakingSubmitting)
 
-function resetStaking() {
-  stakingAddressForm.value.stakingFeesAccount = null
+function clearStakingAuthError() {
+  stakingAuthError.value = null
+  stakingAuthErrorKind.value = null
 }
 
-async function confirmStaking() {
+function clearStakingValidationError() {
+  if (stakingAuthErrorKind.value === 'validation') {
+    clearStakingAuthError()
+  }
+}
+
+function resetStaking() {
+  stakingAddressForm.value.stakingFeesAccount = null
+  stakingStep.value = 1
+  pendingStakingAuth.value = null
+  clearStakingAuthError()
+}
+
+function advanceToStakingAuth() {
   if (stakingBusy.value || !store.connected || !stakingTargetReady() || !stakingFeesAccountState.value) return
   const formSnapshot = { ...stakingAddressForm.value }
   const item = walletItems.value.find(entry => entry.id === formSnapshot.id)
   if (!item) return
   const feeOption = stakingFeesOptions.value.find(opt => opt.value === formSnapshot.stakingFeesAccount)
   const stakeSuffix = item.stakingAddr ? ` (${item.stakingAddr.slice(0, 15)}…)` : ''
-  await modalStore.requestConfirmation({
-    action: 'submit-wallet-stake',
-    actionLabel: formSnapshot.isRegistration ? 'Register Staking Address' : 'Deregister Staking Address',
+
+  clearStakingAuthError()
+  pendingStakingAuth.value = {
+    formSnapshot,
+    actionLabel: formSnapshot.isRegistration ? 'Register address' : 'Deregister address',
     targetLabel: `${item.name}${stakeSuffix}`,
-    summaryLabel: 'Deposit & Fee',
-    summaryValue: `${formSnapshot.isRegistration ? '2 ADA deposit + tx fee' : '2 ADA deposit refund − tx fee'} • Fee payer: ${feeOption?.text || `Account #${formSnapshot.stakingFeesAccount}`}`,
-    summaryTone: formSnapshot.isRegistration ? 'emerald' : 'amber',
-    onAuthorize: async (password) => {
-      if (stakingBusy.value || !showStakingModal.value || !store.connected || !stakingTargetReady() || !stakingFeesAccountState.value) {
-        throw new Error('Staking form state changed; review and submit again.')
-      }
-      await store.updateStakingAddress({ ...formSnapshot, spendingPassword: password })
-    }
-  })
+    summaryValue: `${formSnapshot.isRegistration ? '2 ADA deposit + tx fee' : '2 ADA deposit refund − tx fee'}, fee payer ${feeOption?.text || `Account #${formSnapshot.stakingFeesAccount}`}`,
+    summaryTone: formSnapshot.isRegistration ? 'emerald' : 'amber'
+  }
+  stakingStep.value = 2
+}
+
+async function submitInlineStakingAuth(rawPassword: string) {
+  if (!pendingStakingAuth.value || stakingBusy.value) return
+  if (rawPassword.trim().length === 0) {
+    stakingAuthErrorKind.value = 'validation'
+    stakingAuthError.value = 'Enter your spending password to continue.'
+    stakingAuthStepRef.value?.focusInput()
+    return
+  }
+
+  const { formSnapshot } = pendingStakingAuth.value
+  if (!showStakingModal.value || !store.connected || !stakingTargetReady() || !stakingFeesAccountState.value) {
+    stakingAuthErrorKind.value = 'server'
+    stakingAuthError.value = 'Staking form state changed; go back to review and submit again.'
+    return
+  }
+
+  clearStakingAuthError()
+  try {
+    await store.updateStakingAddress({ ...formSnapshot, spendingPassword: rawPassword })
+    showStakingModal.value = false
+    resetStaking()
+  } catch (error) {
+    const classified = classifyAuthorizationError(error, '')
+    stakingAuthErrorKind.value = classified.kind
+    stakingAuthError.value = classified.message
+    stakingAuthStepRef.value?.focusInput()
+  }
 }
 
 function stakingTargetReady() {
@@ -526,9 +715,9 @@ const stakingAddressForm = ref({
 
 const fields = [
   { key: 'name', label: 'Name', sortable: true },
-  { key: 'type', label: 'Item Type', sortable: true },
+  { key: 'type', label: 'Type', sortable: true },
   { key: 'paymentAddr', label: 'Payment Address' },
-  { key: 'paymentAddrUtxoCount', label: 'UTxOs', thClass: 'text-center', tdClass: 'text-center', sortable: true },
+  { key: 'paymentAddrUtxoCount', label: 'UTxOs', thClass: 'text-end', tdClass: 'text-end', sortable: true },
   { key: 'paymentAddrLovelace', label: 'Balance', thClass: 'text-end', tdClass: 'text-end', sortable: true },
   { key: 'stakingAddr', label: 'Reward Address' },
   { key: 'stakingAddrLovelace', label: 'Rewards', thClass: 'text-end', tdClass: 'text-end' },
@@ -579,12 +768,12 @@ function formatAdaGrouped(amount: bigint): string {
   return `${sign}₳${whole}.${fraction}`
 }
 
-function walletTypePillClass(type: string): string {
+function walletTypeTextClass(type: string): string {
   switch (type) {
-    case 'stake': return 'jm-pill-emerald'
-    case 'pledge': return 'jm-pill-indigo'
-    case 'payment': return 'jm-pill-cyan'
-    default: return 'jm-pill-slate'
+    case 'stake': return 'jm-text-emerald'
+    case 'pledge': return 'jm-text-indigo'
+    case 'payment': return 'jm-text-cyan'
+    default: return 'text-secondary'
   }
 }
 
@@ -746,12 +935,12 @@ async function deleteItem(name: string) {
   if (!item) return
   await modalStore.requestConfirmation({
     action: 'delete-wallet-item',
-    actionLabel: 'Delete Wallet Entry',
+    actionLabel: 'Delete wallet',
     targetLabel: item.name,
-    summaryLabel: 'Entry & Balance',
-    summaryValue: `Remove ${item.type} entry • Balance ${formatAda(item.paymentAddrLovelace)}`,
+    summaryLabel: 'Wallet & balance',
+    summaryValue: `Remove ${item.type} wallet, balance ${formatAda(item.paymentAddrLovelace)}`,
     summaryTone: 'rose',
-    preserveNote: 'Your wallet entries remain intact.',
+    preserveNote: 'Your wallets remain intact.',
     onAuthorize: async (password) => {
       await store.deleteWalletItem({
         id: item.id,
@@ -764,10 +953,10 @@ async function deleteItem(name: string) {
 async function backupClicked() {
   await modalStore.requestConfirmation({
     action: 'backup',
-    actionLabel: 'Download Key Backup',
+    actionLabel: 'Download backup',
     targetLabel: 'Encrypted Key Archive (jormanager_backup.tar.age)',
-    summaryLabel: 'Archive Scope',
-    summaryValue: `Export ${walletItems.value.length} wallet entr${walletItems.value.length === 1 ? 'y' : 'ies'} & pool keys`,
+    summaryLabel: 'Archive scope',
+    summaryValue: `Export ${walletItems.value.length} wallet${walletItems.value.length === 1 ? '' : 's'} and stake pool keys`,
     summaryTone: 'amber',
     onAuthorize: async (password) => {
       await store.downloadBackup(password)
@@ -778,18 +967,20 @@ async function backupClicked() {
 function registerStakingAddress(name: string) {
   const item = findWalletItemByName(name)
   if (!item || !balanceReady(item) || item.stakingAddrRegistered !== false) return
+  resetStaking()
   stakingAddressForm.value.id = item.id
   stakingAddressForm.value.isRegistration = true
-  stakingAddressModalTitle.value = 'Register Staking Address'
+  stakingAddressModalTitle.value = 'Register staking address'
   showStakingModal.value = true
 }
 
 function deregisterStakingAddress(name: string) {
   const item = findWalletItemByName(name)
   if (!item || !balanceReady(item) || item.stakingAddrRegistered !== true) return
+  resetStaking()
   stakingAddressForm.value.id = item.id
   stakingAddressForm.value.isRegistration = false
-  stakingAddressModalTitle.value = 'Deregister Staking Address (note: Ensure any 500 ada pool deposits have already been refunded)'
+  stakingAddressModalTitle.value = 'Deregister staking address'
   showStakingModal.value = true
 }
 
@@ -798,15 +989,26 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  modalStore.cancelIfAction('submit-wallet-stake')
   modalStore.cancelIfAction('delete-wallet-item')
   modalStore.cancelIfAction('backup')
+  resetStaking()
 })
 </script>
 
 <style scoped>
 .jm-summary-ada {
+  font-size: 1.35rem;
+}
+
+.jm-kpi-unit {
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--jm-text-secondary);
+}
+
+.jm-kpi-status-text {
   font-size: 1.25rem;
+  font-weight: 700;
 }
 
 .jm-wallet-search {
@@ -814,15 +1016,27 @@ onUnmounted(() => {
   flex: 0 1 320px;
 }
 
+.jm-wallet-type-label {
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
 .jm-mini-copy {
-  width: 22px;
-  height: 22px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
   font-size: 0.72rem;
 }
 
-.jm-utxo-pill {
-  min-width: 5.5rem;
-  justify-content: center;
+.jm-stake-state-btn {
+  font-size: 0.78rem;
+  padding: 0.2rem 0.5rem;
+}
+
+.jm-stake-pill-btn {
+  appearance: none;
+  cursor: pointer;
 }
 
 .jm-balance-row,
@@ -843,7 +1057,6 @@ onUnmounted(() => {
 .jm-balance-amount {
   justify-self: end;
   text-align: end;
-  text-box: trim-both cap alphabetic;
 }
 
 .jm-balance-actions {
@@ -889,8 +1102,16 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 0.35rem;
+  gap: 0.5rem;
   border-top: 1px dashed var(--jm-border-subtle);
+}
+
+.jm-asset-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.76rem;
+  color: var(--jm-indigo-text);
 }
 
 .rewards-checkbox {

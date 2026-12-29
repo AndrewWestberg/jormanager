@@ -1,30 +1,24 @@
 <template>
   <div id="add_node">
     <div class="jm-page-header">
-      <div>
-        <h1 class="jm-page-title">
-          {{ parentId != null ? 'Add Child Pool' : 'Provision Cardano Node' }}
-        </h1>
-        <p class="jm-page-subtitle">
-          Configure node identity, network files, keys, and pool parameters step by step
-        </p>
-      </div>
+      <h1 class="jm-page-title">
+        {{ parentId != null ? 'Add stake pool' : 'Add node' }}
+      </h1>
       <BButton
-        variant="outline-secondary"
+        variant="secondary"
         @click="handleCancel"
       >
         <font-awesome-icon
           :icon="['fas', 'arrow-left']"
-          class="me-1"
           aria-hidden="true"
         />
-        Back to Nodes
+        Back to nodes
       </BButton>
     </div>
 
     <StepWizard
       :steps="wizardSteps"
-      finish-text="Confirm"
+      :finish-text="parentId != null ? 'Add stake pool' : 'Create node'"
       back-text="Back"
       next-text="Next"
       cancel-text="Cancel"
@@ -52,7 +46,8 @@
                 >
                   <font-awesome-icon
                     :icon="['fas', 'dice-d20']"
-                    class="text-danger me-1"
+                    class="text-secondary me-1"
+                    aria-hidden="true"
                   />Relay
                 </BFormRadio>
                 <BFormRadio
@@ -61,8 +56,9 @@
                 >
                   <font-awesome-icon
                     :icon="['fas', 'dice-d20']"
-                    class="text-success me-1"
-                  />Core
+                    class="jm-text-emerald me-1"
+                    aria-hidden="true"
+                  />Block Producer
                 </BFormRadio>
                 <BFormRadio
                   v-show="parentId != null"
@@ -70,8 +66,9 @@
                 >
                   <font-awesome-icon
                     :icon="['fas', 'dice-d20']"
-                    class="text-primary me-1"
-                  />Pool
+                    class="jm-text-cyan me-1"
+                    aria-hidden="true"
+                  />Stake Pool
                 </BFormRadio>
               </BFormRadioGroup>
             </BFormGroup>
@@ -1074,13 +1071,13 @@
             </h2>
             <div
               v-if="selectedHost"
-              class="d-flex align-items-center gap-2 flex-wrap"
+              class="d-flex align-items-center gap-3 flex-wrap small"
               data-testid="wizard-host-preflight-readiness"
             >
-              <span class="jm-addr-chip jm-mono">{{ selectedHost.hostname }}</span>
+              <span class="jm-mono text-light">{{ selectedHost.hostname }}</span>
               <span
                 v-if="selectedHost.reachable === true"
-                class="jm-pill jm-pill-emerald"
+                class="jm-text-emerald"
               >
                 Reachable
               </span>
@@ -1088,59 +1085,59 @@
                 v-else-if="selectedHost.reachable === false"
                 class="jm-pill jm-pill-rose"
               >
-                Unreachable
+                Offline
               </span>
               <span
                 v-if="selectedHost.systemdActive === true"
-                class="jm-pill jm-pill-emerald"
+                class="jm-text-emerald"
               >
-                systemd Active
+                Systemd active
               </span>
               <span
                 v-else-if="selectedHost.systemdActive === false"
                 class="jm-pill jm-pill-amber"
               >
-                systemd Inactive
+                Systemd inactive
               </span>
               <span
                 v-if="selectedHost.passwordlessSudo === true"
-                class="jm-pill jm-pill-emerald"
+                class="jm-text-emerald"
                 data-testid="wizard-sudo-status-badge"
               >
-                NOPASSWD Sudo Ready
+                Passwordless sudo
               </span>
               <span
                 v-else-if="selectedHost.passwordlessSudo === false"
                 class="jm-pill jm-pill-amber"
                 data-testid="wizard-sudo-status-badge"
               >
-                Sudo Password Required
+                Sudo password required
               </span>
               <span
                 v-else
-                class="jm-pill jm-pill-slate"
+                class="text-secondary"
                 data-testid="wizard-sudo-status-badge"
               >
-                Sudo Unverified
+                Sudo unverified
               </span>
             </div>
           </div>
-          <p class="small text-secondary mb-3">
-            Creating a node requires <b>sudo</b> privileges to configure the systemd and rsyslog scripts.
-            <span v-if="selectedHost?.passwordlessSudo === true">
-              Last preflight verified passwordless <code class="jm-mono">sudo -n</code> on <b>{{ selectedHost.hostname }}</b> — you can leave the password empty.
-            </span>
-            <span v-else-if="selectedHost?.passwordlessSudo === false">
-              Last preflight detected that <b>{{ selectedHost.hostname }}</b> requires a sudo password for privileged service installation.
-            </span>
-            <span v-else>
-              Leave empty if your host is configured for passwordless <code class="jm-mono">sudo -n</code>.
-            </span>
-          </p>
-          <BFormGroup
-            label="SUDO Password"
-            label-cols-md="3"
-          >
+          <BFormGroup label-cols-md="3">
+            <template #label>
+              <span>Sudo password</span>
+              <span
+                v-b-tooltip.hover.top="'Sudo privileges are required to install systemd and logging scripts. Leave blank if passwordless sudo is enabled on this host.'"
+                class="jm-help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="Sudo privileges are required to install systemd and logging scripts. Leave blank if passwordless sudo is enabled."
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'circle-question']"
+                  aria-hidden="true"
+                />
+              </span>
+            </template>
             <BFormInput
               v-model="formNode.sudoPassword"
               type="password"
@@ -1603,15 +1600,15 @@ function clearStagedNodeSecrets(action?: { request: CreateNodeRequest; sudo: str
 
 function buildNodeActionLabel(): string {
   switch (formNode.value.type) {
-    case 'relay': return 'Create Relay Node'
-    case 'pool': return 'Create Child Pool'
-    default: return 'Create Core Node'
+    case 'relay': return 'Create Relay'
+    case 'pool': return 'Add Stake Pool'
+    default: return 'Create Block Producer'
   }
 }
 
 function buildNodeSummary(): string {
   if (formNode.value.type === 'relay') {
-    return `Endpoint ${formNode.value.listen}:${formNode.value.port} • ${formNode.value.processorThreads} threads`
+    return `Endpoint ${formNode.value.listen}:${formNode.value.port}, ${formNode.value.processorThreads} threads`
   }
   const uploadedKeyCount = keyFileFields.filter(field => Boolean(fileContents.value[field])).length
   const generatedGroups = [
@@ -1625,7 +1622,7 @@ function buildNodeSummary(): string {
   const pledgeAda = formNode.value.poolPledge != null
     ? `₳${(Number(formNode.value.poolPledge) / 1_000_000).toLocaleString()}`
     : '₳0'
-  return `${keyDesc} • Pledge ${pledgeAda} • ${formNode.value.relays.length} relay${formNode.value.relays.length === 1 ? '' : 's'}`
+  return `${keyDesc}, pledge ${pledgeAda}, ${formNode.value.relays.length} relay${formNode.value.relays.length === 1 ? '' : 's'}`
 }
 
 async function authorizeNodeCreation(password: string) {

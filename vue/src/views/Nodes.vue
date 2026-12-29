@@ -5,344 +5,385 @@
       id="nodes-home"
     >
       <div class="jm-page-header">
-        <div>
-          <h1 class="jm-page-title">
-            Nodes &amp; Pools
-          </h1>
-          <p class="jm-page-subtitle">
-            Operate block producers, relays, KES rotations, Leios keys, and governance votes
-          </p>
-        </div>
+        <h1 class="jm-page-title">
+          Nodes
+        </h1>
         <div class="jm-action-group">
           <BButton
             v-if="hasCoreNodes"
-            v-b-tooltip.hover.bottom="'Submit governance vote for all core nodes'"
-            variant="outline-success"
+            v-b-tooltip.hover.bottom="'Cast a governance vote across your Block Producers'"
+            variant="secondary"
             @click="showGovernanceVoteModal = true"
           >
             <font-awesome-icon
               :icon="['fas', 'check-to-slot']"
-              class="me-1"
               aria-hidden="true"
             />
-            Vote
+            Cast vote
           </BButton>
           <BButton
-            v-b-tooltip.hover.bottom="'Add a new cardano-node.'"
+            v-b-tooltip.hover.bottom="'Provision a new Block Producer or Relay'"
             variant="primary"
             @click="poolParentId = null; showAddNodeWizard = true"
           >
             <font-awesome-icon
               :icon="['fas', 'plus']"
-              class="me-1"
               aria-hidden="true"
             />
-            Node
+            Add node
           </BButton>
         </div>
       </div>
 
-      <!-- Filter & Search Toolbar -->
-      <div class="jm-toolbar">
+      <!-- Single Layout-Matched Loading Skeleton -->
+      <div
+        v-if="nodesLoading && displayNodes.length === 0"
+        class="jm-skeleton-table"
+        aria-busy="true"
+        aria-label="Loading nodes"
+      >
         <div
-          class="jm-chip-group"
-          role="group"
-          aria-label="Filter nodes by type"
+          v-for="n in 4"
+          :key="n"
+          class="jm-skeleton-row"
         >
-          <button
-            v-for="tab in roleFilters"
-            :key="tab.value"
-            type="button"
-            class="jm-chip-btn"
-            :class="{ active: roleFilter === tab.value }"
-            @click="roleFilter = tab.value"
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 65%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 55%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 60%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 70%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 80%;"
+          />
+        </div>
+      </div>
+
+      <template v-else>
+        <!-- URL-Synced Filter & Search Toolbar -->
+        <div
+          v-if="displayNodes.length > 0"
+          class="jm-toolbar"
+        >
+          <div
+            class="jm-chip-group"
+            role="group"
+            aria-label="Filter nodes by role"
           >
-            {{ tab.label }} ({{ tab.count }})
-          </button>
+            <button
+              v-for="tab in roleFilters"
+              :key="tab.value"
+              type="button"
+              class="jm-chip-btn"
+              :class="{ active: roleFilter === tab.value }"
+              @click="roleFilter = tab.value"
+            >
+              {{ tab.label }} <span class="jm-mono small opacity-75">{{ tab.count }}</span>
+            </button>
+          </div>
+          <div class="jm-search-wrap">
+            <font-awesome-icon
+              :icon="['fas', 'search']"
+              class="jm-search-icon"
+              aria-hidden="true"
+            />
+            <BFormInput
+              v-model="searchQuery"
+              type="search"
+              size="sm"
+              class="jm-search-input"
+              placeholder="Search node, host, pool ID…"
+              aria-label="Search nodes"
+            />
+          </div>
         </div>
-        <div class="jm-search-wrap">
-          <font-awesome-icon
-            :icon="['fas', 'search']"
-            class="jm-search-icon"
-            aria-hidden="true"
-          />
-          <BFormInput
-            v-model="searchQuery"
-            type="search"
-            size="sm"
-            class="jm-search-input"
-            placeholder="Search node, host, pool ID…"
-            aria-label="Search nodes"
-          />
-        </div>
-      </div>
 
-      <div
-        v-if="filteredNodes.length > 0"
-        class="jm-table-wrapper"
-        tabindex="0"
-        role="region"
-        aria-label="Cardano Nodes"
-      >
-        <BTable
-          small
-          hover
-          striped
-          :items="filteredNodes"
-          :fields="fields"
+        <div
+          v-if="filteredNodes.length > 0"
+          class="jm-table-wrapper"
+          tabindex="0"
+          role="region"
+          aria-label="Cardano Nodes"
         >
-          <template #cell(name)="{ item, value }">
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
-              <div class="d-flex align-items-center gap-2">
-                <button
-                  v-b-tooltip.hover.left="'Update Color'"
-                  type="button"
-                  class="jm-color-swatch-btn"
-                  :style="{
-                    backgroundColor: item.color,
-                    boxShadow: `0 0 0 3px ${item.color}33`
-                  }"
-                  aria-label="Update node color"
-                  @click="openColorModal(item.id, item.color)"
-                >
-                  <font-awesome-icon
+          <BTable
+            small
+            hover
+            striped
+            :items="filteredNodes"
+            :fields="fields"
+          >
+            <template #cell(name)="{ item, value }">
+              <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+                <div class="d-flex align-items-center gap-2">
+                  <button
+                    v-b-tooltip.hover.left="'Update node color'"
+                    type="button"
+                    class="jm-color-swatch-hit"
+                    :aria-label="`Update color for ${value}`"
+                    @click="openColorModal(item.id, item.color)"
+                  >
+                    <span
+                      class="jm-color-swatch-dot"
+                      :style="{
+                        backgroundColor: item.color,
+                        boxShadow: `0 0 0 2px ${item.color}33`
+                      }"
+                    >
+                      <font-awesome-icon
+                        v-if="item.isDefault"
+                        :icon="['fas', 'check']"
+                        class="jm-default-check"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </button>
+                  <span class="jm-mono fw-semibold">{{ value }}</span>
+                  <span
                     v-if="item.isDefault"
-                    :icon="['fas', 'check']"
-                    class="jm-default-check"
-                    aria-hidden="true"
-                  />
-                </button>
-                <span class="jm-mono fw-semibold">{{ value }}</span>
-                <span
-                  v-if="item.isDefault"
-                  class="jm-pill jm-pill-cyan"
-                >Default</span>
+                    class="small text-secondary"
+                  >(Default)</span>
+                </div>
+                <div
+                  v-if="item.type !== 'relay' && item.poolId"
+                  class="jm-addr-chip jm-mono"
+                >
+                  <span>{{ truncatePoolId(item.poolId) }}</span>
+                  <button
+                    v-b-tooltip.hover.right="'Copy Pool ID'"
+                    type="button"
+                    class="jm-icon-btn cyan jm-mini-copy"
+                    :aria-label="`Copy Pool ID for ${value}`"
+                    @click="copyToClipboard(item.poolId)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'copy']"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
               </div>
+            </template>
+
+            <template #cell(type)="{ value }">
+              <span
+                v-if="value === 'relay'"
+                class="jm-role-label text-secondary"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'dice-d20']"
+                  aria-hidden="true"
+                />
+                Relay
+              </span>
+              <span
+                v-else-if="value === 'core'"
+                class="jm-role-label jm-text-emerald"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'dice-d20']"
+                  aria-hidden="true"
+                />
+                Block Producer
+              </span>
+              <span
+                v-else-if="value === 'pool'"
+                class="jm-role-label jm-text-cyan"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'dice-d20']"
+                  aria-hidden="true"
+                />
+                Stake Pool
+              </span>
+            </template>
+
+            <template #cell(host)="{ value }">
+              <span class="jm-mono text-secondary">{{ value || '—' }}</span>
+            </template>
+
+            <template #cell(kesExpireTimeSec)="{ item, value }">
               <div
-                v-if="item.type !== 'relay' && item.poolId"
-                class="jm-addr-chip jm-mono"
+                v-if="(value as number) > -1"
+                class="d-inline-flex align-items-center gap-2 flex-wrap"
               >
-                <span>{{ truncatePoolId(item.poolId) }}</span>
-                <button
-                  v-b-tooltip.hover.right="'Copy PoolId to clipboard'"
-                  type="button"
-                  class="jm-icon-btn cyan jm-mini-copy"
-                  aria-label="Copy Pool ID"
-                  @click="copyToClipboard(item.poolId)"
-                >
-                  <font-awesome-icon
-                    :icon="['fas', 'copy']"
-                    aria-hidden="true"
-                  />
-                </button>
-              </div>
-            </div>
-          </template>
-
-          <template #cell(type)="{ value }">
-            <span
-              v-if="value === 'relay'"
-              v-b-tooltip.hover.right="'Relay Node'"
-              class="jm-pill jm-pill-rose"
-            >
-              <font-awesome-icon
-                :icon="['fas', 'dice-d20']"
-                aria-hidden="true"
-              />
-              Relay
-            </span>
-            <span
-              v-else-if="value === 'core'"
-              v-b-tooltip.hover.right="'Core Node'"
-              class="jm-pill jm-pill-emerald"
-            >
-              <font-awesome-icon
-                :icon="['fas', 'dice-d20']"
-                aria-hidden="true"
-              />
-              Core
-            </span>
-            <span
-              v-else-if="value === 'pool'"
-              v-b-tooltip.hover.right="'Pool Node'"
-              class="jm-pill jm-pill-cyan"
-            >
-              <font-awesome-icon
-                :icon="['fas', 'dice-d20']"
-                aria-hidden="true"
-              />
-              Pool
-            </span>
-          </template>
-
-          <template #cell(host)="{ value }">
-            <span class="jm-mono text-secondary">{{ value || '—' }}</span>
-          </template>
-
-          <template #cell(kesExpireTimeSec)="{ item, value }">
-            <div
-              v-if="(value as number) > -1"
-              class="d-inline-flex align-items-center gap-2 flex-wrap"
-            >
-              <span
-                class="jm-pill jm-mono"
-                :class="kesPillClass(value as number, item)"
-              >
-                {{ formatKesExpiry(value as number) }}
-              </span>
-              <span
-                v-if="isKesPendingRestart(item)"
-                class="jm-pill jm-pill-amber"
-              >
-                Pending Restart
-              </span>
-              <button
-                v-b-tooltip.hover.right="'Rotate KES Key'"
-                type="button"
-                class="jm-icon-btn amber"
-                aria-label="Rotate KES Key"
-                @click="rotateKesKey(item.name)"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'key']"
-                  aria-hidden="true"
-                />
-              </button>
-            </div>
-            <span
-              v-else
-              class="text-secondary"
-            >—</span>
-          </template>
-
-          <template #cell(edit)="{ item }">
-            <div class="d-flex align-items-center justify-content-end gap-1 flex-nowrap">
-              <button
-                v-if="item.type !== 'pool'"
-                v-b-tooltip.hover.left="'Restart Node'"
-                type="button"
-                class="jm-icon-btn rose"
-                aria-label="Restart Node"
-                @click="restartNode(item.name)"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'power-off']"
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="'Edit Pool Config'"
-                type="button"
-                class="jm-icon-btn amber"
-                aria-label="Edit Pool Config"
-                @click="openPoolConfigModal(item.id)"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'percent']"
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="'Edit Metadata'"
-                type="button"
-                class="jm-icon-btn cyan"
-                aria-label="Edit Metadata"
-                @click="openMetadataModal(item.id)"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'info-circle']"
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="'Edit Relays'"
-                type="button"
-                class="jm-icon-btn emerald"
-                aria-label="Edit Relays"
-                @click="openRelaysModal(item.id)"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'project-diagram']"
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                v-if="item.type !== 'relay'"
-                v-b-tooltip.hover.left="'Leios key status'"
-                type="button"
-                class="jm-icon-btn indigo"
-                aria-label="Leios key status"
-                @click="leiosNodeId = item.id"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'key']"
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                v-if="item.type === 'core' && mp"
-                v-b-tooltip.hover.left="'Add Pool'"
-                type="button"
-                class="jm-icon-btn cyan"
-                aria-label="Add Pool"
-                @click="addPool(item.id)"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'plus-circle']"
-                  aria-hidden="true"
-                />
-              </button>
-              <template v-if="item.type !== 'relay'">
                 <span
-                  class="jm-action-divider"
-                  aria-hidden="true"
-                />
-                <button
-                  v-b-tooltip.hover.left="'Retire Pool'"
-                  type="button"
-                  class="jm-icon-btn rose"
-                  aria-label="Retire Pool"
-                  @click="openRetireModal(item.id)"
+                  v-if="kesExceptionClass(value as number, item)"
+                  class="jm-pill jm-mono"
+                  :class="kesExceptionClass(value as number, item)"
+                >
+                  {{ formatKesExpiry(value as number) }}
+                </span>
+                <span
+                  v-else
+                  class="jm-mono small text-secondary"
+                >
+                  {{ formatKesExpiry(value as number) }}
+                </span>
+                <span
+                  v-if="isKesPendingRestart(item)"
+                  class="jm-pill jm-pill-amber"
+                >
+                  Pending Restart
+                </span>
+              </div>
+              <span
+                v-else
+                class="text-secondary"
+              >—</span>
+            </template>
+
+            <template #cell(edit)="{ item }">
+              <div class="d-flex align-items-center justify-content-end gap-2 flex-nowrap">
+                <!-- Single visible primary row action -->
+                <BButton
+                  v-if="item.type !== 'relay'"
+                  size="sm"
+                  :variant="kesExceptionClass(item.kesExpireTimeSec ?? -1, item) ? 'outline-warning' : 'secondary'"
+                  :data-testid="`rotate-kes-btn-${item.id}`"
+                  @click="rotateKesKey(item.name)"
                 >
                   <font-awesome-icon
-                    :icon="['fas', 'skull']"
+                    :icon="['fas', 'key']"
                     aria-hidden="true"
                   />
-                </button>
-              </template>
-            </div>
-          </template>
-        </BTable>
-      </div>
+                  Rotate KES
+                </BButton>
+                <BButton
+                  v-else
+                  size="sm"
+                  variant="secondary"
+                  :data-testid="`restart-node-btn-${item.id}`"
+                  @click="restartNode(item.name)"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'power-off']"
+                    aria-hidden="true"
+                  />
+                  Restart node
+                </BButton>
 
-      <div
-        v-else
-        class="jm-card jm-empty-state"
-      >
-        <div class="jm-empty-icon">
-          <font-awesome-icon
-            :icon="['fas', 'dice-d20']"
-            aria-hidden="true"
-          />
+                <!-- Grouped secondary operations overflow menu -->
+                <BDropdown
+                  v-if="item.type !== 'relay'"
+                  size="sm"
+                  variant="secondary"
+                  no-caret
+                  placement="bottom-end"
+                  :toggle-aria-label="`More operations for ${item.name}`"
+                  :data-testid="`node-actions-menu-${item.id}`"
+                >
+                  <template #button-content>
+                    <font-awesome-icon
+                      :icon="['fas', 'ellipsis-vertical']"
+                      aria-hidden="true"
+                    />
+                    <span class="visually-hidden">More operations</span>
+                  </template>
+                  <BDropdownItem
+                    v-if="item.type !== 'pool'"
+                    @click="restartNode(item.name)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'power-off']"
+                      aria-hidden="true"
+                    />
+                    Restart node
+                  </BDropdownItem>
+                  <BDropdownItem @click="openPoolConfigModal(item.id)">
+                    <font-awesome-icon
+                      :icon="['fas', 'percent']"
+                      aria-hidden="true"
+                    />
+                    Edit pool config
+                  </BDropdownItem>
+                  <BDropdownItem @click="openMetadataModal(item.id)">
+                    <font-awesome-icon
+                      :icon="['fas', 'info-circle']"
+                      aria-hidden="true"
+                    />
+                    Edit metadata
+                  </BDropdownItem>
+                  <BDropdownItem @click="openRelaysModal(item.id)">
+                    <font-awesome-icon
+                      :icon="['fas', 'project-diagram']"
+                      aria-hidden="true"
+                    />
+                    Edit relays
+                  </BDropdownItem>
+                  <BDropdownItem @click="leiosNodeId = item.id">
+                    <font-awesome-icon
+                      :icon="['fas', 'key']"
+                      aria-hidden="true"
+                    />
+                    Leios keys
+                  </BDropdownItem>
+                  <BDropdownItem
+                    v-if="item.type === 'core' && mp"
+                    @click="addPool(item.id)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'plus-circle']"
+                      aria-hidden="true"
+                    />
+                    Add stake pool
+                  </BDropdownItem>
+                  <BDropdownDivider />
+                  <BDropdownItem
+                    link-class="jm-dropdown-danger"
+                    @click="openRetireModal(item.id)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'skull']"
+                      aria-hidden="true"
+                    />
+                    Retire stake pool
+                  </BDropdownItem>
+                </BDropdown>
+              </div>
+            </template>
+          </BTable>
         </div>
-        <h2 class="h6 mb-1">
-          {{ displayNodes.length === 0 ? 'No nodes configured yet' : 'No matching nodes' }}
-        </h2>
-        <p class="small mb-3">
-          {{ displayNodes.length === 0 ? 'Provision your first Cardano relay or block-producing core node.' : 'Try adjusting your role filter or search query.' }}
-        </p>
-        <BButton
-          v-if="displayNodes.length === 0"
-          variant="primary"
-          size="sm"
-          @click="poolParentId = null; showAddNodeWizard = true"
+
+        <div
+          v-else
+          class="jm-card jm-empty-state"
         >
-          + Add Node
-        </BButton>
-      </div>
+          <div class="jm-empty-icon">
+            <font-awesome-icon
+              :icon="['fas', 'dice-d20']"
+              aria-hidden="true"
+            />
+          </div>
+          <h2 class="h6 mb-1">
+            {{ displayNodes.length === 0 ? 'No nodes configured' : 'No matching nodes' }}
+          </h2>
+          <p class="small mb-3">
+            {{ displayNodes.length === 0 ? 'Add your first Relay or Block Producer.' : 'Try adjusting your role filter or search query.' }}
+          </p>
+          <BButton
+            v-if="displayNodes.length === 0"
+            variant="primary"
+            @click="poolParentId = null; showAddNodeWizard = true"
+          >
+            <font-awesome-icon
+              :icon="['fas', 'plus']"
+              aria-hidden="true"
+            />
+            Add node
+          </BButton>
+        </div>
+      </template>
     </div>
 
     <AddNodeWizard
@@ -367,13 +408,14 @@
     <!-- Edit Color Modal -->
     <BModal
       v-model="showColorModal"
-      title="Edit Node Color"
+      title="Edit node color"
+      ok-title="Save color"
       :no-close-on-backdrop="true"
       @ok.prevent="handleSaveColor"
     >
       <div class="mb-3">
         <div class="small text-secondary mb-2">
-          Quick Swatches
+          Quick swatches
         </div>
         <div class="d-flex gap-2 flex-wrap">
           <button
@@ -389,39 +431,43 @@
         </div>
       </div>
       <BFormGroup
-        label="Custom Color"
+        label="Custom color"
         label-cols-md="3"
       >
         <div class="d-flex align-items-center gap-3">
           <BFormInput
             v-model="editColorForm.color"
             type="color"
-            style="width: 56px; height: 38px; padding: 2px;"
+            class="jm-color-picker-input"
           />
           <span class="jm-mono text-secondary">{{ editColorForm.color }}</span>
         </div>
       </BFormGroup>
     </BModal>
 
-    <!-- Edit Pool Config Modal -->
+    <!-- Edit Pool Config Modal (inline spending-password step 3) -->
     <BModal
       v-model="showPoolConfigModal"
-      :title="poolConfigStep === 1 ? 'Edit Pool Config' : 'Review Pool Config'"
+      :title="poolConfigStep === 1 ? 'Edit pool config' : poolConfigStep === 2 ? 'Review pool config' : 'Authorize pool update'"
       size="xl"
       :no-close-on-backdrop="true"
-      :ok-title="poolConfigStep === 1 ? 'Review' : 'Submit'"
-      :ok-disabled="poolConfigStep !== 1 && nodeChainUnavailable(editPoolConfigForm.nodeId)"
+      :no-close-on-esc="poolChangeBusy"
+      :no-header-close="poolChangeBusy"
+      :no-footer="poolConfigStep === 3"
+      :ok-title="poolConfigStep === 1 ? 'Review changes' : 'Save pool config'"
+      :ok-disabled="poolConfigStep === 2 && nodeChainUnavailable(editPoolConfigForm.nodeId)"
       :cancel-title="poolConfigStep === 1 ? 'Cancel' : 'Back'"
       @ok.prevent="handleSavePoolConfig"
       @cancel.prevent="handleCancelPoolConfig"
+      @hidden="resetInlinePoolAuth"
     >
       <div v-if="poolConfigStep === 1">
-        <div class="jm-sub-panel mb-3">
-          <h5 class="jm-sub-panel-title">
-            Account Config
-          </h5>
+        <div class="mb-4">
+          <h2 class="jm-sub-panel-title">
+            Account configuration
+          </h2>
           <BFormGroup
-            label="Fees Account"
+            label="Fees account"
             label-cols-md="3"
             class="mb-3"
           >
@@ -446,7 +492,7 @@
             class="me-2"
           >Replace the entire owner set with the selected accounts</label>
           <BFormGroup
-            label="Owner (Pledge) Accounts"
+            label="Owner (pledge) accounts"
             label-cols-md="3"
             class="mb-3"
           >
@@ -464,7 +510,7 @@
             class="me-2"
           >Change the reward account</label>
           <BFormGroup
-            label="Rewards Account"
+            label="Rewards account"
             label-cols-md="3"
           >
             <BFormSelect
@@ -485,10 +531,10 @@
           </BFormGroup>
         </div>
 
-        <div class="jm-sub-panel">
-          <h5 class="jm-sub-panel-title">
-            Pledge &amp; Fees
-          </h5>
+        <div class="jm-section-divider">
+          <h2 class="jm-sub-panel-title">
+            Pledge &amp; fees
+          </h2>
           <BFormGroup
             label="Pledge (lovelace)"
             label-cols-md="3"
@@ -524,17 +570,17 @@
                 step="0.001"
                 class="jm-mono"
               />
-              <span class="jm-pill jm-pill-cyan jm-mono">{{ (Number(editPoolConfigForm.poolMargin || 0) * 100).toFixed(2) }}%</span>
+              <span class="small jm-text-cyan jm-mono">{{ (Number(editPoolConfigForm.poolMargin || 0) * 100).toFixed(2) }}%</span>
             </div>
           </BFormGroup>
         </div>
       </div>
-      <div v-else>
+
+      <div v-else-if="poolConfigStep === 2">
         <p class="mb-2">
-          Target pool: <strong class="jm-mono">{{ nodes.find(node => node.id === editPoolConfigForm.nodeId)?.name }}</strong> ({{ editPoolConfigForm.nodeId }}).
+          Target stake pool: <strong class="jm-mono">{{ nodes.find(node => node.id === editPoolConfigForm.nodeId)?.name }}</strong> (<span class="jm-mono">{{ editPoolConfigForm.nodeId }}</span>).
         </p>
-        <h5>Please Review Your Changes</h5>
-        <p class="small text-secondary">
+        <p class="small text-secondary mb-3">
           Owner set: {{ replacePoolOwners ? selectedPoolOwners.join(', ') : 'preserve current owners' }}. Reward account: {{ changePoolReward ? editPoolConfigForm.rewardsStakingAccount : 'preserve current reward account' }}.
         </p>
         <div class="jm-table-wrapper">
@@ -549,7 +595,7 @@
                 </td>
               </tr>
               <tr>
-                <th>Fixed Cost</th>
+                <th>Fixed cost</th>
                 <td class="jm-mono">
                   {{ editPoolConfigForm.poolCost }}
                 </td>
@@ -564,341 +610,466 @@
           </table>
         </div>
       </div>
+
+      <SpendingPasswordStep
+        v-else-if="pendingPoolAuth"
+        ref="poolAuthStepRef"
+        :action-label="pendingPoolAuth.actionLabel"
+        :target-label="pendingPoolAuth.targetLabel"
+        summary-label="Certificate"
+        :summary-value="pendingPoolAuth.summaryValue"
+        summary-tone="cyan"
+        :busy="poolChangeBusy"
+        :error-message="poolAuthError"
+        :error-kind="poolAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlinePoolAuth"
+        @cancel="poolConfigStep = 2; resetInlinePoolAuth()"
+        @clear-validation-error="clearPoolAuthValidationError"
+      />
     </BModal>
 
-    <!-- Edit Metadata Modal -->
+    <!-- Edit Metadata Modal (inline spending-password step 2) -->
     <BModal
       v-model="showMetadataModal"
-      title="Edit Metadata"
+      :title="metadataStep === 1 ? 'Edit metadata' : 'Authorize metadata update'"
       size="xl"
       :no-close-on-backdrop="true"
-      ok-title="Submit"
+      :no-close-on-esc="poolChangeBusy"
+      :no-header-close="poolChangeBusy"
+      :no-footer="metadataStep === 2"
+      ok-title="Save metadata"
       :ok-disabled="metadataLoading || nodeChainUnavailable(editMetadataForm.nodeId)"
       @ok.prevent="handleSaveMetadata"
+      @hidden="resetInlinePoolAuth(); metadataStep = 1"
     >
-      <div
-        v-if="metadataLoading"
-        class="alert alert-info py-2 small mb-3"
-        role="status"
-      >
-        Loading current pool metadata…
-      </div>
-      <div
-        v-else-if="metadataLoadFailed"
-        class="alert alert-warning py-2 small mb-3"
-        role="alert"
-      >
-        Unable to load existing pool metadata from the node/URL. Submitting will replace any unshown extended metadata fields (icons, social links, company/about details).
-      </div>
-      <BFormGroup
-        label="Fees Account"
-        class="mb-3"
-      >
-        <BFormSelect
-          v-model="poolChangeFeeAccount"
-          :options="feeAccountOptions"
-          :state="poolChangeFeeAccount != null"
-        >
-          <template #first>
-            <BFormSelectOption
-              :value="null"
-              disabled
-            >
-              -- Please select --
-            </BFormSelectOption>
-          </template>
-        </BFormSelect>
-      </BFormGroup>
-      <div class="jm-sub-panel mb-3">
-        <h5 class="jm-sub-panel-title">
-          Primary (Required)
-        </h5>
-        <BFormGroup
-          label="Ticker"
-          label-cols-md="2"
-          class="mb-2"
-        >
-          <BFormInput
-            v-model="editMetadataForm.ticker"
-            placeholder="e.g. TICKR"
-            maxlength="5"
-            class="jm-mono"
-          />
-        </BFormGroup>
-        <BFormGroup
-          label="Name"
-          label-cols-md="2"
-          class="mb-2"
-        >
-          <BFormInput
-            v-model="editMetadataForm.name"
-            placeholder="e.g. My Awesome Pool"
-            maxlength="50"
-          />
-        </BFormGroup>
-        <BFormGroup
-          label="Description"
-          label-cols-md="2"
-          class="mb-2"
-        >
-          <BFormInput
-            v-model="editMetadataForm.description"
-            placeholder="Pool description"
-            maxlength="255"
-          />
-        </BFormGroup>
-        <BFormGroup
-          label="Homepage"
-          label-cols-md="2"
-        >
-          <BFormInput
-            v-model="editMetadataForm.homepage"
-            placeholder="e.g. https://mypool.com"
-            class="jm-mono"
-          />
-        </BFormGroup>
-      </div>
-
-      <div class="jm-sub-panel">
-        <h5 class="jm-sub-panel-title">
-          Extended (Optional)
-        </h5>
-        <BFormGroup
-          label="Location"
-          label-cols-md="2"
-          class="mb-2"
-        >
-          <BFormInput
-            v-model="editMetadataForm.location"
-            placeholder="e.g. United States"
-          />
-        </BFormGroup>
-        <BFormGroup
-          label="Twitter"
-          label-cols-md="2"
-        >
-          <BFormInput
-            v-model="editMetadataForm.twitter"
-            placeholder="e.g. mypool"
-          />
-        </BFormGroup>
-      </div>
-    </BModal>
-
-    <!-- Edit Relays Modal -->
-    <BModal
-      v-model="showRelaysModal"
-      :title="relaysStep === 1 ? 'Edit Relays' : 'Review Relays'"
-      size="lg"
-      :no-close-on-backdrop="true"
-      :ok-title="relaysStep === 1 ? 'Review' : 'Submit'"
-      :ok-disabled="relaysStep !== 1 && nodeChainUnavailable(editRelaysForm.nodeId)"
-      :cancel-title="relaysStep === 1 ? 'Cancel' : 'Back'"
-      @ok.prevent="handleSaveRelays"
-      @cancel.prevent="handleCancelRelays"
-    >
-      <BFormGroup
-        label="Fees Account"
-        class="mb-3"
-      >
-        <BFormSelect
-          v-model="poolChangeFeeAccount"
-          :options="feeAccountOptions"
-          :state="poolChangeFeeAccount != null"
-        >
-          <template #first>
-            <BFormSelectOption
-              :value="null"
-              disabled
-            >
-              -- Please select --
-            </BFormSelectOption>
-          </template>
-        </BFormSelect>
-      </BFormGroup>
-      <div v-if="relaysStep === 1">
+      <template v-if="metadataStep === 1">
         <div
-          v-for="(relay, index) in editRelaysForm.relays"
-          :key="index"
-          class="jm-sub-panel mb-3"
+          v-if="metadataLoading"
+          class="alert alert-info py-2 small mb-3"
+          role="status"
         >
-          <div class="d-flex justify-content-between align-items-center mb-2">
-            <span class="jm-pill jm-pill-indigo">Relay {{ index + 1 }}</span>
-            <BButton
-              variant="outline-danger"
-              size="sm"
-              @click="editRelaysForm.relays.splice(index, 1)"
-            >
-              ✕
-            </BButton>
-          </div>
+          Loading current stake pool metadata…
+        </div>
+        <div
+          v-else-if="metadataLoadFailed"
+          class="alert alert-warning py-2 small mb-3"
+          role="alert"
+        >
+          Unable to load existing stake pool metadata. Submitting will replace any unshown extended metadata fields.
+        </div>
+        <BFormGroup
+          label="Fees account"
+          class="mb-3"
+        >
+          <BFormSelect
+            v-model="poolChangeFeeAccount"
+            :options="feeAccountOptions"
+            :state="poolChangeFeeAccount != null"
+          >
+            <template #first>
+              <BFormSelectOption
+                :value="null"
+                disabled
+              >
+                -- Please select --
+              </BFormSelectOption>
+            </template>
+          </BFormSelect>
+        </BFormGroup>
+        <div class="jm-section-divider mb-4">
+          <h2 class="jm-sub-panel-title">
+            Primary (required)
+          </h2>
           <BFormGroup
-            label="Address"
+            label="Ticker"
             label-cols-md="2"
             class="mb-2"
           >
             <BFormInput
-              v-model="relay.addr"
-              placeholder="IPv4, IPv6, or DNS (e.g. relay1.mypool.com or 2001:db8::1)"
+              v-model="editMetadataForm.ticker"
+              placeholder="e.g. TICKR"
+              maxlength="5"
               class="jm-mono"
             />
           </BFormGroup>
           <BFormGroup
-            label="Port"
+            label="Name"
             label-cols-md="2"
-            description="Use 1-65535 for IPv4/IPv6/DNS, or 0 for DNS SRV (multi-host) relays."
+            class="mb-2"
           >
             <BFormInput
-              v-model="relay.port"
-              type="number"
-              min="0"
-              max="65535"
-              placeholder="e.g. 3001 (or 0 for DNS SRV)"
+              v-model="editMetadataForm.name"
+              placeholder="e.g. My Awesome Pool"
+              maxlength="50"
+            />
+          </BFormGroup>
+          <BFormGroup
+            label="Description"
+            label-cols-md="2"
+            class="mb-2"
+          >
+            <BFormInput
+              v-model="editMetadataForm.description"
+              placeholder="Pool description"
+              maxlength="255"
+            />
+          </BFormGroup>
+          <BFormGroup
+            label="Homepage"
+            label-cols-md="2"
+          >
+            <BFormInput
+              v-model="editMetadataForm.homepage"
+              placeholder="e.g. https://mypool.com"
               class="jm-mono"
             />
           </BFormGroup>
         </div>
-        <BButton
-          variant="primary"
-          size="sm"
-          @click="editRelaysForm.relays.push({ addr: '', port: 3001 })"
-        >
-          + Add Relay
-        </BButton>
-      </div>
-      <div v-else>
-        <h5>Please Review Your Relays</h5>
-        <div
-          v-if="editRelaysForm.relays.length > 0"
-          class="jm-table-wrapper"
-        >
-          <table class="table table-sm mb-0">
-            <thead>
-              <tr>
-                <th>Address</th>
-                <th>Port</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(relay, idx) in editRelaysForm.relays"
-                :key="idx"
-              >
-                <td class="jm-mono">
-                  {{ relay.addr }}
-                </td>
-                <td class="jm-mono">
-                  {{ relay.port }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p
-          v-else
-          class="text-secondary"
-        >
-          No relays configured.
-        </p>
-        <div
-          class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 mb-0"
-          role="status"
-          data-testid="relays-topology-drift-notice"
-        >
-          <div class="small">
-            <strong>localRoots Drift Notice:</strong> Updating on-chain pool relays does not rewrite
-            <span class="jm-mono">topology.json</span> on your block producer host. Sync your producer's
-            <span class="jm-mono">localRoots</span> after submitting.
-          </div>
-          <RouterLink
-            :to="{ path: '/topology', query: { nodeId: String(editRelaysTargetCoreId) } }"
-            class="btn btn-sm btn-outline-warning"
-            @click="showRelaysModal = false"
+
+        <div class="jm-section-divider">
+          <h2 class="jm-sub-panel-title">
+            Extended (optional)
+          </h2>
+          <BFormGroup
+            label="Location"
+            label-cols-md="2"
+            class="mb-2"
           >
-            Open Topology
-          </RouterLink>
+            <BFormInput
+              v-model="editMetadataForm.location"
+              placeholder="e.g. United States"
+            />
+          </BFormGroup>
+          <BFormGroup
+            label="Twitter"
+            label-cols-md="2"
+          >
+            <BFormInput
+              v-model="editMetadataForm.twitter"
+              placeholder="e.g. mypool"
+            />
+          </BFormGroup>
         </div>
-      </div>
+      </template>
+
+      <SpendingPasswordStep
+        v-else-if="pendingPoolAuth"
+        ref="poolAuthStepRef"
+        :action-label="pendingPoolAuth.actionLabel"
+        :target-label="pendingPoolAuth.targetLabel"
+        summary-label="Certificate"
+        :summary-value="pendingPoolAuth.summaryValue"
+        summary-tone="cyan"
+        :busy="poolChangeBusy"
+        :error-message="poolAuthError"
+        :error-kind="poolAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlinePoolAuth"
+        @cancel="metadataStep = 1; resetInlinePoolAuth()"
+        @clear-validation-error="clearPoolAuthValidationError"
+      />
     </BModal>
 
-    <!-- Retire Pool Modal -->
+    <!-- Edit Relays Modal (inline spending-password step 3) -->
+    <BModal
+      v-model="showRelaysModal"
+      :title="relaysStep === 1 ? 'Edit relays' : relaysStep === 2 ? 'Review relays' : 'Authorize relay update'"
+      size="lg"
+      :no-close-on-backdrop="true"
+      :no-close-on-esc="poolChangeBusy"
+      :no-header-close="poolChangeBusy"
+      :no-footer="relaysStep === 3"
+      :ok-title="relaysStep === 1 ? 'Review relays' : 'Save relays'"
+      :ok-disabled="relaysStep === 2 && nodeChainUnavailable(editRelaysForm.nodeId)"
+      :cancel-title="relaysStep === 1 ? 'Cancel' : 'Back'"
+      @ok.prevent="handleSaveRelays"
+      @cancel.prevent="handleCancelRelays"
+      @hidden="resetInlinePoolAuth(); relaysStep = 1"
+    >
+      <template v-if="relaysStep !== 3">
+        <BFormGroup
+          label="Fees account"
+          class="mb-3"
+        >
+          <BFormSelect
+            v-model="poolChangeFeeAccount"
+            :options="feeAccountOptions"
+            :state="poolChangeFeeAccount != null"
+          >
+            <template #first>
+              <BFormSelectOption
+                :value="null"
+                disabled
+              >
+                -- Please select --
+              </BFormSelectOption>
+            </template>
+          </BFormSelect>
+        </BFormGroup>
+
+        <div v-if="relaysStep === 1">
+          <div
+            v-for="(relay, index) in editRelaysForm.relays"
+            :key="index"
+            class="jm-sub-panel mb-3"
+          >
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <span class="small fw-semibold jm-text-indigo">Relay {{ index + 1 }}</span>
+              <BButton
+                variant="outline-danger"
+                size="sm"
+                aria-label="Remove relay"
+                @click="editRelaysForm.relays.splice(index, 1)"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'times']"
+                  aria-hidden="true"
+                />
+              </BButton>
+            </div>
+            <BFormGroup
+              label="Address"
+              label-cols-md="2"
+              class="mb-2"
+            >
+              <BFormInput
+                v-model="relay.addr"
+                placeholder="IPv4, IPv6, or DNS (e.g. relay1.mypool.com)"
+                class="jm-mono"
+              />
+            </BFormGroup>
+            <BFormGroup label-cols-md="2">
+              <template #label>
+                <span>Port</span>
+                <span
+                  v-b-tooltip.hover.top="'Use 1–65535 for IPv4/IPv6/DNS, or 0 for DNS SRV (multi-host) relays.'"
+                  class="jm-help-tip"
+                  tabindex="0"
+                  role="img"
+                  aria-label="Use 1 to 65535 for IPv4, IPv6, or DNS, or 0 for DNS SRV relays"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'circle-question']"
+                    aria-hidden="true"
+                  />
+                </span>
+              </template>
+              <BFormInput
+                v-model="relay.port"
+                type="number"
+                min="0"
+                max="65535"
+                placeholder="3001 (or 0 for DNS SRV)"
+                class="jm-mono"
+              />
+            </BFormGroup>
+          </div>
+          <BButton
+            variant="secondary"
+            size="sm"
+            @click="editRelaysForm.relays.push({ addr: '', port: 3001 })"
+          >
+            <font-awesome-icon
+              :icon="['fas', 'plus']"
+              aria-hidden="true"
+            />
+            Add relay
+          </BButton>
+        </div>
+
+        <div v-else>
+          <div
+            v-if="editRelaysForm.relays.length > 0"
+            class="jm-table-wrapper"
+          >
+            <table class="table table-sm mb-0">
+              <thead>
+                <tr>
+                  <th>Address</th>
+                  <th class="text-end">
+                    Port
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(relay, idx) in editRelaysForm.relays"
+                  :key="idx"
+                >
+                  <td class="jm-mono">
+                    {{ relay.addr }}
+                  </td>
+                  <td class="jm-mono text-end">
+                    {{ relay.port }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p
+            v-else
+            class="text-secondary"
+          >
+            No relays configured.
+          </p>
+          <div
+            class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 mb-0"
+            role="status"
+            data-testid="relays-topology-drift-notice"
+          >
+            <div class="small">
+              Updating on-chain relays does not rewrite <span class="jm-mono">topology.json</span> on your Block Producer host. Sync <span class="jm-mono">localRoots</span> on Topology after saving.
+            </div>
+            <RouterLink
+              :to="{ path: '/topology', query: { nodeId: String(editRelaysTargetCoreId) } }"
+              class="btn btn-sm btn-secondary"
+              @click="showRelaysModal = false"
+            >
+              Open topology
+            </RouterLink>
+          </div>
+        </div>
+      </template>
+
+      <SpendingPasswordStep
+        v-else-if="pendingPoolAuth"
+        ref="poolAuthStepRef"
+        :action-label="pendingPoolAuth.actionLabel"
+        :target-label="pendingPoolAuth.targetLabel"
+        summary-label="Certificate"
+        :summary-value="pendingPoolAuth.summaryValue"
+        summary-tone="cyan"
+        :busy="poolChangeBusy"
+        :error-message="poolAuthError"
+        :error-kind="poolAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlinePoolAuth"
+        @cancel="relaysStep = 2; resetInlinePoolAuth()"
+        @clear-validation-error="clearPoolAuthValidationError"
+      />
+    </BModal>
+
+    <!-- Retire Stake Pool Modal (inline spending-password step 2) -->
     <BModal
       v-model="showRetireModal"
-      title="Retire Pool"
+      :title="retireStep === 1 ? 'Retire stake pool' : 'Authorize pool retirement'"
       :no-close-on-backdrop="true"
       no-footer
       :no-close-on-esc="retirementBusy"
       :no-header-close="retirementBusy"
+      @hidden="resetRetireAuth"
     >
-      <div
-        class="alert alert-danger d-flex align-items-center gap-2 mb-3"
-        role="alert"
-      >
-        <font-awesome-icon
-          :icon="['fas', 'exclamation-triangle']"
-          aria-hidden="true"
-        />
-        <span>Warning: This action will schedule retirement for your pool!</span>
-      </div>
-      <p class="mb-3">
-        Target pool: <strong class="jm-mono">{{ nodes.find(node => node.id === retirePoolForm.id)?.name }}</strong> ({{ retirePoolForm.id }}).
-      </p>
-      <BFormGroup
-        label="Fees Account"
-        label-cols-md="4"
-        class="mb-3"
-      >
-        <BFormSelect
-          v-model="retirePoolForm.retireFeesAccount"
-          :options="retireFeeAccountOptions"
-          :state="retirePoolForm.retireFeesAccount !== null"
+      <template v-if="retireStep === 1">
+        <div
+          class="alert alert-danger d-flex align-items-center gap-2 mb-3"
+          role="alert"
         >
-          <template #first>
-            <BFormSelectOption
-              :value="null"
-              disabled
+          <font-awesome-icon
+            :icon="['fas', 'exclamation-triangle']"
+            aria-hidden="true"
+          />
+          <span>This action schedules permanent retirement for your Stake Pool.</span>
+        </div>
+        <p class="mb-3">
+          Target stake pool: <strong class="jm-mono">{{ nodes.find(node => node.id === retirePoolForm.id)?.name }}</strong> (<span class="jm-mono">{{ retirePoolForm.id }}</span>).
+        </p>
+        <BFormGroup
+          label="Fees account"
+          label-cols-md="4"
+          class="mb-3"
+        >
+          <BFormSelect
+            v-model="retirePoolForm.retireFeesAccount"
+            :options="retireFeeAccountOptions"
+            :state="retirePoolForm.retireFeesAccount !== null"
+          >
+            <template #first>
+              <BFormSelectOption
+                :value="null"
+                disabled
+              >
+                -- Please select --
+              </BFormSelectOption>
+            </template>
+          </BFormSelect>
+        </BFormGroup>
+        <BFormGroup
+          label-cols-md="4"
+          class="mb-3"
+        >
+          <template #label>
+            <span>Retire in epoch</span>
+            <span
+              v-if="liveEpoch != null"
+              v-b-tooltip.hover.top="`Current live epoch: ${liveEpoch}`"
+              class="jm-help-tip"
+              tabindex="0"
+              role="img"
+              :aria-label="`Current live epoch: ${liveEpoch}`"
             >
-              -- Please select --
-            </BFormSelectOption>
+              <font-awesome-icon
+                :icon="['fas', 'circle-question']"
+                aria-hidden="true"
+              />
+            </span>
           </template>
-        </BFormSelect>
-      </BFormGroup>
-      <BFormGroup
-        label="Retire in Epoch"
-        label-cols-md="4"
-        class="mb-3"
-        :description="liveEpoch != null ? `Current live epoch: ${liveEpoch}` : undefined"
-      >
-        <BFormInput
-          v-model="retirePoolForm.retireEpoch"
-          type="number"
-          placeholder="e.g. Current epoch + 2"
-          class="jm-mono"
-          :state="String(retirePoolForm.retireEpoch).trim() === '' ? null : /^[1-9]\d*$/.test(String(retirePoolForm.retireEpoch).trim())"
-        />
-      </BFormGroup>
-      <p
-        v-if="retirementError"
-        class="text-danger small mb-3"
-      >
-        {{ retirementError }}
-      </p>
-      <div class="d-flex justify-content-end gap-2">
-        <BButton
-          variant="secondary"
-          :disabled="retirementBusy"
-          @click="showRetireModal = false"
+          <BFormInput
+            v-model="retirePoolForm.retireEpoch"
+            type="number"
+            :placeholder="liveEpoch != null ? `e.g. ${liveEpoch + 2}` : 'Retirement epoch'"
+            class="jm-mono"
+            :state="String(retirePoolForm.retireEpoch).trim() === '' ? null : /^[1-9]\d*$/.test(String(retirePoolForm.retireEpoch).trim())"
+          />
+        </BFormGroup>
+        <p
+          v-if="retirementError"
+          class="jm-text-rose small mb-3"
         >
-          Close
-        </BButton>
-        <BButton
-          variant="danger"
-          :disabled="retirementBusy || nodeChainUnavailable(retirePoolForm.id)"
-          @click="requestRetirement"
-        >
-          Retire pool
-        </BButton>
-      </div>
+          {{ retirementError }}
+        </p>
+        <div class="d-flex justify-content-end gap-2">
+          <BButton
+            variant="secondary"
+            :disabled="retirementBusy"
+            @click="showRetireModal = false"
+          >
+            Cancel
+          </BButton>
+          <BButton
+            variant="danger"
+            :disabled="retirementBusy || nodeChainUnavailable(retirePoolForm.id)"
+            @click="beginInlineRetirement"
+          >
+            Retire stake pool
+          </BButton>
+        </div>
+      </template>
+
+      <SpendingPasswordStep
+        v-else-if="pendingRetirement"
+        ref="retireAuthStepRef"
+        action-label="Retire stake pool"
+        :target-label="formatNodeTarget(pendingRetirement.nodeId)"
+        summary-label="Retirement"
+        :summary-value="pendingRetirementSummary"
+        summary-tone="rose"
+        :busy="retirementBusy"
+        :error-message="retireAuthError"
+        :error-kind="retireAuthErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlineRetirement"
+        @cancel="retireStep = 1; resetRetireAuthOnly()"
+        @clear-validation-error="clearRetireAuthValidationError"
+      />
     </BModal>
 
     <!-- Governance Vote Modal -->
@@ -913,6 +1084,9 @@ import { storeToRefs } from 'pinia'
 import moment from 'moment-timezone'
 import {
   BButton,
+  BDropdown,
+  BDropdownDivider,
+  BDropdownItem,
   BTable,
   BModal,
   BFormGroup,
@@ -921,13 +1095,19 @@ import {
   BFormSelectOption
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
+import {
+  classifyAuthorizationError,
+  useSpendingPasswordModalStore,
+  type SpendingPasswordErrorKind
+} from '@/stores/spendingPasswordModal'
+import { useQueryState } from '@/composables/useQueryState'
 import { generateUUID } from '@/utils/filters'
 import { buildPoolRelayPayload } from '@/utils/topology'
 import type { DisplayNode, PoolRegistrationResult, PoolRetirementResult } from '@/types'
 import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
 import AddNodeWizard from '@/components/AddNodeWizard.vue'
 import GovernanceVoteModal from '@/components/GovernanceVoteModal.vue'
+import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
 
 interface Relay {
   addr: string
@@ -935,16 +1115,22 @@ interface Relay {
 }
 
 const store = useJorManagerStore()
-const { displayNodes, liveEpoch, mp, nodes } = storeToRefs(store)
+const { displayNodes, liveEpoch, mp, nodes, nodesLoading } = storeToRefs(store)
 const modalStore = useSpendingPasswordModalStore()
 
 const showAddNodeWizard = ref(false)
 const poolParentId = ref<number | null>(null)
 const leiosNodeId = ref<number | null>(null)
 
-// Filter state
-const roleFilter = ref<'all' | 'core' | 'pool' | 'relay'>('all')
-const searchQuery = ref('')
+// URL-persisted filter state
+const roleFilter = useQueryState<'all' | 'core' | 'pool' | 'relay'>('role', {
+  defaultValue: 'all',
+  parse: (raw) => (raw === 'core' || raw === 'pool' || raw === 'relay' ? raw : 'all')
+})
+const searchQuery = useQueryState<string>('q', {
+  defaultValue: ''
+})
+
 const presetSwatches = ['#38bdf8', '#818cf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#ec4899', '#14b8a6']
 
 // Modal visibility
@@ -955,11 +1141,17 @@ const showRelaysModal = ref(false)
 const showRetireModal = ref(false)
 const showGovernanceVoteModal = ref(false)
 
-const poolConfigStep = ref(1)
-const relaysStep = ref(1)
+const poolConfigStep = ref<1 | 2 | 3>(1)
+const metadataStep = ref<1 | 2>(1)
+const relaysStep = ref<1 | 2 | 3>(1)
+const retireStep = ref<1 | 2>(1)
+
+// Inline auth step state for pool change modals
+const poolAuthStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
+const retireAuthStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
 
 // Form data
-const editColorForm = ref({ nodeId: 0, color: '#000000' })
+const editColorForm = ref({ nodeId: 0, color: '#38bdf8' })
 const editPoolConfigForm = ref({
   nodeId: 0,
   registrationFeesAccount: null as number | null,
@@ -1014,17 +1206,66 @@ const editRelaysForm = ref({
   relays: [] as Relay[]
 })
 type PoolChangeRequest = { requestId: string; nodeId: number; feePayerAccountId: number; action: 'update'; keyId: null; changes: Record<string, unknown>; metadata?: unknown }
+interface PendingPoolAuth {
+  request: PoolChangeRequest
+  actionLabel: string
+  targetLabel: string
+  summaryValue: string
+}
+
 const replacePoolOwners = ref(false)
 const selectedPoolOwners = ref<number[]>([])
 const changePoolReward = ref(false)
 const poolChangeFeeAccount = ref<number | null>(null)
 const poolChangeBusy = ref(false)
+const pendingPoolAuth = ref<PendingPoolAuth | null>(null)
+const poolAuthError = ref<string | null>(null)
+const poolAuthErrorKind = ref<SpendingPasswordErrorKind | null>(null)
+
 const retirementBusy = ref(false)
 const retirementError = ref('')
+type RetirementRequest = { requestId: string; nodeId: number; feePayerAccountId: number; retireEpoch: string }
+const pendingRetirement = ref<RetirementRequest | null>(null)
+const pendingRetirementSummary = ref('')
+const retireAuthError = ref<string | null>(null)
+const retireAuthErrorKind = ref<SpendingPasswordErrorKind | null>(null)
+
 let poolRequestId = generateUUID()
 let retirementRequestId = generateUUID()
 watch([editPoolConfigForm, editMetadataForm, editRelaysForm, replacePoolOwners, selectedPoolOwners, changePoolReward, poolChangeFeeAccount],
   () => { poolRequestId = generateUUID() }, { deep: true, flush: 'sync' })
+
+function resetInlinePoolAuth() {
+  pendingPoolAuth.value = null
+  poolAuthError.value = null
+  poolAuthErrorKind.value = null
+}
+
+function clearPoolAuthValidationError() {
+  if (poolAuthErrorKind.value === 'validation') {
+    poolAuthError.value = null
+    poolAuthErrorKind.value = null
+  }
+}
+
+function resetRetireAuthOnly() {
+  pendingRetirement.value = null
+  pendingRetirementSummary.value = ''
+  retireAuthError.value = null
+  retireAuthErrorKind.value = null
+}
+
+function resetRetireAuth() {
+  retireStep.value = 1
+  resetRetireAuthOnly()
+}
+
+function clearRetireAuthValidationError() {
+  if (retireAuthErrorKind.value === 'validation') {
+    retireAuthError.value = null
+    retireAuthErrorKind.value = null
+  }
+}
 
 function nodeChainUnavailable(_nodeId: number) {
   return !store.connected
@@ -1040,61 +1281,95 @@ function feePayerLabel(accountId: number, options: Array<{ value: string | numbe
   return options.find(opt => Number(opt.value) === accountId)?.text || `Account #${accountId}`
 }
 
-async function requestPoolChange(nodeId: number, feePayerAccountId: number | null, changes: Record<string, unknown>, metadata?: unknown) {
+function prepareInlinePoolChange(
+  nodeId: number,
+  feePayerAccountId: number | null,
+  changes: Record<string, unknown>,
+  metadata?: unknown
+): boolean {
   if (feePayerAccountId == null || poolChangeBusy.value) {
     store.toastError = { title: 'Pool update', message: 'Select a fee payer account.' }
-    return
+    return false
   }
-  if (nodeChainUnavailable(nodeId)) return
+  if (nodeChainUnavailable(nodeId)) return false
   const data: PoolChangeRequest = JSON.parse(JSON.stringify({ requestId: poolRequestId, nodeId, feePayerAccountId, action: 'update', keyId: null, changes, metadata }))
   const payerText = feePayerLabel(feePayerAccountId, feeAccountOptions.value)
-  let actionLabel = 'Update Pool Configuration'
+  let actionLabel = 'Save pool config'
   let summaryValue = ''
   if (metadata !== undefined) {
-    actionLabel = 'Update Pool Metadata'
+    actionLabel = 'Save metadata'
     const meta = metadata as { ticker?: string; name?: string }
-    summaryValue = `Ticker ${meta.ticker || '—'} ("${meta.name || '—'}") • Fee payer: ${payerText}`
+    summaryValue = `Ticker ${meta.ticker || '—'} ("${meta.name || '—'}"), fee payer ${payerText}`
   } else if ('relays' in changes) {
-    actionLabel = 'Update Pool Relays'
+    actionLabel = 'Save relays'
     const relayCount = Array.isArray(changes.relays) ? changes.relays.length : 0
-    summaryValue = `${relayCount} relay endpoint${relayCount === 1 ? '' : 's'} • Fee payer: ${payerText}`
+    summaryValue = `${relayCount} relay endpoint${relayCount === 1 ? '' : 's'}, fee payer ${payerText}`
   } else {
     const marginPct = typeof changes.margin === 'string' || typeof changes.margin === 'number'
       ? `${(Number(changes.margin) * 100).toFixed(2)}%`
       : '—'
-    summaryValue = `Pledge ${changes.pledge ?? 0} lovelace, Cost ${changes.cost ?? 0}, Margin ${marginPct} • Fee payer: ${payerText}`
+    summaryValue = `Pledge ${changes.pledge ?? 0} lovelace, cost ${changes.cost ?? 0}, margin ${marginPct}, fee payer ${payerText}`
   }
-  await modalStore.requestConfirmation({
-    action: 'submit-pool-change',
+  poolAuthError.value = null
+  poolAuthErrorKind.value = null
+  pendingPoolAuth.value = {
+    request: data,
     actionLabel,
     targetLabel: formatNodeTarget(nodeId),
-    summaryLabel: 'Certificate',
-    summaryValue,
-    summaryTone: 'cyan',
-    onAuthorize: (password) => submitPoolChange(data, password)
-  })
+    summaryValue
+  }
+  return true
 }
 
-async function submitPoolChange(request: PoolChangeRequest, password: string) {
-  if (poolChangeBusy.value || !(showPoolConfigModal.value || showRelaysModal.value || showMetadataModal.value) || request.requestId !== poolRequestId || nodeChainUnavailable(request.nodeId)) {
-    throw new Error('Pool update state changed; review and submit again.')
+async function submitInlinePoolAuth(rawPassword: string) {
+  if (!pendingPoolAuth.value || poolChangeBusy.value) return
+  if (rawPassword.trim().length === 0) {
+    poolAuthErrorKind.value = 'validation'
+    poolAuthError.value = 'Enter your spending password to continue.'
+    poolAuthStepRef.value?.focusInput()
+    return
   }
+
+  const request = pendingPoolAuth.value.request
+  if (!(showPoolConfigModal.value || showRelaysModal.value || showMetadataModal.value) || request.requestId !== poolRequestId || nodeChainUnavailable(request.nodeId)) {
+    poolAuthErrorKind.value = 'server'
+    poolAuthError.value = 'Pool update state changed; go back to review and submit again.'
+    return
+  }
+
   poolChangeBusy.value = true
+  poolAuthError.value = null
+  poolAuthErrorKind.value = null
   try {
-    const result = await store.socketRequest<PoolRegistrationResult>('/jormanager/leios/registration/submit', 'leios_registration_submitted', { ...request, spendingPassword: password })
-    if (result.requestId !== request.requestId || result.nodeId !== request.nodeId || result.action !== 'update') throw new Error('Submission target does not match')
-    if (!['submitted', 'confirmed'].includes(result.state)) throw new Error(`Transaction outcome: ${result.state}`)
+    const result = await store.socketRequest<PoolRegistrationResult>(
+      '/jormanager/leios/registration/submit',
+      'leios_registration_submitted',
+      { ...request, spendingPassword: rawPassword }
+    )
+    if (result.requestId !== request.requestId || result.nodeId !== request.nodeId || result.action !== 'update') {
+      throw new Error('Submission target does not match')
+    }
+    if (!['submitted', 'confirmed'].includes(result.state)) {
+      throw new Error(`Transaction outcome: ${result.state}`)
+    }
     if (poolRequestId === request.requestId) {
       showPoolConfigModal.value = false
       showRelaysModal.value = false
       showMetadataModal.value = false
+      poolConfigStep.value = 1
+      metadataStep.value = 1
+      relaysStep.value = 1
+      resetInlinePoolAuth()
       poolRequestId = generateUUID()
     }
     store.requestNodes()
     store.toastSuccess = { title: 'Pool update submitted', message: result.txId }
   } catch (error) {
+    const classified = classifyAuthorizationError(error, '')
+    poolAuthErrorKind.value = classified.kind
+    poolAuthError.value = classified.message
     store.toastError = { title: 'Pool update failed', message: error instanceof Error ? error.message : String(error) }
-    throw error
+    poolAuthStepRef.value?.focusInput()
   } finally {
     poolChangeBusy.value = false
   }
@@ -1121,9 +1396,9 @@ const roleFilters = computed(() => {
   const all = displayNodes.value
   return [
     { value: 'all' as const, label: 'All', count: all.length },
-    { value: 'core' as const, label: 'Core', count: all.filter(n => n.type === 'core').length },
-    { value: 'pool' as const, label: 'Pool', count: all.filter(n => n.type === 'pool').length },
-    { value: 'relay' as const, label: 'Relay', count: all.filter(n => n.type === 'relay').length }
+    { value: 'core' as const, label: 'Block Producers', count: all.filter(n => n.type === 'core').length },
+    { value: 'pool' as const, label: 'Stake Pools', count: all.filter(n => n.type === 'pool').length },
+    { value: 'relay' as const, label: 'Relays', count: all.filter(n => n.type === 'relay').length }
   ]
 })
 
@@ -1142,7 +1417,7 @@ const fields = [
   { key: 'type', label: 'Role', sortable: true },
   { key: 'host', label: 'Host', sortable: true },
   { key: 'kesExpireTimeSec', label: 'KES Expiry' },
-  { key: 'edit', label: 'Operations', thClass: 'text-end', tdClass: 'text-end' }
+  { key: 'edit', label: 'Actions', thClass: 'text-end', tdClass: 'text-end' }
 ]
 
 function truncatePoolId(poolId?: string | null): string {
@@ -1206,14 +1481,18 @@ function isKesPendingRestart(item: DisplayNode): boolean {
   return false
 }
 
-function kesPillClass(timestamp: number, item?: DisplayNode): string {
+/**
+ * Exception-only KES badge class: returns null when healthy (> 20d and no pending restart).
+ */
+function kesExceptionClass(timestamp: number, item?: DisplayNode): string | null {
+  if (timestamp <= -1) return null
   if (item && isKesPendingRestart(item)) return 'jm-pill-amber'
   const dbDaysLeft = (timestamp - Math.floor(Date.now() / 1000)) / 86400
   const liveDays = item ? resolveLiveKesDays(item) : undefined
   const daysLeft = liveDays !== undefined ? Math.min(dbDaysLeft, liveDays) : dbDaysLeft
   if (daysLeft <= 5) return 'jm-pill-rose'
   if (daysLeft <= 20) return 'jm-pill-amber'
-  return 'jm-pill-emerald'
+  return null
 }
 
 function openColorModal(nodeId: number, currentColor: string) {
@@ -1246,6 +1525,7 @@ function openPoolConfigModal(nodeId: number) {
   replacePoolOwners.value = false
   selectedPoolOwners.value = []
   changePoolReward.value = false
+  resetInlinePoolAuth()
   showPoolConfigModal.value = true
 }
 
@@ -1279,7 +1559,9 @@ function handleSavePoolConfig() {
     poolConfigStep.value = 2
     return
   }
-  requestPoolChange(editPoolConfigForm.value.nodeId, editPoolConfigForm.value.registrationFeesAccount, changes)
+  if (prepareInlinePoolChange(editPoolConfigForm.value.nodeId, editPoolConfigForm.value.registrationFeesAccount, changes)) {
+    poolConfigStep.value = 3
+  }
 }
 
 function handleCancelPoolConfig() {
@@ -1288,6 +1570,7 @@ function handleCancelPoolConfig() {
   } else {
     showPoolConfigModal.value = false
     poolConfigStep.value = 1
+    resetInlinePoolAuth()
   }
 }
 
@@ -1321,6 +1604,8 @@ function openMetadataModal(nodeId: number) {
   loadedMetadata = null
   metadataLoading.value = true
   metadataLoadFailed.value = false
+  metadataStep.value = 1
+  resetInlinePoolAuth()
   store.editorMetadata = null
   editMetadataForm.value = { nodeId, ticker: '', name: '', description: '', homepage: '', location: '', twitter: '' }
   showMetadataModal.value = true
@@ -1390,7 +1675,9 @@ function handleSaveMetadata() {
       rss: info?.rss ?? null
     }
   }
-  requestPoolChange(nodeId, poolChangeFeeAccount.value, {}, { ticker, name, description, homepage, extended })
+  if (prepareInlinePoolChange(nodeId, poolChangeFeeAccount.value, {}, { ticker, name, description, homepage, extended })) {
+    metadataStep.value = 2
+  }
 }
 
 function openRelaysModal(nodeId: number) {
@@ -1401,6 +1688,7 @@ function openRelaysModal(nodeId: number) {
     relays: node?.relays?.map((r) => ({ addr: r.addr, port: r.port })) || []
   }
   relaysStep.value = 1
+  resetInlinePoolAuth()
   showRelaysModal.value = true
 }
 
@@ -1427,7 +1715,9 @@ function handleSaveRelays() {
     store.toastError = { title: 'Pool review', message: built.error || 'Invalid relays.' }
     return
   }
-  requestPoolChange(editRelaysForm.value.nodeId, poolChangeFeeAccount.value, { relays: built.payload })
+  if (prepareInlinePoolChange(editRelaysForm.value.nodeId, poolChangeFeeAccount.value, { relays: built.payload })) {
+    relaysStep.value = 3
+  }
 }
 
 function handleCancelRelays() {
@@ -1436,11 +1726,13 @@ function handleCancelRelays() {
   } else {
     showRelaysModal.value = false
     relaysStep.value = 1
+    resetInlinePoolAuth()
   }
 }
 
 function openRetireModal(nodeId: number) {
   retirementError.value = ''
+  resetRetireAuth()
   retirePoolForm.value = {
     id: nodeId,
     retireFeesAccount: null,
@@ -1449,9 +1741,7 @@ function openRetireModal(nodeId: number) {
   showRetireModal.value = true
 }
 
-type RetirementRequest = { requestId: string; nodeId: number; feePayerAccountId: number; retireEpoch: string }
-
-async function requestRetirement() {
+function beginInlineRetirement() {
   const { id: nodeId, retireFeesAccount: feePayerAccountId, retireEpoch } = retirePoolForm.value
   const trimmedEpoch = String(retireEpoch).trim()
   if (retirementBusy.value || nodeChainUnavailable(nodeId)) return
@@ -1459,42 +1749,62 @@ async function requestRetirement() {
     retirementError.value = 'Select a fee account and a valid retirement epoch.'
     return
   }
-  const data: RetirementRequest = {
+  retirementError.value = ''
+  const payerText = feePayerLabel(feePayerAccountId, retireFeeAccountOptions.value)
+  pendingRetirement.value = {
     requestId: retirementRequestId,
     nodeId,
     feePayerAccountId,
     retireEpoch: trimmedEpoch
   }
-  const payerText = feePayerLabel(feePayerAccountId, retireFeeAccountOptions.value)
-  await modalStore.requestConfirmation({
-    action: 'submit-pool-retirement',
-    actionLabel: 'Retire Stake Pool',
-    targetLabel: formatNodeTarget(nodeId),
-    summaryLabel: 'Retirement',
-    summaryValue: `Schedule retirement in Epoch ${trimmedEpoch} • Fee payer: ${payerText}`,
-    summaryTone: 'rose',
-    onAuthorize: (password) => submitRetirement(data, password)
-  })
+  pendingRetirementSummary.value = `Schedule retirement in Epoch ${trimmedEpoch}, fee payer ${payerText}`
+  retireAuthError.value = null
+  retireAuthErrorKind.value = null
+  retireStep.value = 2
 }
 
-async function submitRetirement(request: RetirementRequest, password: string) {
-  if (retirementBusy.value || !showRetireModal.value || request.requestId !== retirementRequestId || nodeChainUnavailable(request.nodeId)) {
-    throw new Error('Pool retirement state changed; review and submit again.')
+async function submitInlineRetirement(rawPassword: string) {
+  if (!pendingRetirement.value || retirementBusy.value) return
+  if (rawPassword.trim().length === 0) {
+    retireAuthErrorKind.value = 'validation'
+    retireAuthError.value = 'Enter your spending password to continue.'
+    retireAuthStepRef.value?.focusInput()
+    return
+  }
+  const request = pendingRetirement.value
+  if (!showRetireModal.value || request.requestId !== retirementRequestId || nodeChainUnavailable(request.nodeId)) {
+    retireAuthErrorKind.value = 'server'
+    retireAuthError.value = 'Pool retirement state changed; go back to review and submit again.'
+    return
   }
   retirementBusy.value = true
   retirementError.value = ''
+  retireAuthError.value = null
+  retireAuthErrorKind.value = null
   try {
-    const result = await store.socketRequest<PoolRetirementResult>('/jormanager/pool/retirement/submit', 'pool_retirement_submit', { ...request, spendingPassword: password })
-    if (result.requestId !== request.requestId || result.nodeId !== request.nodeId) throw new Error('Submission target does not match')
-    if (!['submitted', 'confirmed'].includes(result.state)) throw new Error(`Transaction outcome: ${result.state}`)
+    const result = await store.socketRequest<PoolRetirementResult>(
+      '/jormanager/pool/retirement/submit',
+      'pool_retirement_submit',
+      { ...request, spendingPassword: rawPassword }
+    )
+    if (result.requestId !== request.requestId || result.nodeId !== request.nodeId) {
+      throw new Error('Submission target does not match')
+    }
+    if (!['submitted', 'confirmed'].includes(result.state)) {
+      throw new Error(`Transaction outcome: ${result.state}`)
+    }
     if (retirementRequestId === request.requestId) {
       showRetireModal.value = false
+      resetRetireAuth()
       retirementRequestId = generateUUID()
     }
     store.toastSuccess = { title: 'Pool retirement submitted', message: result.txId }
   } catch (error) {
+    const classified = classifyAuthorizationError(error, '')
+    retireAuthErrorKind.value = classified.kind
+    retireAuthError.value = classified.message
     retirementError.value = error instanceof Error ? error.message : String(error)
-    throw error
+    retireAuthStepRef.value?.focusInput()
   } finally {
     retirementBusy.value = false
   }
@@ -1513,10 +1823,10 @@ async function rotateKesKey(nodeName: string) {
   const targetLabel = dn?.host ? `${nodeName} @ ${dn.host}` : nodeName
   await modalStore.requestConfirmation({
     action: 'rotate-kes',
-    actionLabel: 'Rotate KES Keys',
+    actionLabel: 'Rotate KES',
     targetLabel,
-    summaryLabel: 'KES Rotation',
-    summaryValue: 'Generate new KES keypair & increment operational certificate counter',
+    summaryLabel: 'KES rotation',
+    summaryValue: 'Generate new KES keypair and increment operational certificate counter',
     summaryTone: 'amber',
     onAuthorize: async (password) => {
       await store.rotateKesByName({ name: nodeName, spendingPassword: password })
@@ -1540,9 +1850,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  modalStore.cancelIfAction('submit-pool-change')
-  modalStore.cancelIfAction('submit-pool-retirement')
   modalStore.cancelIfAction('rotate-kes')
+  resetInlinePoolAuth()
+  resetRetireAuth()
 })
 </script>
 
@@ -1567,41 +1877,63 @@ onUnmounted(() => {
   padding-left: 2.1rem;
 }
 
-.jm-color-swatch-btn {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
+.jm-color-swatch-hit {
+  appearance: none;
+  background: transparent;
   border: none;
+  width: 26px;
+  height: 26px;
   padding: 0;
+  border-radius: 50%;
   display: inline-grid;
   place-items: center;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.jm-color-swatch-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
   transition: transform 0.15s ease;
 }
 
-.jm-color-swatch-btn:hover {
+.jm-color-swatch-hit:hover .jm-color-swatch-dot {
   transform: scale(1.15);
 }
 
 .jm-default-check {
-  font-size: 0.58rem;
-  color: #041320;
+  font-size: 0.56rem;
+  color: var(--jm-cyan-ink);
 }
 
 .jm-mini-copy {
-  width: 22px;
-  height: 22px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
   font-size: 0.72rem;
+}
+
+.jm-role-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.84rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .jm-preset-swatch {
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: 50%;
   border: 2px solid transparent;
   cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.14s ease;
+  padding: 0;
+  transition: transform 0.15s ease, border-color 0.15s ease;
 }
 
 .jm-preset-swatch:hover {
@@ -1609,7 +1941,13 @@ onUnmounted(() => {
 }
 
 .jm-preset-swatch.selected {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55);
+  border-color: var(--jm-text-primary);
+  box-shadow: 0 0 0 2px var(--jm-bg-surface), 0 0 0 4px var(--jm-cyan);
+}
+
+.jm-color-picker-input {
+  width: 56px;
+  height: 38px;
+  padding: 2px;
 }
 </style>

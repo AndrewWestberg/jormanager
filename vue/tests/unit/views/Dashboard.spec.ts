@@ -166,7 +166,7 @@ describe('Dashboard.vue rendering', () => {
     expect(epochHero.find('.jm-epoch-pct').text()).toBe('25.0%')
   })
 
-  it('renders Active Fleet KPI card without unlabeled nodeDots', () => {
+  it('renders Active Fleet KPI card with canonical Block Producer and Relay labels and zero rose/normal pills', () => {
     const { wrapper } = mountDashboard([
       { id: 1, name: 'bp-1', color: '#38bdf8', type: 'pool' },
       { id: 2, name: 'relay-1', color: '#10b981', type: 'relay' }
@@ -175,8 +175,9 @@ describe('Dashboard.vue rendering', () => {
     const fleetCard = wrapper.findAll('.jm-kpi-card')[0]
     expect(fleetCard.text()).toContain('Active Fleet')
     expect(fleetCard.text()).toContain('2')
-    expect(fleetCard.text()).toContain('1 Core/Pool')
+    expect(fleetCard.text()).toContain('1 Block Producer')
     expect(fleetCard.text()).toContain('1 Relay')
+    expect(fleetCard.findAll('.jm-pill-rose')).toHaveLength(0)
     expect(fleetCard.findAll('.jm-dot')).toHaveLength(0)
   })
 
@@ -242,7 +243,7 @@ describe('Dashboard.vue rendering', () => {
     expect(tipCard.text()).toContain('Chain Tip Height')
     expect(tipCard.text()).toContain('11,200')
     expect(tipCard.text()).toContain('Nodes in sync')
-    expect(tipCard.text()).toContain('1 Unreachable Node')
+    expect(tipCard.text()).toContain('1 Offline')
     expect(tipCard.text()).toContain('1 of 2 reporting')
 
     const peersCard = kpiCards[3]
@@ -292,11 +293,11 @@ describe('Dashboard.vue rendering', () => {
     const kesCard = wrapper.findAll('.jm-kpi-card')[2]
     expect(kesCard.text()).toContain('KES Key Readiness')
     expect(kesCard.text()).toContain('0.0 days min')
-    expect(kesCard.text()).toContain('Expired — Rotate Now')
+    expect(kesCard.text()).toContain('KES Expired')
     expect(kesCard.text()).toContain('1 Pending Restart')
   })
 
-  it('badges telemetry card footers as Paused when disconnected and clears them on reconnect without adding page header pills', async () => {
+  it('does not repeat Paused pills across Dashboard cards when disconnected (ConnectionStatusBanner owns connection state)', async () => {
     const { wrapper, store } = mountDashboard([
       { id: 1, name: 'bp-1', color: '#38bdf8', type: 'pool' },
       { id: 2, name: 'relay-1', color: '#10b981', type: 'relay' }
@@ -323,22 +324,17 @@ describe('Dashboard.vue rendering', () => {
 
     expect(wrapper.find('.jm-page-header').findAll('.jm-pill')).toHaveLength(0)
     expect(wrapper.find('.jm-page-header').find('.jm-action-group').exists()).toBe(false)
-    expect(wrapper.findAll('.jm-kpi-card')[0].findAll('.jm-dot')).toHaveLength(0)
+    expect(wrapper.findAll('.jm-paused-badge')).toHaveLength(0)
 
-    const pausedBadges = wrapper.findAll('.jm-paused-badge')
-    expect(pausedBadges).toHaveLength(5)
-    pausedBadges.forEach(badge => {
-      expect(badge.text()).toBe('Paused')
-    })
-
-    // Chain tip and KES healthy pills should be muted while disconnected
+    // Normal/healthy states never render emerald pills (exception-only badges)
     const tipFoot = wrapper.findAll('.jm-kpi-card')[1].find('.jm-kpi-foot')
     expect(tipFoot.findAll('.jm-pill-emerald')).toHaveLength(0)
 
     store.connected = true
     await wrapper.vm.$nextTick()
     expect(wrapper.findAll('.jm-paused-badge')).toHaveLength(0)
-    expect(tipFoot.findAll('.jm-pill-emerald')).toHaveLength(1)
+    expect(tipFoot.findAll('.jm-pill-emerald')).toHaveLength(0)
+    expect(tipFoot.text()).toContain('Nodes in sync')
   })
 })
 
@@ -382,17 +378,17 @@ describe('NodeChart.vue', () => {
     })
     wrappers.push(wrapper)
 
-    const pills = wrapper.findAll('.jm-node-pill')
-    expect(pills).toHaveLength(2)
-    expect(pills[0].text()).toContain('relay-1')
-    expect(pills[0].text()).toContain('42')
-    expect(pills[0].classes()).not.toContain('jm-node-pill-stale')
-    expect(pills[0].find('.jm-dot').attributes('style')).toContain('rgb(16, 185, 129)')
+    const entries = wrapper.findAll('.jm-legend-entry')
+    expect(entries).toHaveLength(2)
+    expect(entries[0].text()).toContain('relay-1')
+    expect(entries[0].text()).toContain('42')
+    expect(entries[0].classes()).not.toContain('jm-pill-rose')
+    expect(entries[0].find('.jm-dot').attributes('style')).toContain('rgb(16, 185, 129)')
 
-    expect(pills[1].text()).toContain('alpha-core')
-    expect(pills[1].text()).toContain('Stale')
-    expect(pills[1].classes()).toContain('jm-node-pill-stale')
-    expect(pills[1].find('.jm-dot').attributes('style')).toContain('rgb(56, 189, 248)')
+    expect(entries[1].text()).toContain('alpha-core')
+    expect(entries[1].text()).toContain('Stale')
+    expect(entries[1].classes()).toContain('jm-pill-rose')
+    expect(entries[1].find('.jm-dot').attributes('style')).toContain('rgb(56, 189, 248)')
 
     const apexStub = wrapper.findComponent(ApexChartStub)
     expect(apexStub.props('options').colors).toEqual(['#10b981', '#38bdf8'])

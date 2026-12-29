@@ -1,23 +1,13 @@
 <template>
   <div>
     <div class="jm-page-header">
-      <div>
-        <div class="d-flex align-items-center gap-2 flex-wrap">
-          <h1 class="jm-page-title">
-            Hosts
-          </h1>
-          <span class="jm-pill jm-pill-cyan jm-mono">
-            CLUSTER INFRASTRUCTURE
-          </span>
-        </div>
-        <p class="jm-page-subtitle">
-          Continuous SSH health, preflight capability checks, and host lifecycle management
-        </p>
-      </div>
+      <h1 class="jm-page-title">
+        Hosts
+      </h1>
       <div class="jm-action-group">
         <BButton
           v-if="hosts.length > 0"
-          variant="outline-secondary"
+          variant="secondary"
           data-testid="run-all-preflights-btn"
           :disabled="isRunningAllPreflights || !connected"
           @click="runAllPreflights"
@@ -25,30 +15,29 @@
           <font-awesome-icon
             :icon="['fas', 'rotate']"
             :spin="isRunningAllPreflights"
-            class="me-1"
             aria-hidden="true"
           />
-          {{ isRunningAllPreflights ? 'Polling Hosts…' : 'Run All Preflights' }}
+          {{ isRunningAllPreflights ? 'Checking hosts…' : 'Run preflights' }}
         </BButton>
         <BButton
-          v-b-tooltip.hover.bottom="'Add a connection to a new remote or local server.'"
+          v-b-tooltip.hover.bottom="'Add a local or remote host.'"
           variant="primary"
           data-testid="add-host-btn"
           @click="addHostClick"
         >
           <font-awesome-icon
             :icon="['fas', 'plus']"
-            class="me-1"
             aria-hidden="true"
           />
-          Host
+          Add host
         </BButton>
       </div>
     </div>
 
+    <!-- Actionable Security Mismatch Alert -->
     <div
       v-if="mismatchedHosts.length > 0"
-      class="jm-security-banner mb-3"
+      class="jm-security-banner mb-4"
       role="alert"
       data-testid="host-key-mismatch-banner"
     >
@@ -61,10 +50,22 @@
         </span>
         <div>
           <h2 class="jm-security-banner-title">
-            SSH Host Key Mismatch Detected — Connections Blocked
+            SSH Host Key Mismatch — Connections Blocked
           </h2>
           <p class="jm-security-banner-desc mb-0">
-            Remote SSH execution and file transfers to the affected server(s) are blocked because the presented host key does not match the database-pinned fingerprint. Verify the server identity out-of-band (<code class="jm-mono">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</code>) before accepting or resetting.
+            SSH operations to the affected host(s) are blocked until the presented host key fingerprint is verified out-of-band.
+            <span
+              v-b-tooltip.hover.top="'Verify on the host with: ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub'"
+              class="jm-help-tip"
+              tabindex="0"
+              role="img"
+              aria-label="Verify on the host with ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub"
+            >
+              <font-awesome-icon
+                :icon="['fas', 'circle-question']"
+                aria-hidden="true"
+              />
+            </span>
           </p>
         </div>
       </div>
@@ -84,7 +85,7 @@
                   :icon="['fas', 'shield-halved']"
                   aria-hidden="true"
                 />
-                Blocked
+                Key Mismatch
               </span>
             </div>
             <div class="jm-action-group">
@@ -97,35 +98,33 @@
               >
                 <font-awesome-icon
                   :icon="['fas', 'check']"
-                  class="me-1"
                   aria-hidden="true"
                 />
-                Accept New Key
+                Accept new key
               </BButton>
               <BButton
                 size="sm"
-                variant="outline-secondary"
+                variant="secondary"
                 data-testid="reset-mismatch-btn"
                 :disabled="submittingHostId === host.id"
                 @click="promptResetFingerprint(host)"
               >
                 <font-awesome-icon
                   :icon="['fas', 'rotate']"
-                  class="me-1"
                   aria-hidden="true"
                 />
-                Reset Fingerprint
+                Reset fingerprint
               </BButton>
             </div>
           </div>
 
           <div class="jm-fingerprint-compare mt-2">
             <div class="jm-fp-box">
-              <span class="jm-fp-label">Stored (Trusted) Fingerprint</span>
+              <span class="jm-fp-label">Stored fingerprint</span>
               <code class="jm-mono jm-fp-value">{{ host.sshFingerprint || '—' }}</code>
             </div>
             <div class="jm-fp-box mismatch">
-              <span class="jm-fp-label">Received (Untrusted) Fingerprint</span>
+              <span class="jm-fp-label">Received fingerprint</span>
               <code class="jm-mono jm-fp-value">{{ host.sshMismatchFingerprint }}</code>
             </div>
           </div>
@@ -133,75 +132,119 @@
       </div>
     </div>
 
+    <!-- Single Layout-Matched Loading Skeleton -->
     <div
-      v-if="hosts.length > 0"
+      v-if="hostsLoading && hosts.length === 0"
       class="jm-hosts-master-detail"
+      aria-busy="true"
+      aria-label="Loading hosts"
     >
-      <!-- Left Column: Host Inventory -->
-      <section
-        class="jm-card jm-hosts-inventory-card"
-        aria-label="Configured Hosts"
-      >
-        <div class="jm-inventory-toolbar">
+      <div class="jm-skeleton-table">
+        <div
+          v-for="n in 4"
+          :key="n"
+          class="jm-skeleton-row"
+        >
           <div
-            class="jm-chip-group"
-            role="tablist"
-            aria-label="Filter hosts by health"
-          >
-            <button
-              type="button"
-              class="jm-chip-btn"
-              :class="{ active: activeFilter === 'all' }"
-              data-testid="filter-tab-all"
-              @click="activeFilter = 'all'"
-            >
-              All
-              <span class="jm-chip-count jm-mono">{{ hosts.length }}</span>
-            </button>
-            <button
-              type="button"
-              class="jm-chip-btn"
-              :class="{ active: activeFilter === 'healthy' }"
-              data-testid="filter-tab-healthy"
-              @click="activeFilter = 'healthy'"
-            >
-              Healthy
-              <span class="jm-chip-count jm-mono emerald">{{ healthyHostsCount }}</span>
-            </button>
-            <button
-              type="button"
-              class="jm-chip-btn"
-              :class="{ active: activeFilter === 'attention' }"
-              data-testid="filter-tab-attention"
-              @click="activeFilter = 'attention'"
-            >
-              Attention
-              <span
-                class="jm-chip-count jm-mono"
-                :class="attentionHostsCount > 0 ? 'rose' : ''"
-              >{{ attentionHostsCount }}</span>
-            </button>
-          </div>
+            class="jm-skeleton-block"
+            style="height: 18px; width: 70%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 60%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 45%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 55%;"
+          />
+          <div
+            class="jm-skeleton-block"
+            style="height: 18px; width: 40%;"
+          />
+        </div>
+      </div>
+      <div class="jm-card p-4">
+        <div
+          class="jm-skeleton-block mb-3"
+          style="height: 22px; width: 45%;"
+        />
+        <div
+          class="jm-skeleton-block mb-3"
+          style="height: 64px; width: 100%;"
+        />
+        <div
+          class="jm-skeleton-block"
+          style="height: 180px; width: 100%;"
+        />
+      </div>
+    </div>
 
-          <div class="jm-search-box">
-            <font-awesome-icon
-              :icon="['fas', 'search']"
-              class="jm-search-icon"
-              aria-hidden="true"
-            />
-            <input
-              v-model="searchQuery"
-              type="search"
-              class="form-control form-control-sm jm-search-input"
-              placeholder="Filter hosts..."
-              aria-label="Filter hosts by hostname or user"
-              data-testid="host-filter-input"
-            >
-          </div>
+    <template v-else-if="hosts.length > 0">
+      <!-- Borderless URL-Synced Filter Toolbar -->
+      <div class="jm-toolbar">
+        <div
+          class="jm-chip-group"
+          role="group"
+          aria-label="Filter hosts by health"
+        >
+          <button
+            type="button"
+            class="jm-chip-btn"
+            :class="{ active: activeFilter === 'all' }"
+            data-testid="filter-tab-all"
+            @click="activeFilter = 'all'"
+          >
+            All <span class="jm-chip-count jm-mono">{{ hosts.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="jm-chip-btn"
+            :class="{ active: activeFilter === 'healthy' }"
+            data-testid="filter-tab-healthy"
+            @click="activeFilter = 'healthy'"
+          >
+            Healthy <span class="jm-chip-count jm-mono">{{ healthyHostsCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="jm-chip-btn"
+            :class="{ active: activeFilter === 'attention' }"
+            data-testid="filter-tab-attention"
+            @click="activeFilter = 'attention'"
+          >
+            Attention
+            <span
+              v-if="attentionHostsCount > 0"
+              class="jm-chip-count jm-mono jm-text-rose"
+            >{{ attentionHostsCount }}</span>
+          </button>
         </div>
 
+        <div class="jm-search-box">
+          <font-awesome-icon
+            :icon="['fas', 'search']"
+            class="jm-search-icon"
+            aria-hidden="true"
+          />
+          <input
+            v-model="searchQuery"
+            type="search"
+            class="form-control form-control-sm jm-search-input"
+            placeholder="Filter hosts…"
+            aria-label="Filter hosts by hostname or user"
+            data-testid="host-filter-input"
+          >
+        </div>
+      </div>
+
+      <div class="jm-hosts-master-detail">
+        <!-- Left Column: Host Inventory Table -->
         <div
-          class="jm-inventory-table-wrap"
+          class="jm-table-wrapper"
           tabindex="0"
           role="region"
           aria-label="Host Inventory Table"
@@ -215,7 +258,10 @@
                 <th scope="col">
                   SSH Trust
                 </th>
-                <th scope="col">
+                <th
+                  scope="col"
+                  class="text-end"
+                >
                   Nodes
                 </th>
                 <th scope="col">
@@ -225,12 +271,14 @@
                   scope="col"
                   class="text-end"
                 >
-                  Poll
+                  Checked
                 </th>
                 <th
                   scope="col"
                   class="text-end"
-                />
+                >
+                  <span class="visually-hidden">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody v-if="sortedFilteredHosts.length > 0">
@@ -260,12 +308,12 @@
                       <div class="jm-mono fw-semibold text-truncate jm-host-name">
                         {{ host.hostname }}
                       </div>
-                      <div class="jm-host-subtext jm-mono">
+                      <div class="jm-host-subtext">
                         <template v-if="host.type === 'local'">
-                          Local IPC · {{ host.sshUser || '—' }}
+                          Local, <span class="jm-mono">{{ host.sshUser || '—' }}</span>
                         </template>
                         <template v-else>
-                          Remote SSH · {{ host.sshUser }}@:{{ host.sshPort }}
+                          Remote SSH, <span class="jm-mono">{{ host.sshUser }}:{{ host.sshPort }}</span>
                         </template>
                       </div>
                     </div>
@@ -289,13 +337,13 @@
                   </span>
                   <span
                     v-else-if="host.sshFingerprint"
-                    class="jm-pill jm-pill-emerald"
+                    class="jm-inline-status jm-text-emerald"
                   >
                     <font-awesome-icon
                       :icon="['fas', 'shield-halved']"
                       aria-hidden="true"
                     />
-                    Pinned
+                    Verified
                   </span>
                   <span
                     v-else
@@ -305,26 +353,31 @@
                       :icon="['fas', 'clock']"
                       aria-hidden="true"
                     />
-                    Pending TOFU
+                    Unverified
                   </span>
                 </td>
 
-                <td>
-                  <span class="jm-addr-chip jm-mono">
-                    {{ countNodesForHost(host) }} {{ countNodesForHost(host) === 1 ? 'node' : 'nodes' }}
-                  </span>
+                <td class="text-end jm-mono">
+                  {{ countNodesForHost(host) }}
                 </td>
 
                 <td>
                   <span
+                    v-if="isHealthException(host)"
                     class="jm-pill"
                     :class="healthBadgeClass(host)"
                   >
-                    <span
-                      class="jm-status-dot"
+                    {{ healthBadgeLabel(host) }}
+                  </span>
+                  <span
+                    v-else
+                    class="jm-inline-status jm-text-emerald"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'check-circle']"
                       aria-hidden="true"
                     />
-                    {{ healthBadgeLabel(host) }}
+                    Healthy
                   </span>
                 </td>
 
@@ -332,19 +385,27 @@
                   {{ formatPollAge(host.lastCheckedAt) }}
                 </td>
 
-                <td class="text-end">
-                  <button
-                    v-b-tooltip.hover.left="'Host Details & Edit'"
-                    type="button"
-                    class="jm-icon-btn amber"
-                    aria-label="View or Edit this Host"
-                    @click.stop="editHostClick(host)"
-                  >
+                <td class="text-end text-nowrap">
+                  <div class="d-inline-flex align-items-center gap-1">
+                    <button
+                      v-b-tooltip.hover.left="'Edit host'"
+                      type="button"
+                      class="jm-icon-btn"
+                      :aria-label="`Edit host ${host.hostname}`"
+                      @click.stop="editHostClick(host)"
+                    >
+                      <font-awesome-icon
+                        :icon="['fas', 'edit']"
+                        aria-hidden="true"
+                      />
+                    </button>
                     <font-awesome-icon
-                      :icon="['fas', 'edit']"
+                      :icon="['fas', 'chevron-right']"
+                      class="jm-row-chevron"
+                      :class="{ active: isHostSelected(host) }"
                       aria-hidden="true"
                     />
-                  </button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -361,449 +422,407 @@
           </table>
         </div>
 
-        <div class="jm-inventory-footer">
-          <div class="d-flex align-items-center gap-2 flex-wrap">
-            <span>{{ hosts.length }} configured</span>
-            <template v-if="remoteCount > 0">
-              <span>·</span>
-              <span>{{ pinnedRemoteCount }} pinned (TOFU)</span>
-            </template>
-            <template v-if="mismatchedHosts.length > 0">
-              <span>·</span>
-              <span class="jm-text-rose">{{ mismatchedHosts.length }} mismatch</span>
-            </template>
-            <template v-if="localCount > 0">
-              <span>·</span>
-              <span>{{ localCount }} local</span>
-            </template>
-          </div>
-          <span class="jm-mono">Auto-keepalive: 60s</span>
-        </div>
-      </section>
-
-      <!-- Right Column: Host Diagnostics Inspector -->
-      <aside
-        v-if="selectedHost"
-        class="jm-card jm-diagnostics-card"
-        data-testid="host-diagnostics-panel"
-        aria-label="Host Diagnostics"
-      >
-        <div class="jm-diagnostics-header">
-          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-            <div class="d-flex align-items-center gap-2">
-              <h2 class="jm-diagnostics-title mb-0">
-                Host Diagnostics
-              </h2>
-              <span
-                class="jm-live-dot"
-                :class="healthTone(selectedHost)"
-                aria-hidden="true"
-              />
-            </div>
-
-            <div class="d-flex align-items-center gap-2 flex-wrap">
-              <BButton
-                size="sm"
-                variant="outline-info"
-                data-testid="rerun-preflight-btn"
-                :disabled="
-                  selectedHost.id == null ||
-                    Boolean(selectedHost.sshMismatchFingerprint) ||
-                    runningPreflightHostId === selectedHost.id ||
-                    isRunningAllPreflights ||
-                    !connected
-                "
-                @click="rerunSelectedHostPreflight"
-              >
-                <font-awesome-icon
-                  :icon="['fas', runningPreflightHostId === selectedHost.id ? 'rotate' : 'play']"
-                  :spin="runningPreflightHostId === selectedHost.id"
-                  class="me-1"
-                  aria-hidden="true"
-                />
-                {{ runningPreflightHostId === selectedHost.id ? 'Probing…' : 'Re-run Preflight' }}
-              </BButton>
-              <BButton
-                size="sm"
-                variant="outline-secondary"
-                data-testid="diagnostics-edit-host-btn"
-                @click="editHostClick(selectedHost)"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'edit']"
-                  class="me-1"
-                  aria-hidden="true"
-                />
-                Edit Host
-              </BButton>
-            </div>
-          </div>
-
-          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
-            <span class="jm-addr-chip jm-mono">
-              <font-awesome-icon
-                :icon="['fas', selectedHost.type === 'local' ? 'laptop' : 'terminal']"
-                class="text-info"
-                aria-hidden="true"
-              />
-              {{ formatConnectionTarget(selectedHost) }}
-            </span>
-            <div class="d-flex align-items-center gap-3 jm-mono small text-secondary">
-              <span>
-                LATENCY:
-                <strong class="text-light">{{ selectedHost.sshLatencyMs != null ? `${selectedHost.sshLatencyMs}ms` : '—' }}</strong>
-              </span>
-              <span>
-                CHECKED:
-                <strong class="text-light">{{ formatPollAge(selectedHost.lastCheckedAt) }}</strong>
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div class="jm-diagnostics-body">
-          <!-- Sanitized Diagnostic Error Banner -->
-          <div
-            v-if="selectedHost.sshMismatchFingerprint"
-            class="jm-diag-alert rose"
-            data-testid="diagnostics-mismatch-alert"
-          >
-            <font-awesome-icon
-              :icon="['fas', 'ban']"
-              class="mt-1 flex-shrink-0"
-              aria-hidden="true"
-            />
-            <div>
-              <div class="fw-semibold">
-                Background Polling Paused — SSH Host Key Mismatch
-              </div>
-              <div class="small">
-                Preflight probes skip this host to avoid exhausting SSH session pools while an untrusted host key is active. Accept or reset the key to resume polling.
-              </div>
-            </div>
-          </div>
-          <div
-            v-else-if="selectedHost.preflightError"
-            class="jm-diag-alert"
-            :class="selectedHost.reachable === false ? 'rose' : 'amber'"
-            data-testid="diagnostics-error-alert"
-          >
-            <font-awesome-icon
-              :icon="['fas', 'exclamation-triangle']"
-              class="mt-1 flex-shrink-0"
-              aria-hidden="true"
-            />
-            <div class="min-w-0">
-              <div class="fw-semibold">
-                {{ selectedHost.reachable === false ? 'Host Unreachable' : 'Preflight Warning' }}
-              </div>
-              <div class="small jm-mono text-break">
-                {{ selectedHost.preflightError }}
-              </div>
-            </div>
-          </div>
-
-          <!-- Pinned SSH Host Key / Local Runtime Section -->
-          <div
-            v-if="selectedHost.type === 'remote'"
-            class="jm-diag-section"
-            data-testid="diagnostics-ssh-section"
-          >
+        <!-- Right Column: Host Diagnostics Inspector -->
+        <aside
+          v-if="selectedHost"
+          class="jm-card jm-diagnostics-card"
+          data-testid="host-diagnostics-panel"
+          aria-label="Host Diagnostics"
+        >
+          <div class="jm-diagnostics-header">
             <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-              <span class="jm-diag-section-label">Pinned SSH Host Key</span>
-              <span
-                v-if="selectedHost.sshMismatchFingerprint"
-                class="jm-pill jm-pill-rose"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'exclamation-triangle']"
-                  aria-hidden="true"
-                />
-                Key Mismatch
-              </span>
-              <span
-                v-else-if="selectedHost.sshFingerprint"
-                class="jm-pill jm-pill-emerald"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'shield-halved']"
-                  aria-hidden="true"
-                />
-                Database-Pinned (TOFU)
-              </span>
-              <span
-                v-else
-                class="jm-pill jm-pill-amber"
-              >
-                <font-awesome-icon
-                  :icon="['fas', 'clock']"
-                  aria-hidden="true"
-                />
-                Pending TOFU
-              </span>
-            </div>
-
-            <div class="jm-fp-display-row">
-              <code
-                class="jm-mono jm-fp-full"
-                data-testid="diagnostics-fingerprint-code"
-              >
-                {{ selectedHost.sshFingerprint || 'Not yet pinned — will record automatically on first SSH handshake' }}
-              </code>
-              <div class="d-flex align-items-center gap-1 flex-shrink-0">
-                <button
-                  v-if="selectedHost.sshFingerprint"
-                  v-b-tooltip.hover.top="'Copy full SSH fingerprint'"
-                  type="button"
-                  class="jm-icon-btn cyan"
-                  :aria-label="`Copy SSH fingerprint for ${selectedHost.hostname}`"
-                  @click="copyFingerprint(selectedHost)"
-                >
-                  <font-awesome-icon
-                    :icon="['fas', copiedHostKey === (selectedHost.id ?? selectedHost.hostname) ? 'check' : 'copy']"
-                    aria-hidden="true"
-                  />
-                </button>
-                <BButton
-                  v-if="selectedHost.sshMismatchFingerprint && selectedHost.id != null"
-                  size="sm"
-                  variant="outline-success"
-                  data-testid="diagnostics-accept-key-btn"
-                  :disabled="submittingHostId === selectedHost.id"
-                  @click="promptAcceptFingerprint(selectedHost)"
-                >
-                  Accept Key
-                </BButton>
-                <BButton
-                  v-if="(selectedHost.sshFingerprint || selectedHost.sshMismatchFingerprint) && selectedHost.id != null"
-                  size="sm"
-                  variant="outline-secondary"
-                  data-testid="diagnostics-reset-key-btn"
-                  :disabled="submittingHostId === selectedHost.id"
-                  @click="promptResetFingerprint(selectedHost)"
-                >
-                  Reset Key
-                </BButton>
-              </div>
-            </div>
-          </div>
-
-          <div
-            v-else
-            class="jm-diag-section"
-            data-testid="diagnostics-local-section"
-          >
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-              <span class="jm-diag-section-label">Local Execution Context</span>
-              <span class="jm-pill jm-pill-emerald">
-                Local IPC
-              </span>
-            </div>
-            <div class="jm-fp-display-row">
-              <span class="small text-secondary">
-                Systemd unit account: <code class="jm-mono text-light">{{ selectedHost.sshUser || '—' }}</code> · Direct process execution (no SSH key required)
-              </span>
-            </div>
-          </div>
-
-          <!-- Preflight Capabilities Section -->
-          <div
-            class="jm-diag-section"
-            data-testid="diagnostics-capabilities-section"
-          >
-            <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
-              <span class="jm-diag-section-label">Preflight Capabilities</span>
-              <span
-                class="jm-mono small fw-semibold"
-                :class="passedCapabilityCount(selectedHost) === 5 ? 'jm-text-emerald' : 'text-secondary'"
-              >
-                {{ passedCapabilityCount(selectedHost) }} / 5 Passed
-              </span>
-            </div>
-
-            <div class="jm-capability-list">
-              <!-- 1. OS Release -->
-              <div class="jm-capability-row">
-                <div class="jm-capability-label">
-                  <font-awesome-icon
-                    :icon="capabilityIcon(selectedHost.osRelease ? true : null, selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(selectedHost.osRelease ? true : null, selectedHost.lastCheckedAt)"
-                    aria-hidden="true"
-                  />
-                  <span>OS Release</span>
-                </div>
-                <span class="jm-mono jm-capability-val">
-                  {{ selectedHost.osRelease || 'Not probed' }}
-                </span>
-              </div>
-
-              <!-- 2. Systemd Init -->
-              <div class="jm-capability-row">
-                <div class="jm-capability-label">
-                  <font-awesome-icon
-                    :icon="capabilityIcon(selectedHost.systemdActive, selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(selectedHost.systemdActive, selectedHost.lastCheckedAt)"
-                    aria-hidden="true"
-                  />
-                  <span>Systemd Init</span>
-                </div>
+              <div class="d-flex align-items-center gap-2 flex-wrap">
+                <h2 class="jm-diagnostics-title mb-0">
+                  Host Diagnostics
+                </h2>
                 <span
-                  class="jm-mono jm-capability-val"
-                  :class="{
-                    'jm-text-emerald': selectedHost.systemdActive === true,
-                    'jm-text-amber': selectedHost.systemdActive === false
-                  }"
+                  v-if="isHealthException(selectedHost)"
+                  class="jm-pill"
+                  :class="healthBadgeClass(selectedHost)"
                 >
-                  {{ formatSystemdStatus(selectedHost) }}
+                  {{ healthBadgeLabel(selectedHost) }}
                 </span>
               </div>
 
-              <!-- 3. cardano-node binary -->
-              <div class="jm-capability-row">
-                <div class="jm-capability-label">
+              <div class="jm-action-group">
+                <BButton
+                  size="sm"
+                  variant="secondary"
+                  data-testid="rerun-preflight-btn"
+                  :disabled="
+                    selectedHost.id == null ||
+                      Boolean(selectedHost.sshMismatchFingerprint) ||
+                      runningPreflightHostId === selectedHost.id ||
+                      isRunningAllPreflights ||
+                      !connected
+                  "
+                  @click="rerunSelectedHostPreflight"
+                >
                   <font-awesome-icon
-                    :icon="capabilityIcon(selectedHost.cardanoNodeVersion ? true : null, selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(selectedHost.cardanoNodeVersion ? true : null, selectedHost.lastCheckedAt)"
+                    :icon="['fas', runningPreflightHostId === selectedHost.id ? 'rotate' : 'play']"
+                    :spin="runningPreflightHostId === selectedHost.id"
                     aria-hidden="true"
                   />
-                  <div>
-                    <div>cardano-node binary</div>
-                    <div class="jm-capability-path jm-mono">
-                      {{ selectedHost.cardanoNodePath }}
-                    </div>
-                  </div>
+                  {{ runningPreflightHostId === selectedHost.id ? 'Checking…' : 'Run preflight' }}
+                </BButton>
+                <BButton
+                  size="sm"
+                  variant="secondary"
+                  data-testid="diagnostics-edit-host-btn"
+                  @click="editHostClick(selectedHost)"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'edit']"
+                    aria-hidden="true"
+                  />
+                  Edit host
+                </BButton>
+              </div>
+            </div>
+
+            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+              <span class="jm-mono small jm-text-cyan">
+                <font-awesome-icon
+                  :icon="['fas', selectedHost.type === 'local' ? 'laptop' : 'terminal']"
+                  class="me-1"
+                  aria-hidden="true"
+                />
+                {{ formatConnectionTarget(selectedHost) }}
+              </span>
+              <div class="d-flex align-items-center gap-3 small text-secondary">
+                <span>
+                  Latency
+                  <strong class="jm-mono text-light ms-1">{{ selectedHost.sshLatencyMs != null ? `${selectedHost.sshLatencyMs}ms` : '—' }}</strong>
+                </span>
+                <span>
+                  Checked
+                  <strong class="jm-mono text-light ms-1">{{ formatPollAge(selectedHost.lastCheckedAt) }}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="jm-diagnostics-body">
+            <!-- Diagnostic Alert -->
+            <div
+              v-if="selectedHost.sshMismatchFingerprint"
+              class="jm-diag-alert rose"
+              data-testid="diagnostics-mismatch-alert"
+            >
+              <font-awesome-icon
+                :icon="['fas', 'ban']"
+                class="mt-1 flex-shrink-0"
+                aria-hidden="true"
+              />
+              <div>
+                <div class="fw-semibold">
+                  Polling paused due to SSH host key mismatch
                 </div>
-                <span class="jm-mono jm-capability-val">
-                  {{ selectedHost.cardanoNodeVersion || 'Not verified' }}
+                <div class="small">
+                  Accept or reset the key to resume background checks.
+                </div>
+              </div>
+            </div>
+            <div
+              v-else-if="selectedHost.preflightError"
+              class="jm-diag-alert"
+              :class="selectedHost.reachable === false ? 'rose' : 'amber'"
+              data-testid="diagnostics-error-alert"
+            >
+              <font-awesome-icon
+                :icon="['fas', 'exclamation-triangle']"
+                class="mt-1 flex-shrink-0"
+                aria-hidden="true"
+              />
+              <div class="min-w-0">
+                <div class="fw-semibold">
+                  {{ selectedHost.reachable === false ? 'Host unreachable' : 'Preflight warning' }}
+                </div>
+                <div class="small jm-mono text-break">
+                  {{ selectedHost.preflightError }}
+                </div>
+              </div>
+            </div>
+
+            <!-- SSH Host Key / Local Runtime Section (borderless tonal panel) -->
+            <div
+              v-if="selectedHost.type === 'remote'"
+              class="jm-diag-section"
+              data-testid="diagnostics-ssh-section"
+            >
+              <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+                <span class="jm-diag-section-label">SSH Host Key</span>
+                <span
+                  v-if="selectedHost.sshMismatchFingerprint"
+                  class="jm-pill jm-pill-rose"
+                >
+                  Key Mismatch
+                </span>
+                <span
+                  v-else-if="selectedHost.sshFingerprint"
+                  class="small jm-text-emerald"
+                >
+                  Verified
+                </span>
+                <span
+                  v-else
+                  class="jm-pill jm-pill-amber"
+                >
+                  Unverified
                 </span>
               </div>
 
-              <!-- 4. cardano-cli binary -->
-              <div class="jm-capability-row">
-                <div class="jm-capability-label">
-                  <font-awesome-icon
-                    :icon="capabilityIcon(selectedHost.cardanoCliVersion ? true : null, selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(selectedHost.cardanoCliVersion ? true : null, selectedHost.lastCheckedAt)"
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <div>cardano-cli binary</div>
-                    <div class="jm-capability-path jm-mono">
-                      {{ selectedHost.cardanoCliPath }}
-                    </div>
-                  </div>
+              <div class="jm-fp-display-row">
+                <code
+                  class="jm-mono jm-fp-full"
+                  data-testid="diagnostics-fingerprint-code"
+                >
+                  {{ selectedHost.sshFingerprint || 'Recorded automatically on first SSH connection' }}
+                </code>
+                <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                  <button
+                    v-if="selectedHost.sshFingerprint"
+                    v-b-tooltip.hover.top="'Copy SSH fingerprint'"
+                    type="button"
+                    class="jm-icon-btn cyan"
+                    :aria-label="`Copy SSH fingerprint for ${selectedHost.hostname}`"
+                    @click="copyFingerprint(selectedHost)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', copiedHostKey === (selectedHost.id ?? selectedHost.hostname) ? 'check' : 'copy']"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <BButton
+                    v-if="selectedHost.sshMismatchFingerprint && selectedHost.id != null"
+                    size="sm"
+                    variant="outline-success"
+                    data-testid="diagnostics-accept-key-btn"
+                    :disabled="submittingHostId === selectedHost.id"
+                    @click="promptAcceptFingerprint(selectedHost)"
+                  >
+                    Accept key
+                  </BButton>
+                  <BButton
+                    v-if="(selectedHost.sshFingerprint || selectedHost.sshMismatchFingerprint) && selectedHost.id != null"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="diagnostics-reset-key-btn"
+                    :disabled="submittingHostId === selectedHost.id"
+                    @click="promptResetFingerprint(selectedHost)"
+                  >
+                    Reset key
+                  </BButton>
                 </div>
-                <span class="jm-mono jm-capability-val">
-                  {{ selectedHost.cardanoCliVersion || 'Not verified' }}
+              </div>
+            </div>
+
+            <div
+              v-else
+              class="jm-diag-section"
+              data-testid="diagnostics-local-section"
+            >
+              <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+                <span class="jm-diag-section-label">Local Runtime</span>
+                <span class="small jm-text-emerald">Local</span>
+              </div>
+              <div class="small text-secondary">
+                Service account <code class="jm-mono text-light">{{ selectedHost.sshUser || '—' }}</code>
+              </div>
+            </div>
+
+            <!-- Preflight Capabilities Section -->
+            <div
+              class="jm-diag-section"
+              data-testid="diagnostics-capabilities-section"
+            >
+              <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+                <span class="jm-diag-section-label">Preflight Checks</span>
+                <span
+                  class="small fw-semibold"
+                  :class="passedCapabilityCount(selectedHost) === 5 ? 'jm-text-emerald' : 'text-secondary'"
+                >
+                  <span class="jm-mono">{{ passedCapabilityCount(selectedHost) }} / 5</span> passed
                 </span>
               </div>
 
-              <!-- 5. Node Home Path -->
-              <div class="jm-capability-row">
-                <div class="jm-capability-label">
-                  <font-awesome-icon
-                    :icon="capabilityIcon(selectedHost.nodeHomeExists, selectedHost.lastCheckedAt)"
-                    :class="capabilityIconClass(selectedHost.nodeHomeExists, selectedHost.lastCheckedAt)"
-                    aria-hidden="true"
-                  />
-                  <span>Node Home Path</span>
-                </div>
-                <div class="text-end min-w-0">
-                  <div class="jm-mono jm-capability-val text-truncate">
-                    {{ selectedHost.nodeHomePath }}
+              <div class="jm-capability-list">
+                <div class="jm-capability-row">
+                  <div class="jm-capability-label">
+                    <font-awesome-icon
+                      :icon="capabilityIcon(selectedHost.osRelease ? true : null, selectedHost.lastCheckedAt)"
+                      :class="capabilityIconClass(selectedHost.osRelease ? true : null, selectedHost.lastCheckedAt)"
+                      aria-hidden="true"
+                    />
+                    <span>OS Release</span>
                   </div>
-                  <div
-                    class="small jm-mono"
+                  <span class="jm-mono jm-capability-val">
+                    {{ selectedHost.osRelease || 'Not checked' }}
+                  </span>
+                </div>
+
+                <div class="jm-capability-row">
+                  <div class="jm-capability-label">
+                    <font-awesome-icon
+                      :icon="capabilityIcon(selectedHost.systemdActive, selectedHost.lastCheckedAt)"
+                      :class="capabilityIconClass(selectedHost.systemdActive, selectedHost.lastCheckedAt)"
+                      aria-hidden="true"
+                    />
+                    <span>Systemd</span>
+                  </div>
+                  <span
+                    class="jm-mono jm-capability-val"
                     :class="{
-                      'jm-text-emerald': selectedHost.nodeHomeExists === true,
-                      'jm-text-rose': selectedHost.nodeHomeExists === false,
-                      'text-secondary': selectedHost.nodeHomeExists == null
+                      'jm-text-emerald': selectedHost.systemdActive === true,
+                      'jm-text-amber': selectedHost.systemdActive === false
                     }"
                   >
-                    {{
-                      selectedHost.nodeHomeExists === true
-                        ? 'Directory Ready'
-                        : selectedHost.nodeHomeExists === false
-                          ? 'Missing Directory'
-                          : 'Unverified'
-                    }}
+                    {{ formatSystemdStatus(selectedHost) }}
+                  </span>
+                </div>
+
+                <div class="jm-capability-row">
+                  <div class="jm-capability-label">
+                    <font-awesome-icon
+                      :icon="capabilityIcon(selectedHost.cardanoNodeVersion ? true : null, selectedHost.lastCheckedAt)"
+                      :class="capabilityIconClass(selectedHost.cardanoNodeVersion ? true : null, selectedHost.lastCheckedAt)"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <div>Cardano node binary</div>
+                      <div class="jm-capability-path jm-mono">
+                        {{ selectedHost.cardanoNodePath }}
+                      </div>
+                    </div>
+                  </div>
+                  <span class="jm-mono jm-capability-val">
+                    {{ selectedHost.cardanoNodeVersion || 'Unverified' }}
+                  </span>
+                </div>
+
+                <div class="jm-capability-row">
+                  <div class="jm-capability-label">
+                    <font-awesome-icon
+                      :icon="capabilityIcon(selectedHost.cardanoCliVersion ? true : null, selectedHost.lastCheckedAt)"
+                      :class="capabilityIconClass(selectedHost.cardanoCliVersion ? true : null, selectedHost.lastCheckedAt)"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <div>Cardano CLI binary</div>
+                      <div class="jm-capability-path jm-mono">
+                        {{ selectedHost.cardanoCliPath }}
+                      </div>
+                    </div>
+                  </div>
+                  <span class="jm-mono jm-capability-val">
+                    {{ selectedHost.cardanoCliVersion || 'Unverified' }}
+                  </span>
+                </div>
+
+                <div class="jm-capability-row">
+                  <div class="jm-capability-label">
+                    <font-awesome-icon
+                      :icon="capabilityIcon(selectedHost.nodeHomeExists, selectedHost.lastCheckedAt)"
+                      :class="capabilityIconClass(selectedHost.nodeHomeExists, selectedHost.lastCheckedAt)"
+                      aria-hidden="true"
+                    />
+                    <span>Node home path</span>
+                  </div>
+                  <div class="text-end min-w-0">
+                    <div class="jm-mono jm-capability-val text-truncate">
+                      {{ selectedHost.nodeHomePath }}
+                    </div>
+                    <div
+                      class="small"
+                      :class="{
+                        'jm-text-emerald': selectedHost.nodeHomeExists === true,
+                        'jm-text-rose': selectedHost.nodeHomeExists === false,
+                        'text-secondary': selectedHost.nodeHomeExists == null
+                      }"
+                    >
+                      {{
+                        selectedHost.nodeHomeExists === true
+                          ? 'Ready'
+                          : selectedHost.nodeHomeExists === false
+                            ? 'Missing directory'
+                            : 'Unverified'
+                      }}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <!-- Optional: Passwordless Sudo (informational — interactive sudo passwords remain supported) -->
-              <div class="jm-capability-row">
-                <div class="jm-capability-label">
-                  <font-awesome-icon
-                    :icon="selectedHost.passwordlessSudo === true ? ['fas', 'check-circle'] : selectedHost.passwordlessSudo === false ? ['fas', 'info-circle'] : ['fas', 'clock']"
-                    :class="selectedHost.passwordlessSudo === true ? 'jm-text-emerald' : 'text-secondary'"
-                    aria-hidden="true"
-                  />
-                  <span>Passwordless Sudo <span class="text-secondary small">(optional)</span></span>
+                <div class="jm-capability-row">
+                  <div class="jm-capability-label">
+                    <font-awesome-icon
+                      :icon="selectedHost.passwordlessSudo === true ? ['fas', 'check-circle'] : selectedHost.passwordlessSudo === false ? ['fas', 'info-circle'] : ['fas', 'clock']"
+                      :class="selectedHost.passwordlessSudo === true ? 'jm-text-emerald' : 'text-secondary'"
+                      aria-hidden="true"
+                    />
+                    <span>Passwordless sudo</span>
+                  </div>
+                  <span
+                    class="jm-capability-val"
+                    :class="{
+                      'jm-text-emerald': selectedHost.passwordlessSudo === true,
+                      'text-secondary': selectedHost.passwordlessSudo !== true
+                    }"
+                    data-testid="diagnostics-sudo-value"
+                  >
+                    {{
+                      selectedHost.passwordlessSudo === true
+                        ? 'Ready'
+                        : selectedHost.passwordlessSudo === false
+                          ? 'Password required'
+                          : 'Unverified'
+                    }}
+                  </span>
                 </div>
-                <span
-                  class="jm-mono jm-capability-val"
-                  :class="{
-                    'jm-text-emerald': selectedHost.passwordlessSudo === true,
-                    'text-secondary': selectedHost.passwordlessSudo !== true
-                  }"
-                  data-testid="diagnostics-sudo-value"
-                >
-                  {{
-                    selectedHost.passwordlessSudo === true
-                      ? 'Ready (sudo -n)'
-                      : selectedHost.passwordlessSudo === false
-                        ? 'Password Required'
-                        : 'Unverified'
-                  }}
-                </span>
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- Guarded Deletion Footer -->
-        <div
-          class="jm-diagnostics-footer"
-          data-testid="diagnostics-delete-footer"
-        >
-          <div class="d-flex align-items-center gap-2 small text-secondary">
-            <font-awesome-icon
-              :icon="['fas', selectedHostNodeCount > 0 ? 'lock' : 'info-circle']"
-              :class="selectedHostNodeCount > 0 ? 'jm-text-amber' : 'text-secondary'"
-              aria-hidden="true"
-            />
-            <span v-if="selectedHostNodeCount > 0">
-              Deletion locked: <strong class="text-light">{{ selectedHostNodeCount }}</strong>
-              {{ selectedHostNodeCount === 1 ? 'node is' : 'nodes are' }} assigned to this host.
-            </span>
-            <span v-else>
-              Unused host — spending password required to delete.
-            </span>
-          </div>
-
-          <BButton
-            size="sm"
-            variant="outline-danger"
-            data-testid="delete-host-btn"
-            :disabled="
-              selectedHost.id == null ||
-                selectedHostNodeCount > 0 ||
-                deletingHostId === selectedHost.id ||
-                !connected
-            "
-            @click="promptDeleteHost(selectedHost)"
+          <!-- Guarded Deletion Footer -->
+          <div
+            class="jm-diagnostics-footer"
+            data-testid="diagnostics-delete-footer"
           >
-            <font-awesome-icon
-              :icon="['fas', 'trash-alt']"
-              class="me-1"
-              aria-hidden="true"
-            />
-            {{ deletingHostId === selectedHost.id ? 'Deleting…' : 'Delete Host' }}
-          </BButton>
-        </div>
-      </aside>
-    </div>
+            <div class="d-flex align-items-center gap-2 small text-secondary">
+              <font-awesome-icon
+                :icon="['fas', selectedHostNodeCount > 0 ? 'lock' : 'info-circle']"
+                :class="selectedHostNodeCount > 0 ? 'jm-text-amber' : 'text-secondary'"
+                aria-hidden="true"
+              />
+              <span v-if="selectedHostNodeCount > 0">
+                Deletion locked: <strong class="jm-mono text-light">{{ selectedHostNodeCount }}</strong>
+                {{ selectedHostNodeCount === 1 ? 'node' : 'nodes' }} assigned.
+              </span>
+              <span v-else>
+                No nodes assigned.
+              </span>
+            </div>
+
+            <BButton
+              size="sm"
+              variant="outline-danger"
+              data-testid="delete-host-btn"
+              :disabled="
+                selectedHost.id == null ||
+                  selectedHostNodeCount > 0 ||
+                  deletingHostId === selectedHost.id ||
+                  !connected
+              "
+              @click="promptDeleteHost(selectedHost)"
+            >
+              <font-awesome-icon
+                :icon="['fas', 'trash-alt']"
+                aria-hidden="true"
+              />
+              {{ deletingHostId === selectedHost.id ? 'Deleting…' : 'Delete host' }}
+            </BButton>
+          </div>
+        </aside>
+      </div>
+    </template>
 
     <div
       v-else
@@ -816,17 +835,20 @@
         />
       </div>
       <h2 class="h6 mb-1">
-        No hosts configured yet
+        No hosts configured
       </h2>
       <p class="small mb-3">
-        Add your local server or a remote SSH host to start provisioning Cardano nodes.
+        Add a local or remote host to begin running Cardano nodes.
       </p>
       <BButton
         variant="primary"
-        size="sm"
         @click="addHostClick"
       >
-        + Add Host
+        <font-awesome-icon
+          :icon="['fas', 'plus']"
+          aria-hidden="true"
+        />
+        Add host
       </BButton>
     </div>
 
@@ -841,23 +863,37 @@ import { BButton } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
+import { useQueryState } from '@/composables/useQueryState'
 import { generateUUID } from '@/utils/filters'
 import AddEditHostModal from '@/components/AddEditHostModal.vue'
 import type { Host } from '@/types'
 
 type HostHealthKind = 'healthy' | 'degraded' | 'unreachable' | 'blocked' | 'pending'
+type HostFilter = 'all' | 'healthy' | 'attention'
 
 const FINGERPRINT_CONFIRM_ACTION = 'hosts-view-fingerprint-action'
 const DELETE_HOST_CONFIRM_ACTION = 'hosts-view-delete-host'
 
 const store = useJorManagerStore()
-const { connected, hosts, mismatchedHosts, nodes } = storeToRefs(store)
+const { connected, hosts, hostsLoading, mismatchedHosts, nodes } = storeToRefs(store)
 const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
-const activeFilter = ref<'all' | 'healthy' | 'attention'>('all')
-const searchQuery = ref('')
-const selectedHostKey = ref<number | string | null>(null)
+const activeFilter = useQueryState<HostFilter>('health', {
+  defaultValue: 'all',
+  parse: (raw) => (raw === 'healthy' || raw === 'attention' ? raw : 'all')
+})
+const searchQuery = useQueryState<string>('q', {
+  defaultValue: ''
+})
+const selectedHostKey = useQueryState<number | string | null>('host', {
+  defaultValue: null,
+  parse: (raw) => {
+    const num = Number(raw)
+    return Number.isFinite(num) && String(num) === raw ? num : raw || null
+  }
+})
+
 const submittingHostId = ref<number | null>(null)
 const runningPreflightHostId = ref<number | null>(null)
 const isRunningAllPreflights = ref(false)
@@ -865,12 +901,6 @@ const deletingHostId = ref<number | null>(null)
 const copiedHostKey = ref<number | string | null>(null)
 const nowMs = ref(Date.now())
 let ageTimer: number | null = null
-
-const remoteCount = computed(() => hosts.value.filter(h => h.type === 'remote').length)
-const localCount = computed(() => hosts.value.filter(h => h.type === 'local').length)
-const pinnedRemoteCount = computed(
-  () => hosts.value.filter(h => h.type === 'remote' && Boolean(h.sshFingerprint) && !h.sshMismatchFingerprint).length
-)
 
 function hostIdentity(host: Host): number | string {
   return host.id ?? host.hostname
@@ -894,6 +924,10 @@ function classifyHostHealth(host: Host): HostHealthKind {
     return allPassed ? 'healthy' : 'degraded'
   }
   return 'pending'
+}
+
+function isHealthException(host: Host): boolean {
+  return classifyHostHealth(host) !== 'healthy'
 }
 
 const healthyHostsCount = computed(
@@ -932,7 +966,7 @@ const sortedFilteredHosts = computed(() => {
 const selectedHost = computed<Host | null>(() => {
   if (hosts.value.length === 0) return null
   if (selectedHostKey.value != null) {
-    const match = hosts.value.find(h => hostIdentity(h) === selectedHostKey.value)
+    const match = hosts.value.find(h => String(hostIdentity(h)) === String(selectedHostKey.value))
     if (match) return match
   }
   return sortedFilteredHosts.value[0] ?? sortedHosts.value[0] ?? null
@@ -940,10 +974,9 @@ const selectedHost = computed<Host | null>(() => {
 
 watch(sortedHosts, (list) => {
   if (list.length === 0) {
-    selectedHostKey.value = null
     return
   }
-  if (selectedHostKey.value == null || !list.some(h => hostIdentity(h) === selectedHostKey.value)) {
+  if (selectedHostKey.value != null && !list.some(h => String(hostIdentity(h)) === String(selectedHostKey.value))) {
     selectedHostKey.value = hostIdentity(list[0])
   }
 }, { immediate: true })
@@ -994,7 +1027,7 @@ function formatSystemdStatus(host: Host): string {
   if (host.systemdActive === false) {
     return 'Inactive'
   }
-  return 'Not probed'
+  return 'Not checked'
 }
 
 function formatConnectionTarget(host: Host): string {
@@ -1016,14 +1049,6 @@ function formatPollAge(lastCheckedAt?: number | null): string {
   return `${Math.floor(elapsedHr / 24)}d ago`
 }
 
-function healthTone(host: Host): string {
-  const kind = classifyHostHealth(host)
-  if (kind === 'healthy') return 'emerald'
-  if (kind === 'degraded') return 'amber'
-  if (kind === 'blocked' || kind === 'unreachable') return 'rose'
-  return 'slate'
-}
-
 function hostIconClass(host: Host): string {
   if (host.type === 'remote' && host.sshMismatchFingerprint) return 'rose'
   if (host.reachable === false) return 'rose'
@@ -1032,7 +1057,6 @@ function hostIconClass(host: Host): string {
 
 function healthBadgeClass(host: Host): string {
   const kind = classifyHostHealth(host)
-  if (kind === 'healthy') return 'jm-pill-emerald'
   if (kind === 'degraded') return 'jm-pill-amber'
   if (kind === 'blocked' || kind === 'unreachable') return 'jm-pill-rose'
   return 'jm-pill-slate'
@@ -1043,7 +1067,7 @@ function healthBadgeLabel(host: Host): string {
   if (kind === 'healthy') return 'Healthy'
   if (kind === 'degraded') return 'Degraded'
   if (kind === 'blocked') return 'Blocked'
-  if (kind === 'unreachable') return 'Unreachable'
+  if (kind === 'unreachable') return 'Offline'
   return 'Unprobed'
 }
 
@@ -1103,11 +1127,11 @@ async function promptDeleteHost(host: Host) {
   const requestId = generateUUID()
   await modalStore.requestConfirmation({
     action: DELETE_HOST_CONFIRM_ACTION,
-    actionLabel: 'Delete Host',
+    actionLabel: 'Delete host',
     targetLabel: host.type === 'remote' ? `${host.hostname}:${host.sshPort}` : host.hostname,
-    summaryLabel: 'Host Removal',
-    summaryValue: `Remove ${host.hostname} from JorManager (0 nodes assigned)`,
-    summaryTone: 'amber',
+    summaryLabel: 'Host removal',
+    summaryValue: `Remove ${host.hostname} (0 nodes assigned)`,
+    summaryTone: 'rose',
     onAuthorize: async (password) => {
       deletingHostId.value = hostId
       try {
@@ -1127,10 +1151,10 @@ async function promptResetFingerprint(host: Host) {
   const currentFp = host.sshFingerprint || host.sshMismatchFingerprint || 'SHA256 fingerprint'
   await modalStore.requestConfirmation({
     action: FINGERPRINT_CONFIRM_ACTION,
-    actionLabel: 'Reset SSH Host Key',
+    actionLabel: 'Reset SSH host key',
     targetLabel: `${host.hostname}:${host.sshPort}`,
-    summaryLabel: 'SSH Fingerprint',
-    summaryValue: `Clear ${currentFp} (re-pin via TOFU on next connect)`,
+    summaryLabel: 'SSH fingerprint',
+    summaryValue: `Clear ${currentFp} (re-verified on next connect)`,
     summaryTone: 'amber',
     onAuthorize: async (password) => {
       submittingHostId.value = hostId
@@ -1155,9 +1179,9 @@ async function promptAcceptFingerprint(host: Host) {
   const requestId = generateUUID()
   await modalStore.requestConfirmation({
     action: FINGERPRINT_CONFIRM_ACTION,
-    actionLabel: 'Accept SSH Host Key',
+    actionLabel: 'Accept SSH host key',
     targetLabel: `${host.hostname}:${host.sshPort}`,
-    summaryLabel: 'SSH Fingerprint',
+    summaryLabel: 'SSH fingerprint',
     summaryValue: fingerprint,
     summaryTone: 'amber',
     onAuthorize: async (password) => {
@@ -1200,51 +1224,26 @@ onUnmounted(() => {
 .jm-hosts-master-detail {
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  gap: 1.15rem;
+  gap: 1rem;
   align-items: start;
-}
-
-.jm-hosts-inventory-card {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.jm-inventory-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.85rem 1rem;
-  border-bottom: 1px solid var(--jm-border-subtle);
-  background: rgba(21, 30, 48, 0.45);
-  flex-wrap: wrap;
 }
 
 .jm-chip-count {
   display: inline-block;
-  margin-left: 0.3rem;
+  margin-left: 0.25rem;
   font-size: 0.72rem;
   opacity: 0.85;
 }
 
-.jm-chip-count.emerald {
-  color: #6ee7b7;
-}
-
-.jm-chip-count.rose {
-  color: #fda4af;
-}
-
 .jm-search-box {
   position: relative;
-  min-width: 190px;
-  flex: 0 1 230px;
+  min-width: 200px;
+  flex: 0 1 260px;
 }
 
 .jm-search-icon {
   position: absolute;
-  left: 0.65rem;
+  left: 0.7rem;
   top: 50%;
   transform: translateY(-50%);
   color: var(--jm-text-muted);
@@ -1253,39 +1252,7 @@ onUnmounted(() => {
 }
 
 .jm-search-input {
-  padding-left: 1.95rem;
-  background-color: var(--jm-bg-input);
-  border-color: var(--jm-border-subtle);
-  color: var(--jm-text-primary);
-  font-size: 0.8rem;
-}
-
-.jm-inventory-table-wrap {
-  overflow-x: auto;
-}
-
-.jm-hosts-table {
-  --bs-table-bg: transparent;
-  --bs-table-hover-bg: rgba(56, 189, 248, 0.06);
-  --bs-table-border-color: var(--jm-border-subtle);
-  --bs-table-color: var(--jm-text-primary);
-  font-size: 0.84rem;
-}
-
-.jm-hosts-table > thead > tr > th {
-  background: #121b2d;
-  color: var(--jm-text-secondary);
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding: 0.65rem 0.85rem;
-  border-bottom: 1px solid var(--jm-border-subtle);
-  white-space: nowrap;
-}
-
-.jm-hosts-table > tbody > tr > td {
-  padding: 0.75rem 0.85rem;
+  padding-left: 2rem;
 }
 
 .jm-host-row {
@@ -1294,76 +1261,72 @@ onUnmounted(() => {
 }
 
 .jm-host-row-selected {
-  background-color: rgba(56, 189, 248, 0.09);
-  box-shadow: inset 3px 0 0 var(--jm-cyan);
+  background-color: var(--jm-cyan-soft);
 }
 
 .jm-host-row-blocked {
-  background-color: rgba(244, 63, 94, 0.05);
+  background-color: rgba(244, 63, 94, 0.06);
 }
 
 .jm-host-row-blocked.jm-host-row-selected {
-  background-color: rgba(244, 63, 94, 0.11);
-  box-shadow: inset 3px 0 0 var(--jm-rose);
+  background-color: var(--jm-rose-soft);
 }
 
 .jm-host-icon {
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: var(--jm-radius-sm);
   display: grid;
   place-items: center;
   flex-shrink: 0;
   font-size: 0.85rem;
-  border: 1px solid transparent;
 }
 
 .jm-host-icon.cyan {
   background: var(--jm-cyan-soft);
-  color: #7dd3fc;
-  border-color: rgba(56, 189, 248, 0.3);
+  color: var(--jm-cyan-text);
 }
 
 .jm-host-icon.emerald {
   background: var(--jm-emerald-soft);
-  color: #6ee7b7;
-  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--jm-emerald-text);
 }
 
 .jm-host-icon.rose {
   background: var(--jm-rose-soft);
-  color: #fda4af;
-  border-color: rgba(244, 63, 94, 0.35);
+  color: var(--jm-rose-text);
 }
 
 .jm-host-name {
-  font-size: 0.85rem;
+  font-size: 0.86rem;
   color: var(--jm-text-primary);
 }
 
 .jm-host-subtext {
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   color: var(--jm-text-secondary);
 }
 
-.jm-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-}
-
-.jm-inventory-footer {
-  display: flex;
+.jm-inline-status {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.68rem 1rem;
-  background: rgba(11, 17, 29, 0.65);
-  border-top: 1px solid var(--jm-border-subtle);
-  font-size: 0.76rem;
-  color: var(--jm-text-secondary);
-  flex-wrap: wrap;
+  gap: 0.375rem;
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.jm-row-chevron {
+  font-size: 0.72rem;
+  color: var(--jm-text-muted);
+  margin-inline-start: 0.25rem;
+  transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.jm-host-row:hover .jm-row-chevron,
+.jm-row-chevron.active {
+  color: var(--jm-cyan-text);
+  transform: translateX(2px);
 }
 
 /* Diagnostics Inspector Card */
@@ -1372,11 +1335,11 @@ onUnmounted(() => {
   flex-direction: column;
   overflow: hidden;
   position: sticky;
-  top: 1rem;
+  top: 4.75rem;
 }
 
 .jm-diagnostics-header {
-  padding: 0.95rem 1.15rem;
+  padding: 1rem 1.25rem;
   background: rgba(21, 30, 48, 0.55);
   border-bottom: 1px solid var(--jm-border-subtle);
 }
@@ -1387,71 +1350,41 @@ onUnmounted(() => {
   color: var(--jm-text-primary);
 }
 
-.jm-live-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  display: inline-block;
-}
-
-.jm-live-dot.emerald {
-  background: var(--jm-emerald);
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
-}
-
-.jm-live-dot.amber {
-  background: var(--jm-amber);
-  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
-}
-
-.jm-live-dot.rose {
-  background: var(--jm-rose);
-  box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.22);
-}
-
-.jm-live-dot.slate {
-  background: var(--jm-text-muted);
-}
-
 .jm-diagnostics-body {
-  padding: 1rem 1.15rem;
+  padding: 1rem 1.25rem;
   display: flex;
   flex-direction: column;
-  gap: 0.95rem;
+  gap: 1rem;
 }
 
 .jm-diag-alert {
   display: flex;
   align-items: flex-start;
-  gap: 0.65rem;
-  padding: 0.75rem 0.85rem;
+  gap: 0.625rem;
+  padding: 0.75rem 0.875rem;
   border-radius: var(--jm-radius-sm);
-  border: 1px solid transparent;
   font-size: 0.82rem;
 }
 
 .jm-diag-alert.rose {
-  background: rgba(244, 63, 94, 0.12);
-  border-color: rgba(244, 63, 94, 0.4);
-  color: #ffe4e6;
+  background: var(--jm-rose-soft);
+  color: var(--jm-rose-surface-text);
 }
 
 .jm-diag-alert.amber {
-  background: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.38);
-  color: #fef3c7;
+  background: var(--jm-amber-soft);
+  color: var(--jm-amber-surface-text);
 }
 
 .jm-diag-section {
-  background: rgba(11, 17, 29, 0.65);
-  border: 1px solid var(--jm-border-subtle);
+  background: var(--jm-bg-input);
   border-radius: var(--jm-radius-md);
-  padding: 0.85rem 0.95rem;
+  padding: 0.875rem 1rem;
 }
 
 .jm-diag-section-label {
-  font-size: 0.7rem;
-  font-weight: 700;
+  font-size: 0.72rem;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--jm-text-secondary);
@@ -1461,15 +1394,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem;
-  background: var(--jm-bg-input);
-  border: 1px solid var(--jm-border-subtle);
-  border-radius: var(--jm-radius-sm);
-  padding: 0.5rem 0.7rem;
+  gap: 0.625rem;
 }
 
 .jm-fp-full {
-  font-size: 0.75rem;
+  font-size: 0.76rem;
   color: var(--jm-text-primary);
   overflow-wrap: anywhere;
   min-width: 0;
@@ -1485,8 +1414,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.52rem 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--jm-border-subtle);
   font-size: 0.82rem;
 }
 
@@ -1498,13 +1427,13 @@ onUnmounted(() => {
 .jm-capability-label {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.5rem;
   color: var(--jm-text-secondary);
   min-width: 0;
 }
 
 .jm-capability-path {
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   color: var(--jm-text-muted);
   overflow-wrap: anywhere;
 }
@@ -1521,38 +1450,25 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.8rem 1.15rem;
+  padding: 0.875rem 1.25rem;
   background: rgba(11, 17, 29, 0.72);
   border-top: 1px solid var(--jm-border-subtle);
   flex-wrap: wrap;
 }
 
-.jm-text-emerald {
-  color: #6ee7b7;
-}
-
-.jm-text-amber {
-  color: #fcd34d;
-}
-
-.jm-text-rose {
-  color: #fda4af;
-}
-
-/* Security Mismatch Banner */
+/* Security Mismatch Banner (no colored left border — uniform 1px edge) */
 .jm-security-banner {
   background: linear-gradient(180deg, rgba(244, 63, 94, 0.14), rgba(15, 22, 36, 0.94));
-  border: 1px solid rgba(244, 63, 94, 0.45);
-  border-left: 4px solid var(--jm-rose);
+  border: 1px solid var(--jm-border-rose);
   border-radius: var(--jm-radius-lg);
-  padding: 1.15rem 1.25rem;
+  padding: 1.25rem;
   box-shadow: var(--jm-shadow-card);
 }
 
 .jm-security-banner-head {
   display: flex;
   align-items: flex-start;
-  gap: 0.85rem;
+  gap: 0.875rem;
 }
 
 .jm-security-banner-icon {
@@ -1560,8 +1476,7 @@ onUnmounted(() => {
   height: 36px;
   border-radius: 10px;
   background: var(--jm-rose-soft);
-  border: 1px solid rgba(244, 63, 94, 0.4);
-  color: #fda4af;
+  color: var(--jm-rose-text);
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -1572,12 +1487,12 @@ onUnmounted(() => {
   margin: 0 0 0.25rem;
   font-size: 0.98rem;
   font-weight: 700;
-  color: #ffe4e6;
+  color: var(--jm-rose-surface-text);
 }
 
 .jm-security-banner-desc {
   font-size: 0.83rem;
-  color: #cbd5e1;
+  color: var(--jm-text-slate);
   line-height: 1.45;
 }
 
@@ -1589,9 +1504,8 @@ onUnmounted(() => {
 
 .jm-mismatch-item {
   background: rgba(8, 12, 20, 0.72);
-  border: 1px solid rgba(244, 63, 94, 0.28);
   border-radius: var(--jm-radius-md);
-  padding: 0.9rem 1rem;
+  padding: 0.875rem 1rem;
 }
 
 .jm-mismatch-host-meta {
@@ -1609,10 +1523,9 @@ onUnmounted(() => {
 }
 
 .jm-fp-box {
-  background: var(--jm-bg-input);
-  border: 1px solid var(--jm-border-subtle);
+  background: var(--jm-bg-surface);
   border-radius: var(--jm-radius-sm);
-  padding: 0.55rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -1620,8 +1533,7 @@ onUnmounted(() => {
 }
 
 .jm-fp-box.mismatch {
-  border-color: rgba(244, 63, 94, 0.45);
-  background: rgba(244, 63, 94, 0.08);
+  background: var(--jm-rose-soft);
 }
 
 .jm-fp-label {
@@ -1633,11 +1545,11 @@ onUnmounted(() => {
 }
 
 .jm-fp-box.mismatch .jm-fp-label {
-  color: #fda4af;
+  color: var(--jm-rose-text);
 }
 
 .jm-fp-value {
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   color: var(--jm-text-primary);
   overflow-wrap: anywhere;
 }
@@ -1652,7 +1564,7 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 720px) {
   .jm-fingerprint-compare {
     grid-template-columns: 1fr;
   }

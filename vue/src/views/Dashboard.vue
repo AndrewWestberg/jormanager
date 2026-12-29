@@ -1,17 +1,12 @@
 <template>
   <div class="jm-dashboard">
     <div class="jm-page-header">
-      <div>
-        <h1 class="jm-page-title">
-          Mission Control
-        </h1>
-        <p class="jm-page-subtitle">
-          Real-time Cardano node telemetry, KES readiness, and epoch progress
-        </p>
-      </div>
+      <h1 class="jm-page-title">
+        Mission Control
+      </h1>
     </div>
 
-    <!-- Hero Telemetry Strip: Epoch Ring + 4 Fleet KPIs -->
+    <!-- Hero Telemetry Strip: 320px Epoch Gauge + 2x2 Fleet KPIs -->
     <div class="jm-dash-hero">
       <section
         class="jm-card jm-epoch-hero"
@@ -53,7 +48,7 @@
               cy="90"
               r="76"
               fill="none"
-              stroke="rgba(148, 163, 184, 0.14)"
+              stroke="var(--jm-border-subtle)"
               stroke-width="11"
             />
             <circle
@@ -70,190 +65,196 @@
           </svg>
           <div class="jm-epoch-ring-center">
             <span class="jm-epoch-label">Epoch</span>
-            <span class="jm-epoch-number jm-mono">{{ epoch }}</span>
-            <span class="jm-epoch-pct jm-mono">{{ epochProgressPercent.toFixed(1) }}%</span>
+            <span class="jm-epoch-number jm-mono">{{ hasEpochData ? epoch : '—' }}</span>
+            <span
+              v-if="hasEpochData"
+              class="jm-epoch-pct jm-mono"
+            >{{ epochProgressPercent.toFixed(1) }}%</span>
           </div>
         </div>
         <div
-          class="jm-epoch-countdown jm-mono"
-          :class="epochRemainingClass"
+          class="jm-epoch-countdown"
+          :class="[hasEpochData ? 'jm-mono' : 'text-secondary', epochRemainingClass]"
         >
-          {{ epochTimeRemaining }}
-        </div>
-        <div class="jm-epoch-slot jm-mono">
-          Slot {{ slot.toLocaleString() }} / {{ epochLength.toLocaleString() }}
+          {{ hasEpochData ? epochTimeRemaining : 'Awaiting telemetry' }}
         </div>
         <div
-          v-if="!connected"
-          class="jm-epoch-foot mt-2"
+          v-if="hasEpochData"
+          class="jm-epoch-slot"
         >
-          <span class="jm-pill jm-pill-slate jm-paused-badge">Paused</span>
+          Slot <span class="jm-mono">{{ slot.toLocaleString() }}</span> / <span class="jm-mono">{{ epochLength.toLocaleString() }}</span>
         </div>
       </section>
 
       <div class="jm-kpi-grid">
+        <!-- Active Fleet -->
         <div class="jm-card jm-kpi-card">
           <div class="jm-kpi-top">
             <span class="jm-kpi-label">Active Fleet</span>
             <span
-              class="jm-kpi-icon"
-              style="background: var(--jm-cyan-soft); color: var(--jm-cyan);"
+              class="jm-kpi-icon jm-kpi-icon--cyan"
+              aria-hidden="true"
             >
-              <font-awesome-icon
-                :icon="['fas', 'dice-d20']"
-                aria-hidden="true"
-              />
+              <font-awesome-icon :icon="['fas', 'dice-d20']" />
             </span>
           </div>
-          <div class="jm-kpi-value jm-mono">
-            {{ nodes.length }}
-            <span class="jm-kpi-unit">node{{ nodes.length === 1 ? '' : 's' }}</span>
+          <div class="jm-kpi-value">
+            <template v-if="activeNodeCount > 0">
+              <span class="jm-mono">{{ activeNodeCount }}</span>
+              <span class="jm-kpi-unit"> node{{ activeNodeCount === 1 ? '' : 's' }}</span>
+            </template>
+            <span
+              v-else
+              class="jm-mono"
+            >—</span>
           </div>
           <div class="jm-kpi-foot">
-            <div class="d-flex gap-1 flex-wrap">
-              <span class="jm-pill jm-pill-emerald">{{ coreNodeCount }} Core/Pool</span>
-              <span class="jm-pill jm-pill-rose">{{ relayNodeCount }} Relay</span>
-            </div>
-            <span
-              v-if="!connected"
-              class="jm-pill jm-pill-slate jm-paused-badge"
-            >
-              Paused
-            </span>
+            <template v-if="activeNodeCount > 0">
+              <div class="jm-kpi-breakdown">
+                <span class="jm-text-emerald">
+                  <span class="jm-mono">{{ coreNodeCount }}</span> Block Producer{{ coreNodeCount === 1 ? '' : 's' }}
+                </span>
+                <span class="jm-text-secondary">
+                  <span class="jm-mono">{{ relayNodeCount }}</span> Relay{{ relayNodeCount === 1 ? '' : 's' }}
+                </span>
+              </div>
+            </template>
+            <span v-else>Awaiting telemetry</span>
           </div>
         </div>
 
+        <!-- Chain Tip Height -->
         <div class="jm-card jm-kpi-card">
           <div class="jm-kpi-top">
             <span class="jm-kpi-label">Chain Tip Height</span>
             <span
-              class="jm-kpi-icon"
-              style="background: var(--jm-indigo-soft); color: var(--jm-indigo);"
+              class="jm-kpi-icon jm-kpi-icon--indigo"
+              aria-hidden="true"
             >
-              <font-awesome-icon
-                :icon="['fas', 'cubes']"
-                aria-hidden="true"
-              />
+              <font-awesome-icon :icon="['fas', 'cubes']" />
             </span>
           </div>
           <div class="jm-kpi-value jm-mono">
             {{ highestTip > 0 ? highestTip.toLocaleString() : '—' }}
           </div>
           <div class="jm-kpi-foot">
-            <div class="d-flex align-items-center gap-1 flex-wrap">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
               <span
-                v-if="tipDelta !== null || staleNodeCount === 0"
-                class="jm-pill"
-                :class="!connected ? 'jm-pill-slate' : tipDelta === null ? 'jm-pill-slate' : tipDelta <= 2 ? 'jm-pill-emerald' : 'jm-pill-amber'"
+                v-if="tipDelta !== null && tipDelta > 2"
+                class="jm-pill jm-pill-amber"
               >
-                {{ tipDelta === null ? 'Awaiting telemetry' : !connected ? (tipDelta <= 2 ? 'Last tip in sync' : `Δ ${tipDelta} blocks`) : tipDelta <= 2 ? 'Nodes in sync' : `Δ ${tipDelta} blocks` }}
+                Out of Sync (<span class="jm-mono">Δ {{ tipDelta }}</span>)
+              </span>
+              <span
+                v-else-if="tipDelta !== null"
+                class="jm-text-emerald"
+              >
+                Nodes in sync
+              </span>
+              <span v-else-if="staleNodeCount === 0">
+                Awaiting telemetry
               </span>
               <span
                 v-if="staleNodeCount > 0"
                 class="jm-pill jm-pill-rose"
               >
-                {{ staleNodeCount }} Unreachable Node{{ staleNodeCount === 1 ? '' : 's' }}
+                <span class="jm-mono">{{ staleNodeCount }}</span> Offline
               </span>
             </div>
-            <span
-              v-if="!connected"
-              class="jm-pill jm-pill-slate jm-paused-badge"
-            >
-              Paused
-            </span>
-            <span
-              v-else-if="blockHeightSeries.length"
-              class="jm-mono"
-            >
-              {{ staleNodeCount > 0 ? `${latestBlockHeights.length} of ${blockHeightSeries.length} reporting` : `${latestBlockHeights.length} reporting` }}
+            <span v-if="blockHeightSeries.length">
+              <template v-if="staleNodeCount > 0">
+                <span class="jm-mono">{{ latestBlockHeights.length }}</span> of <span class="jm-mono">{{ blockHeightSeries.length }}</span> reporting
+              </template>
+              <template v-else>
+                <span class="jm-mono">{{ latestBlockHeights.length }}</span> reporting
+              </template>
             </span>
           </div>
         </div>
 
+        <!-- KES Key Readiness -->
         <div class="jm-card jm-kpi-card">
           <div class="jm-kpi-top">
             <span class="jm-kpi-label">KES Key Readiness</span>
             <span
-              class="jm-kpi-icon"
-              style="background: var(--jm-emerald-soft); color: var(--jm-emerald);"
+              class="jm-kpi-icon jm-kpi-icon--emerald"
+              aria-hidden="true"
             >
-              <font-awesome-icon
-                :icon="['fas', 'key']"
-                aria-hidden="true"
-              />
+              <font-awesome-icon :icon="['fas', 'key']" />
             </span>
           </div>
-          <div class="jm-kpi-value jm-mono">
+          <div class="jm-kpi-value">
             <template v-if="minKesDays !== null">
-              {{ minKesDays.toFixed(1) }} <span class="jm-kpi-unit">days min</span>
+              <span class="jm-mono">{{ minKesDays.toFixed(1) }}</span>
+              <span class="jm-kpi-unit"> days min</span>
             </template>
-            <template v-else>
-              —
-            </template>
+            <span
+              v-else
+              class="jm-mono"
+            >—</span>
           </div>
           <div class="jm-kpi-foot">
-            <div class="d-flex align-items-center gap-1 flex-wrap">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
               <span
+                v-if="kesStatus.isException"
                 class="jm-pill"
-                :class="!connected && kesStatusPill.cls === 'jm-pill-emerald' ? 'jm-pill-slate' : kesStatusPill.cls"
+                :class="kesStatus.cls"
               >
-                {{ kesStatusPill.label }}
+                {{ kesStatus.label }}
+              </span>
+              <span
+                v-else
+                :class="minKesDays !== null ? 'jm-text-emerald' : ''"
+              >
+                {{ kesStatus.label }}
               </span>
               <span
                 v-if="pendingRestartCount > 0"
                 class="jm-pill jm-pill-amber"
               >
-                {{ pendingRestartCount }} Pending Restart
+                <span class="jm-mono">{{ pendingRestartCount }}</span> Pending Restart
               </span>
             </div>
-            <span
-              v-if="!connected"
-              class="jm-pill jm-pill-slate jm-paused-badge"
-            >
-              Paused
-            </span>
-            <span
-              v-else-if="remainingKESSeriesCategoryLabels.length"
-              class="jm-mono"
-            >
-              {{ remainingKESSeriesCategoryLabels.length }} core tracked
+            <span v-if="remainingKESSeriesCategoryLabels.length">
+              <span class="jm-mono">{{ remainingKESSeriesCategoryLabels.length }}</span> Block Producer{{ remainingKESSeriesCategoryLabels.length === 1 ? '' : 's' }}
             </span>
           </div>
         </div>
 
+        <!-- Network Peers -->
         <div class="jm-card jm-kpi-card">
           <div class="jm-kpi-top">
             <span class="jm-kpi-label">Network Peers</span>
             <span
-              class="jm-kpi-icon"
-              style="background: var(--jm-amber-soft); color: var(--jm-amber);"
+              class="jm-kpi-icon jm-kpi-icon--amber"
+              aria-hidden="true"
             >
-              <font-awesome-icon
-                :icon="['fas', 'network-wired']"
-                aria-hidden="true"
-              />
+              <font-awesome-icon :icon="['fas', 'network-wired']" />
             </span>
           </div>
-          <div class="jm-kpi-value jm-mono">
-            {{ totalPeers }} <span class="jm-kpi-unit">connected</span>
+          <div class="jm-kpi-value">
+            <template v-if="hasPeerTelemetry">
+              <span class="jm-mono">{{ totalPeers }}</span>
+              <span class="jm-kpi-unit"> connected</span>
+            </template>
+            <span
+              v-else
+              class="jm-mono"
+            >—</span>
           </div>
           <div class="jm-kpi-foot">
-            <div class="d-flex gap-2 flex-wrap">
-              <span
-                class="jm-mono"
-                style="color: #7dd3fc;"
-              >↑ {{ totalOutgoingPeers }} Outgoing</span>
-              <span
-                class="jm-mono"
-                style="color: #6ee7b7;"
-              >↓ {{ totalIncomingPeers }} Incoming</span>
-            </div>
-            <span
-              v-if="!connected"
-              class="jm-pill jm-pill-slate jm-paused-badge"
+            <div
+              v-if="hasPeerTelemetry"
+              class="jm-kpi-breakdown"
             >
-              Paused
-            </span>
+              <span class="jm-text-cyan">
+                ↑ <span class="jm-mono">{{ totalOutgoingPeers }}</span> Outgoing
+              </span>
+              <span class="jm-text-emerald">
+                ↓ <span class="jm-mono">{{ totalIncomingPeers }}</span> Incoming
+              </span>
+            </div>
+            <span v-else>Awaiting telemetry</span>
           </div>
         </div>
       </div>
@@ -263,6 +264,7 @@
     <div class="jm-charts-grid">
       <NodeChart
         title="Block Height"
+        unit="Blocks"
         :series="blockHeightSeries"
         :colors="nodeColorMap"
         curve="stepline"
@@ -274,12 +276,14 @@
       />
       <NodeChart
         title="Outgoing Peers"
+        unit="Peers"
         :series="peersSeries"
         :colors="nodeColorMap"
         :min="0"
       />
       <NodeChart
         title="Incoming Peers"
+        unit="Peers"
         :series="incomingPeersSeries"
         :colors="nodeColorMap"
         :min="0"
@@ -287,6 +291,7 @@
       <div class="jm-chart-span-full">
         <NodeChart
           title="Transactions Processed"
+          unit="Transactions"
           :series="txsProcessedSeries"
           :colors="nodeColorMap"
         />
@@ -304,7 +309,6 @@ import StackedBarChart from '@/components/StackedBarChart.vue'
 
 const store = useJorManagerStore()
 const {
-  connected,
   nodes,
   peersSeries,
   incomingPeersSeries,
@@ -323,8 +327,10 @@ const {
 
 const ringCircumference = 2 * Math.PI * 76
 
+const hasEpochData = computed(() => epoch.value > 0 && epochLength.value > 0)
+
 const epochProgressPercent = computed(() => {
-  if (!epochLength.value || epochLength.value <= 0) return 0
+  if (!hasEpochData.value) return 0
   const ratio = Math.max(0, Math.min(1, slot.value / epochLength.value))
   return ratio * 100
 })
@@ -334,23 +340,23 @@ const ringDashOffset = computed(() => {
 })
 
 const epochRemainingClass = computed(() => {
+  if (!hasEpochData.value) return ''
   const epochTimeRemainingSecs = epochLength.value - slot.value
   const ratio = epochTimeRemainingSecs / epochLength.value
-  if (ratio > 0.4) return 'text-success'
-  if (ratio > 0.2) return 'text-warning'
-  return 'text-danger'
+  if (ratio <= 0.15) return 'jm-text-amber'
+  return 'jm-text-cyan'
 })
 
 const ringStartColor = computed(() => {
-  if (epochRemainingClass.value === 'text-danger') return '#f43f5e'
-  if (epochRemainingClass.value === 'text-warning') return '#f59e0b'
-  return '#38bdf8'
+  if (!hasEpochData.value) return 'var(--jm-cyan)'
+  const ratio = (epochLength.value - slot.value) / epochLength.value
+  return ratio <= 0.15 ? 'var(--jm-amber)' : 'var(--jm-cyan)'
 })
 
 const ringEndColor = computed(() => {
-  if (epochRemainingClass.value === 'text-danger') return '#fb7185'
-  if (epochRemainingClass.value === 'text-warning') return '#fbbf24'
-  return '#10b981'
+  if (!hasEpochData.value) return 'var(--jm-indigo)'
+  const ratio = (epochLength.value - slot.value) / epochLength.value
+  return ratio <= 0.15 ? 'var(--jm-amber-text)' : 'var(--jm-indigo)'
 })
 
 const epochTimeRemaining = computed(() => {
@@ -361,6 +367,10 @@ const epochTimeRemaining = computed(() => {
   const seconds = Math.floor(time % 60)
   return `${days}d ${hours}h ${minutes}m ${seconds}s`
 })
+
+const activeNodeCount = computed(() =>
+  nodes.value.filter(n => !n.isDeleted).length
+)
 
 const coreNodeCount = computed(() =>
   nodes.value.filter(n => n.type !== 'relay' && !n.isDeleted).length
@@ -441,12 +451,20 @@ const minKesDays = computed(() => {
   return totals.length ? Math.min(...totals) : null
 })
 
-const kesStatusPill = computed(() => {
-  if (minKesDays.value === null) return { cls: 'jm-pill-slate', label: 'No KES data yet' }
-  if (minKesDays.value <= 0) return { cls: 'jm-pill-rose', label: 'Expired — Rotate Now' }
-  if (minKesDays.value <= 5) return { cls: 'jm-pill-rose', label: 'Critical — Rotate Now' }
-  if (minKesDays.value <= 20) return { cls: 'jm-pill-amber', label: 'Warning — Rotate Soon' }
-  return { cls: 'jm-pill-emerald', label: 'All Keys Healthy' }
+const kesStatus = computed(() => {
+  if (minKesDays.value === null) {
+    return { cls: '', label: 'Awaiting telemetry', isException: false }
+  }
+  if (minKesDays.value <= 0) {
+    return { cls: 'jm-pill-rose', label: 'KES Expired', isException: true }
+  }
+  if (minKesDays.value <= 5) {
+    return { cls: 'jm-pill-rose', label: 'KES Expiring', isException: true }
+  }
+  if (minKesDays.value <= 20) {
+    return { cls: 'jm-pill-amber', label: 'KES Expiring Soon', isException: true }
+  }
+  return { cls: '', label: 'All keys healthy', isException: false }
 })
 
 function liveKesDaysForNodeName(nodeName: string): number | undefined {
@@ -482,6 +500,14 @@ const pendingRestartCount = computed(() => {
   }).length
 })
 
+const hasPeerTelemetry = computed(() =>
+  [...peersSeries.value, ...incomingPeersSeries.value].some(s => {
+    if (staleNodeNames.value.has(s.name)) return false
+    const val = s.data[s.data.length - 1]?.[1]
+    return typeof val === 'number' && Number.isFinite(val)
+  })
+)
+
 const totalOutgoingPeers = computed(() =>
   peersSeries.value.reduce((acc, s) => {
     if (staleNodeNames.value.has(s.name)) return acc
@@ -505,8 +531,8 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
 .jm-dash-hero {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
-  gap: 1.15rem;
-  margin-block-end: 1.15rem;
+  gap: 1rem;
+  margin-block-end: 1.5rem;
 }
 
 .jm-epoch-hero {
@@ -514,10 +540,10 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 1.35rem 1.25rem;
+  padding: 1.5rem 1.25rem;
   text-align: center;
   background:
-    radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.13), transparent 65%),
+    radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.12), transparent 65%),
     var(--jm-bg-surface);
 }
 
@@ -525,7 +551,7 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.45rem;
+  gap: 0.5rem;
   flex-wrap: wrap;
   font-size: 0.74rem;
   font-weight: 600;
@@ -547,7 +573,6 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
   width: 172px;
   height: 172px;
   transform: rotate(-90deg);
-  filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.2));
 }
 
 .jm-epoch-ring-center {
@@ -577,26 +602,46 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
 .jm-epoch-pct {
   font-size: 0.76rem;
   color: var(--jm-cyan);
-  margin-top: 0.15rem;
+  margin-top: 0.2rem;
   font-weight: 600;
 }
 
 .jm-epoch-countdown {
-  font-size: 1.22rem;
+  font-size: 1.2rem;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
 .jm-epoch-slot {
-  margin-top: 0.3rem;
-  font-size: 0.75rem;
+  margin-top: 0.35rem;
+  font-size: 0.78rem;
   color: var(--jm-text-secondary);
 }
 
 .jm-kpi-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.15rem;
+  gap: 1rem;
+}
+
+.jm-kpi-icon--cyan {
+  background: var(--jm-cyan-soft);
+  color: var(--jm-cyan);
+}
+
+.jm-kpi-icon--indigo {
+  background: var(--jm-indigo-soft);
+  color: var(--jm-indigo);
+}
+
+.jm-kpi-icon--emerald {
+  background: var(--jm-emerald-soft);
+  color: var(--jm-emerald);
+}
+
+.jm-kpi-icon--amber {
+  background: var(--jm-amber-soft);
+  color: var(--jm-amber);
 }
 
 .jm-kpi-unit {
@@ -605,10 +650,21 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
   color: var(--jm-text-secondary);
 }
 
+.jm-kpi-breakdown {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.jm-text-secondary {
+  color: var(--jm-text-secondary);
+}
+
 .jm-charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.15rem;
+  gap: 1rem;
 }
 
 .jm-chart-span-full {

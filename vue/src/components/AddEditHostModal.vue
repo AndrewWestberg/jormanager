@@ -3,21 +3,46 @@
     <BModal
       id="modal-edit-host"
       v-model="isVisible"
-      :title="formHost.id != null ? 'Host Details & Edit' : 'Add Host'"
+      :title="pendingAuth ? 'Authorize SSH host key change' : (formHost.id != null ? 'Edit host' : 'Add host')"
       size="lg"
       :no-close-on-backdrop="true"
-      :ok-title="isSaving ? 'Validating…' : 'Validate & Save'"
+      :no-close-on-esc="authBusy"
+      :no-header-close="authBusy"
+      :no-footer="Boolean(pendingAuth)"
+      :ok-title="isSaving ? 'Saving…' : 'Save host'"
       :ok-disabled="!store.connected || isSaving"
       @ok="handleSubmitAddHost"
+      @hidden="clearFormHost"
     >
+      <!-- Inline Spending-Password Step (no nested modal) -->
+      <SpendingPasswordStep
+        v-if="pendingAuth"
+        ref="authStepRef"
+        :action-label="pendingAuth.actionLabel"
+        :target-label="pendingAuth.targetLabel"
+        summary-label="SSH fingerprint"
+        :summary-value="pendingAuth.summaryValue"
+        summary-tone="amber"
+        :busy="authBusy"
+        :error-message="authErrorMessage"
+        :error-kind="authErrorKind"
+        cancel-label="Back"
+        :inline="true"
+        :show-header="false"
+        @submit="submitInlineFingerprintAuth"
+        @cancel="cancelInlineAuth"
+        @clear-validation-error="clearInlineValidationError"
+      />
+
       <BForm
+        v-else
         ref="editHostFormRef"
         @submit.stop.prevent="handleValidateAndSave"
       >
-        <div class="jm-sub-panel mb-3">
-          <h6 class="jm-sub-panel-title">
+        <div class="jm-modal-section mb-4">
+          <h2 class="jm-sub-panel-title">
             Connection
-          </h6>
+          </h2>
           <div class="row g-3">
             <div class="col-md-6">
               <BFormGroup
@@ -50,17 +75,30 @@
                 <BFormInput
                   id="hostname-input"
                   v-model="formHost.hostname"
-                  placeholder="e.g. 'server.mystakepool.io' or '192.168.0.77'"
+                  placeholder="e.g. server.mystakepool.io or 192.168.0.77"
                   class="jm-mono"
                   required
                 />
               </BFormGroup>
             </div>
             <div class="col-md-6">
-              <BFormGroup
-                :label="userFormLabel"
-                label-for="ssh-user-input"
-              >
+              <BFormGroup label-for="ssh-user-input">
+                <template #label>
+                  <span>{{ userFormLabel }}</span>
+                  <span
+                    v-if="!isFormRemote"
+                    v-b-tooltip.hover.top="'Systemd node services run under this local account.'"
+                    class="jm-help-tip"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Systemd node services run under this local account"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'circle-question']"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </template>
                 <BFormInput
                   id="ssh-user-input"
                   v-model="formHost.sshUser"
@@ -68,12 +106,6 @@
                   class="jm-mono"
                   required
                 />
-                <small
-                  v-if="!isFormRemote"
-                  class="text-secondary d-block mt-1"
-                >
-                  Systemd node services run under this local account.
-                </small>
               </BFormGroup>
             </div>
             <div
@@ -81,14 +113,14 @@
               class="col-md-6"
             >
               <BFormGroup
-                label="SSH Port"
+                label="SSH port"
                 label-for="ssh-port-input"
               >
                 <BFormInput
                   id="ssh-port-input"
                   v-model="formHost.sshPort"
                   type="number"
-                  placeholder="e.g. 22"
+                  placeholder="22"
                   class="jm-mono"
                   :required="isFormRemote"
                 />
@@ -99,7 +131,7 @@
               class="col-12"
             >
               <BFormGroup
-                label="SSH Key"
+                label="SSH key path"
                 label-for="ssh-key-input"
               >
                 <BFormInput
@@ -116,22 +148,30 @@
 
         <div
           v-if="isFormRemote"
-          class="jm-sub-panel mb-3"
+          class="jm-modal-section jm-section-divider mb-4"
           data-testid="modal-ssh-trust-panel"
         >
-          <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
-            <h6 class="jm-sub-panel-title mb-0">
-              SSH Host Key Trust (TOFU)
-            </h6>
+          <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+            <h2 class="jm-sub-panel-title mb-0">
+              SSH Host Key
+              <span
+                v-b-tooltip.hover.top="'JorManager records and verifies the host SHA256 SSH fingerprint in its database on initial connection.'"
+                class="jm-help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="JorManager records and verifies the host SHA256 SSH fingerprint on initial connection"
+              >
+                <font-awesome-icon
+                  :icon="['fas', 'circle-question']"
+                  aria-hidden="true"
+                />
+              </span>
+            </h2>
             <span
               v-if="formHost.id == null"
-              class="jm-pill jm-pill-cyan"
+              class="small text-secondary"
             >
-              <font-awesome-icon
-                :icon="['fas', 'shield-halved']"
-                aria-hidden="true"
-              />
-              Auto-Pin on First Connect
+              Recorded on first connect
             </span>
             <span
               v-else-if="activeMismatchFingerprint"
@@ -141,145 +181,119 @@
                 :icon="['fas', 'exclamation-triangle']"
                 aria-hidden="true"
               />
-              Key Mismatch — Blocked
+              Key Mismatch
             </span>
             <span
               v-else-if="activeSavedFingerprint"
-              class="jm-pill jm-pill-emerald"
+              class="small jm-text-emerald"
             >
-              <font-awesome-icon
-                :icon="['fas', 'shield-halved']"
-                aria-hidden="true"
-              />
-              Database-Pinned
+              Verified
             </span>
             <span
               v-else
               class="jm-pill jm-pill-amber"
             >
-              <font-awesome-icon
-                :icon="['fas', 'clock']"
-                aria-hidden="true"
-              />
-              Pending TOFU
+              Unverified
             </span>
           </div>
 
-          <p
-            v-if="formHost.id == null"
-            class="small text-secondary mb-0"
-          >
-            JorManager will retrieve and pin the server's <code class="jm-mono">SHA256</code> SSH host key fingerprint in the database during initial validation without relying on local OS <code class="jm-mono">known_hosts</code> files.
-          </p>
-
-          <div v-else>
+          <div v-if="formHost.id != null">
             <div
               v-if="activeMismatchFingerprint"
               class="jm-modal-mismatch-alert mb-3"
               role="alert"
               data-testid="modal-mismatch-warning"
             >
-              <div
-                class="small fw-semibold mb-2"
-                style="color: #ffe4e6;"
-              >
+              <div class="small fw-semibold mb-2 jm-mismatch-title">
                 <font-awesome-icon
                   :icon="['fas', 'exclamation-triangle']"
                   class="me-1"
                   aria-hidden="true"
                 />
-                Remote host presented an untrusted SSH key! Connections are blocked until verified.
+                Untrusted SSH host key presented. Connections are blocked until verified.
               </div>
               <div class="jm-modal-fp-grid mb-2">
                 <div class="jm-modal-fp-item">
-                  <span class="jm-modal-fp-label">Stored Fingerprint</span>
+                  <span class="jm-modal-fp-label">Stored fingerprint</span>
                   <code class="jm-mono jm-modal-fp-code">{{ activeSavedFingerprint || '—' }}</code>
                 </div>
                 <div class="jm-modal-fp-item mismatch">
-                  <span class="jm-modal-fp-label">Received Fingerprint</span>
+                  <span class="jm-modal-fp-label">Received fingerprint</span>
                   <code class="jm-mono jm-modal-fp-code">{{ activeMismatchFingerprint }}</code>
                 </div>
               </div>
-              <div class="d-flex align-items-center gap-2 flex-wrap">
+              <div class="jm-action-group">
                 <BButton
                   size="sm"
                   variant="outline-success"
                   type="button"
                   data-testid="modal-accept-key-btn"
                   :disabled="isUpdatingFingerprint"
-                  @click="requestModalFingerprintAction('accept', activeMismatchFingerprint)"
+                  @click="startInlineFingerprintAction('accept', activeMismatchFingerprint)"
                 >
                   <font-awesome-icon
                     :icon="['fas', 'check']"
-                    class="me-1"
                     aria-hidden="true"
                   />
-                  Accept New Key
+                  Accept new key
                 </BButton>
                 <BButton
                   size="sm"
-                  variant="outline-secondary"
+                  variant="secondary"
                   type="button"
                   data-testid="modal-reset-key-btn"
                   :disabled="isUpdatingFingerprint"
-                  @click="requestModalFingerprintAction('reset')"
+                  @click="startInlineFingerprintAction('reset')"
                 >
                   <font-awesome-icon
                     :icon="['fas', 'rotate']"
-                    class="me-1"
                     aria-hidden="true"
                   />
-                  Reset Fingerprint
+                  Reset fingerprint
                 </BButton>
               </div>
             </div>
 
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
-              <div
-                class="flex-grow-1"
-                style="min-width: 0;"
-              >
-                <label
-                  class="form-label mb-1"
-                  for="saved-ssh-fingerprint-display"
-                >Saved SSH Host Key Fingerprint</label>
-                <div class="input-group input-group-sm">
-                  <input
-                    id="saved-ssh-fingerprint-display"
-                    type="text"
-                    readonly
-                    class="form-control jm-mono"
-                    data-testid="saved-ssh-fingerprint-input"
-                    :value="activeSavedFingerprint || 'Not yet pinned — will record automatically on first SSH connection'"
-                  >
-                  <button
-                    v-if="activeSavedFingerprint"
-                    type="button"
-                    class="btn btn-outline-secondary"
-                    aria-label="Copy saved SSH fingerprint"
-                    @click="copySavedFingerprint"
-                  >
-                    <font-awesome-icon
-                      :icon="['fas', copied ? 'check' : 'copy']"
-                      aria-hidden="true"
-                    />
-                  </button>
-                  <button
-                    v-if="activeSavedFingerprint && !activeMismatchFingerprint"
-                    type="button"
-                    class="btn btn-outline-secondary"
-                    data-testid="modal-reset-pinned-btn"
-                    :disabled="isUpdatingFingerprint"
-                    @click="requestModalFingerprintAction('reset')"
-                  >
-                    <font-awesome-icon
-                      :icon="['fas', 'rotate']"
-                      class="me-1"
-                      aria-hidden="true"
-                    />
-                    Reset
-                  </button>
-                </div>
+            <div>
+              <label
+                class="form-label mb-1"
+                for="saved-ssh-fingerprint-display"
+              >Saved SSH host key fingerprint</label>
+              <div class="input-group input-group-sm">
+                <input
+                  id="saved-ssh-fingerprint-display"
+                  type="text"
+                  readonly
+                  class="form-control jm-mono"
+                  data-testid="saved-ssh-fingerprint-input"
+                  :value="activeSavedFingerprint || 'Recorded automatically on first SSH connection'"
+                >
+                <button
+                  v-if="activeSavedFingerprint"
+                  type="button"
+                  class="btn btn-secondary"
+                  aria-label="Copy saved SSH fingerprint"
+                  @click="copySavedFingerprint"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', copied ? 'check' : 'copy']"
+                    aria-hidden="true"
+                  />
+                </button>
+                <button
+                  v-if="activeSavedFingerprint && !activeMismatchFingerprint"
+                  type="button"
+                  class="btn btn-secondary"
+                  data-testid="modal-reset-pinned-btn"
+                  :disabled="isUpdatingFingerprint"
+                  @click="startInlineFingerprintAction('reset')"
+                >
+                  <font-awesome-icon
+                    :icon="['fas', 'rotate']"
+                    aria-hidden="true"
+                  />
+                  Reset key
+                </button>
               </div>
             </div>
 
@@ -290,7 +304,7 @@
                 data-testid="toggle-manual-fingerprint-btn"
                 @click="showManualFingerprint = !showManualFingerprint"
               >
-                {{ showManualFingerprint ? 'Hide manual fingerprint entry' : 'Set verified SHA256 fingerprint manually…' }}
+                {{ showManualFingerprint ? 'Hide manual fingerprint entry' : 'Set verified SHA256 fingerprint manually' }}
               </button>
               <div
                 v-if="showManualFingerprint"
@@ -308,23 +322,23 @@
                   type="button"
                   data-testid="save-manual-fingerprint-btn"
                   :disabled="isUpdatingFingerprint || !manualFingerprint.trim()"
-                  @click="requestModalFingerprintAction('update', manualFingerprint.trim())"
+                  @click="startInlineFingerprintAction('update', manualFingerprint.trim())"
                 >
-                  Update Key
+                  Update key
                 </BButton>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="jm-sub-panel">
-          <h6 class="jm-sub-panel-title">
+        <div class="jm-modal-section jm-section-divider">
+          <h2 class="jm-sub-panel-title">
             Cardano Binary &amp; Node Paths
-          </h6>
+          </h2>
           <div class="row g-3">
             <div class="col-12">
               <BFormGroup
-                label="cardano-cli Path"
+                label="Cardano CLI path"
                 label-for="cardano-cli-input"
               >
                 <BFormInput
@@ -338,7 +352,7 @@
             </div>
             <div class="col-12">
               <BFormGroup
-                label="cardano-node Path"
+                label="Cardano node path"
                 label-for="cardano-node-input"
               >
                 <BFormInput
@@ -352,7 +366,7 @@
             </div>
             <div class="col-12">
               <BFormGroup
-                label="Home Folder for Nodes"
+                label="Node home folder"
                 label-for="node-home-path-input"
               >
                 <BFormInput
@@ -385,24 +399,41 @@ import {
   type BvTriggerableEvent
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
-import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
+import {
+  classifyAuthorizationError,
+  type SpendingPasswordErrorKind
+} from '@/stores/spendingPasswordModal'
 import { useEventBus } from '@/composables/useEventBus'
 import { generateUUID } from '@/utils/filters'
+import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
 import type { Host } from '@/types'
-
-const MODAL_FINGERPRINT_CONFIRM_ACTION = 'modal-host-fingerprint-action'
 
 const store = useJorManagerStore()
 const { hosts, localUser, toastSuccess } = storeToRefs(store)
-const modalStore = useSpendingPasswordModalStore()
 const emitter = useEventBus()
 
 const editHostFormRef = ref<InstanceType<typeof BForm> | null>(null)
+const authStepRef = ref<InstanceType<typeof SpendingPasswordStep> | null>(null)
 const isVisible = ref(false)
 const isUpdatingFingerprint = ref(false)
 const copied = ref(false)
 const showManualFingerprint = ref(false)
 const manualFingerprint = ref('')
+
+interface PendingFingerprintAuth {
+  action: 'reset' | 'accept' | 'update'
+  fingerprint?: string | null
+  requestId: string
+  hostId: number
+  actionLabel: string
+  targetLabel: string
+  summaryValue: string
+}
+
+const pendingAuth = ref<PendingFingerprintAuth | null>(null)
+const authBusy = ref(false)
+const authErrorMessage = ref<string | null>(null)
+const authErrorKind = ref<SpendingPasswordErrorKind | null>(null)
 
 interface HostForm {
   id?: number
@@ -435,7 +466,7 @@ const formHost = ref<HostForm>({ ...defaultFormHost })
 const isSaving = ref(false)
 
 const isFormRemote = computed(() => formHost.value.type === 'remote')
-const userFormLabel = computed(() => isFormRemote.value ? 'SSH User' : 'Runtime User')
+const userFormLabel = computed(() => isFormRemote.value ? 'SSH user' : 'Runtime user')
 
 const liveHost = computed(() => {
   if (formHost.value.id == null) return null
@@ -450,12 +481,20 @@ const activeMismatchFingerprint = computed(
   () => liveHost.value?.sshMismatchFingerprint ?? formHost.value.sshMismatchFingerprint ?? null
 )
 
+function clearInlineAuth() {
+  pendingAuth.value = null
+  authBusy.value = false
+  authErrorMessage.value = null
+  authErrorKind.value = null
+}
+
 function clearFormHost() {
   formHost.value = { ...defaultFormHost }
   isSaving.value = false
   showManualFingerprint.value = false
   manualFingerprint.value = ''
   copied.value = false
+  clearInlineAuth()
 }
 
 function getFormElement(): HTMLFormElement | null {
@@ -525,51 +564,85 @@ async function copySavedFingerprint() {
 
 function modalFingerprintActionLabel(action: 'reset' | 'accept' | 'update'): string {
   switch (action) {
-    case 'accept': return 'Accept SSH Host Key'
-    case 'update': return 'Pin SSH Host Key'
-    case 'reset': return 'Reset SSH Host Key'
+    case 'accept': return 'Accept SSH host key'
+    case 'update': return 'Update SSH host key'
+    case 'reset': return 'Reset SSH host key'
   }
 }
 
-async function requestModalFingerprintAction(
+function startInlineFingerprintAction(
   action: 'reset' | 'accept' | 'update',
   fingerprint?: string | null
 ) {
   if (formHost.value.id == null) return
-  const hostId = formHost.value.id
-  const requestId = generateUUID()
   const currentFp = activeSavedFingerprint.value || activeMismatchFingerprint.value || 'SHA256 fingerprint'
   const summaryValue = action === 'reset'
-    ? `Clear ${currentFp} (re-pin via TOFU on next connect)`
+    ? `Clear ${currentFp} (re-verified on next connect)`
     : (fingerprint || 'SHA256 fingerprint')
-  await modalStore.requestConfirmation({
-    action: MODAL_FINGERPRINT_CONFIRM_ACTION,
+  authErrorMessage.value = null
+  authErrorKind.value = null
+  pendingAuth.value = {
+    action,
+    fingerprint,
+    requestId: generateUUID(),
+    hostId: formHost.value.id,
     actionLabel: modalFingerprintActionLabel(action),
     targetLabel: `${formHost.value.hostname}:${formHost.value.sshPort}`,
-    summaryLabel: 'SSH Fingerprint',
-    summaryValue,
-    summaryTone: 'amber',
-    onAuthorize: async (password) => {
-      isUpdatingFingerprint.value = true
-      try {
-        const result = await store.updateHostFingerprint(requestId, {
-          hostId,
-          action,
-          fingerprint,
-          spendingPassword: password
-        })
-        formHost.value.sshFingerprint = result.sshFingerprint
-        formHost.value.sshMismatchFingerprint = null
-        if (action === 'update') {
-          manualFingerprint.value = ''
-          showManualFingerprint.value = false
-        }
-        store.requestHosts()
-      } finally {
-        isUpdatingFingerprint.value = false
-      }
+    summaryValue
+  }
+}
+
+function cancelInlineAuth() {
+  if (authBusy.value) return
+  clearInlineAuth()
+}
+
+function clearInlineValidationError() {
+  if (authErrorKind.value === 'validation') {
+    authErrorMessage.value = null
+    authErrorKind.value = null
+  }
+}
+
+async function submitInlineFingerprintAuth(rawPassword: string) {
+  if (!pendingAuth.value || authBusy.value) return
+  if (rawPassword.trim().length === 0) {
+    authErrorKind.value = 'validation'
+    authErrorMessage.value = 'Enter your spending password to continue.'
+    authStepRef.value?.focusInput()
+    return
+  }
+
+  const req = pendingAuth.value
+  authBusy.value = true
+  isUpdatingFingerprint.value = true
+  authErrorMessage.value = null
+  authErrorKind.value = null
+
+  try {
+    const result = await store.updateHostFingerprint(req.requestId, {
+      hostId: req.hostId,
+      action: req.action,
+      fingerprint: req.fingerprint,
+      spendingPassword: rawPassword
+    })
+    formHost.value.sshFingerprint = result.sshFingerprint
+    formHost.value.sshMismatchFingerprint = null
+    if (req.action === 'update') {
+      manualFingerprint.value = ''
+      showManualFingerprint.value = false
     }
-  })
+    store.requestHosts()
+    clearInlineAuth()
+  } catch (error) {
+    const classified = classifyAuthorizationError(error, '')
+    authErrorKind.value = classified.kind
+    authErrorMessage.value = classified.message
+    authStepRef.value?.focusInput()
+  } finally {
+    authBusy.value = false
+    isUpdatingFingerprint.value = false
+  }
 }
 
 function handleValidateAndSave(event?: Event) {
@@ -657,7 +730,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  modalStore.cancelIfAction(MODAL_FINGERPRINT_CONFIRM_ACTION)
+  clearInlineAuth()
   emitter.off('edit-host')
   emitter.off('add-host')
 })
@@ -665,23 +738,25 @@ onUnmounted(() => {
 
 <style scoped>
 .jm-modal-mismatch-alert {
-  background: rgba(244, 63, 94, 0.12);
-  border: 1px solid rgba(244, 63, 94, 0.45);
+  background: var(--jm-rose-soft);
   border-radius: var(--jm-radius-sm);
-  padding: 0.85rem;
+  padding: 0.875rem;
+}
+
+.jm-mismatch-title {
+  color: var(--jm-rose-surface-text);
 }
 
 .jm-modal-fp-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.6rem;
+  gap: 0.625rem;
 }
 
 .jm-modal-fp-item {
   background: var(--jm-bg-input);
-  border: 1px solid var(--jm-border-subtle);
-  border-radius: 7px;
-  padding: 0.45rem 0.65rem;
+  border-radius: var(--jm-radius-sm);
+  padding: 0.5rem 0.75rem;
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
@@ -689,8 +764,7 @@ onUnmounted(() => {
 }
 
 .jm-modal-fp-item.mismatch {
-  border-color: rgba(244, 63, 94, 0.45);
-  background: rgba(244, 63, 94, 0.08);
+  background: rgba(244, 63, 94, 0.14);
 }
 
 .jm-modal-fp-label {
@@ -702,7 +776,7 @@ onUnmounted(() => {
 }
 
 .jm-modal-fp-item.mismatch .jm-modal-fp-label {
-  color: #fda4af;
+  color: var(--jm-rose-text);
 }
 
 .jm-modal-fp-code {

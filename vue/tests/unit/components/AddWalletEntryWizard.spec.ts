@@ -61,9 +61,9 @@ function setFileInput(wrapper: ReturnType<typeof mount>, selector: string, file:
 }
 
 function getCreateButton(wrapper: ReturnType<typeof mount>) {
-  const btn = wrapper.findAll('button').find(b => b.text().trim() === 'Create Wallet Entry')
+  const btn = wrapper.findAll('button').find(b => b.text().trim() === 'Add wallet')
   if (!btn) {
-    throw new Error('Create Wallet Entry button not found')
+    throw new Error('Add wallet button not found')
   }
   return btn
 }
@@ -80,7 +80,7 @@ describe('AddWalletEntryWizard.vue', () => {
     expect(store.toastError).toBeNull()
     expect(modalStore.isVisible).toBe(false)
 
-    const headerBackBtn = wrapper.findAll('button').find(b => b.text().includes('Back to Wallet'))!
+    const headerBackBtn = wrapper.findAll('button').find(b => b.text().includes('Back to wallet'))!
     const footerBackBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Back')!
 
     await headerBackBtn.trigger('click')
@@ -133,7 +133,7 @@ describe('AddWalletEntryWizard.vue', () => {
 
     expect(modalStore.isVisible).toBe(true)
     expect(modalStore.action).toBe('create-wallet')
-    expect(modalStore.actionLabel).toBe('Create Watch-Only Entry')
+    expect(modalStore.actionLabel).toBe('Add watch-only wallet')
     expect(modalStore.targetLabel).toBe('watch_addr')
     expect(modalStore.summaryLabel).toBe('Destination')
     expect(modalStore.summaryValue).toBe(
@@ -174,7 +174,7 @@ describe('AddWalletEntryWizard.vue', () => {
     await flushPromises()
 
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Create Stake Wallet')
+    expect(modalStore.actionLabel).toBe('Add stake wallet')
     expect(modalStore.summaryLabel).toBe('Staged Keys')
     expect(modalStore.summaryValue).toBe('Auto-generate payment & staking keypairs')
     expect(modalStore.preserveNote).toBe('')
@@ -193,7 +193,7 @@ describe('AddWalletEntryWizard.vue', () => {
     await getCreateButton(wrapper).trigger('click')
     await flushPromises()
 
-    expect(modalStore.actionLabel).toBe('Create Payment Wallet')
+    expect(modalStore.actionLabel).toBe('Add payment wallet')
     expect(modalStore.summaryValue).toBe('Auto-generate payment keypair')
 
     await expect(modalStore.submitPassword('gen-pass-123')).resolves.toBe(true)
@@ -255,7 +255,7 @@ describe('AddWalletEntryWizard.vue', () => {
     await flushPromises()
 
     expect(modalStore.isVisible).toBe(true)
-    expect(modalStore.actionLabel).toBe('Create Pledge Wallet')
+    expect(modalStore.actionLabel).toBe('Add pledge wallet')
     expect(modalStore.summaryValue).toBe('2 key files: owner.staking.skey, owner.staking.vkey')
     expect(modalStore.preserveNote).toBe('Your staged key files remain intact.')
 

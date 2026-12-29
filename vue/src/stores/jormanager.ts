@@ -271,12 +271,16 @@ interface JorManagerState {
 
   // Data
   hosts: Host[]
+  hostsLoading: boolean
   lastHostKeyMismatch: HostKeyMismatchAlert | null
   nodes: Node[]
+  nodesLoading: boolean
   topologySnapshots: NodeTopologySnapshot[]
   blocks: Block[]
+  blocksLoading: boolean
   files: FileOption[]
   walletItems: WalletItem[]
+  walletLoading: boolean
   walletSubmitting: boolean
   stakingSubmitting: boolean
   leiosStatus: unknown | null
@@ -349,12 +353,16 @@ export const useJorManagerStore = defineStore('jormanager', {
 
     // Data
     hosts: [],
+    hostsLoading: false,
     lastHostKeyMismatch: null,
     nodes: [],
+    nodesLoading: false,
     topologySnapshots: [],
     blocks: [],
+    blocksLoading: false,
     files: [],
     walletItems: [],
+    walletLoading: false,
     walletSubmitting: false,
     stakingSubmitting: false,
     leiosStatus: null,
@@ -623,6 +631,10 @@ export const useJorManagerStore = defineStore('jormanager', {
         this.stompClient = null
         this.connected = false
         this.connectionState = 'offline'
+        this.hostsLoading = false
+        this.nodesLoading = false
+        this.blocksLoading = false
+        this.walletLoading = false
 
         if (this.walletSubmitting || this.stakingSubmitting) {
           this.walletSubmitting = false
@@ -875,7 +887,7 @@ export const useJorManagerStore = defineStore('jormanager', {
             if (!message.exception?.requestId || message.exception.requestId === this.requestFeesUUID) {
               this.requestFeesUUID = ''
             }
-            this.toastError = { title: 'CalculateFee Error', message: message.exception?.message || 'Could not calculate fee' }
+            this.toastError = { title: 'Fee Calculation Error', message: message.exception?.message || 'Could not calculate fee' }
           }
           break
         }
@@ -885,6 +897,7 @@ export const useJorManagerStore = defineStore('jormanager', {
           }
           break
         case 'blocks':
+          this.blocksLoading = false
           if (Array.isArray(message.data)) {
             this.setBlocks(message.data as Block[])
           }
@@ -895,6 +908,7 @@ export const useJorManagerStore = defineStore('jormanager', {
           }
           break
         case 'hosts':
+          this.hostsLoading = false
           if (Array.isArray(message.data)) {
             this.hosts = message.data as Host[]
           }
@@ -918,6 +932,7 @@ export const useJorManagerStore = defineStore('jormanager', {
           break
         }
         case 'nodes':
+          this.nodesLoading = false
           if (Array.isArray(message.data)) {
             const nextNodes = message.data as Node[]
             const leios = this.leiosStatus as LeiosStatusValue | null
@@ -1006,6 +1021,7 @@ export const useJorManagerStore = defineStore('jormanager', {
           }
           break
         case 'wallet': {
+          this.walletLoading = false
           if (!Array.isArray(message.data)) {
             this.toastError = { title: 'Wallet unavailable', message: message.exception?.message || 'Could not load wallet' }
             break
@@ -1062,7 +1078,7 @@ export const useJorManagerStore = defineStore('jormanager', {
             this.settleLegacyRequest('createwalletentry', { data: reply })
           } else {
             const errMessage = message.exception?.message || 'Operation failed'
-            this.toastError = { title: 'WalletEntry Save Error', message: errMessage }
+            this.toastError = { title: 'Save Wallet Error', message: errMessage }
             this.settleLegacyRequest('createwalletentry', { error: errMessage, code: message.exception?.code })
           }
           break
@@ -1079,14 +1095,14 @@ export const useJorManagerStore = defineStore('jormanager', {
             this.settleLegacyRequest('deletewalletentry', { data: reply })
           } else {
             const errMessage = message.exception?.message || 'Operation failed'
-            this.toastError = { title: 'Delete WalletEntry Error', message: errMessage }
+            this.toastError = { title: 'Delete Wallet Error', message: errMessage }
             this.settleLegacyRequest('deletewalletentry', { error: errMessage, code: message.exception?.code })
           }
           break
         }
         case 'restartnode':
           if (message.data) {
-            this.toastSuccess = { title: 'Node Restart...', message: message.data as string }
+            this.toastSuccess = { title: 'Node Restarting', message: message.data as string }
           } else {
             this.toastError = { title: 'Restart Node Error', message: message.exception!.message }
           }
@@ -1094,7 +1110,7 @@ export const useJorManagerStore = defineStore('jormanager', {
         case 'rotatekes': {
           if (message.data) {
             const reply = String(message.data)
-            this.toastSuccess = { title: 'Rotate KES...', message: reply }
+            this.toastSuccess = { title: 'KES Key Rotated', message: reply }
             this.settleLegacyRequest('rotatekes', { data: reply })
           } else {
             const errMessage = message.exception?.message || 'Operation failed'
@@ -1105,7 +1121,7 @@ export const useJorManagerStore = defineStore('jormanager', {
         }
         case 'updatenodecolor':
           if (message.data) {
-            this.toastSuccess = { title: 'Update Color...', message: message.data as string }
+            this.toastSuccess = { title: 'Node Color Updated', message: message.data as string }
           } else {
             this.toastError = { title: 'Update Color Error', message: message.exception!.message }
           }
@@ -1113,11 +1129,11 @@ export const useJorManagerStore = defineStore('jormanager', {
         case 'leaderlogs': {
           if (message.data) {
             const reply = String(message.data)
-            this.toastSuccess = { title: 'Leader Logs', message: reply }
+            this.toastSuccess = { title: 'Block Schedule', message: reply }
             this.settleLegacyRequest('leaderlogs', { data: reply })
           } else {
             const errMessage = message.exception?.message || 'Operation failed'
-            this.toastError = { title: 'Leader Logs Error', message: errMessage }
+            this.toastError = { title: 'Block Schedule Error', message: errMessage }
             this.settleLegacyRequest('leaderlogs', { error: errMessage, code: message.exception?.code })
           }
           break
@@ -1588,6 +1604,9 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     requestHosts() {
+      if (this.stompClient?.connected && this.hosts.length === 0) {
+        this.hostsLoading = true
+      }
       this.sendMessage('/jormanager/hosts')
     },
 
@@ -1596,6 +1615,9 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     requestNodes() {
+      if (this.stompClient?.connected && this.nodes.length === 0) {
+        this.nodesLoading = true
+      }
       this.sendMessage('/jormanager/nodes')
     },
 
@@ -1653,6 +1675,9 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     requestBlocks() {
+      if (this.stompClient?.connected && this.blocks.length === 0) {
+        this.blocksLoading = true
+      }
       this.sendMessage('/jormanager/blocks')
     },
 
@@ -1678,6 +1703,9 @@ export const useJorManagerStore = defineStore('jormanager', {
     },
 
     fetchWalletItems() {
+      if (this.stompClient?.connected && this.walletItems.length === 0) {
+        this.walletLoading = true
+      }
       this.sendMessage('/jormanager/wallet')
     },
 
