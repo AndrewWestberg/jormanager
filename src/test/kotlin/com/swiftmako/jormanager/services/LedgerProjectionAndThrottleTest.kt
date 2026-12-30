@@ -353,15 +353,20 @@ class LedgerProjectionAndThrottleTest {
                 }
                 normalized.contains("FROM ledger_utxos", ignoreCase = true) -> {
                     val network = params[1] as String
+                    val requestedHashes = params.entries
+                        .filter { it.key >= 2 && it.value is ByteArray }
+                        .map { (it.value as ByteArray).toHexString() }
+                        .toSet()
                     val requestedAddresses = params.entries
-                        .filter { it.key >= 2 }
+                        .filter { it.key >= 2 && it.value is String }
                         .map { it.value as String }
                         .toSet()
                     utxoRows
                         .filter {
                             it.network == network &&
                                 it.spendingInclusionId == null &&
-                                it.address in requestedAddresses
+                                it.address in requestedAddresses &&
+                                (requestedHashes.isEmpty() || LedgerRepository.addressHash(it.address).toHexString() in requestedHashes)
                         }.map { row ->
                             columns.map { col ->
                                 when (col) {
@@ -960,6 +965,7 @@ class LedgerProjectionAndThrottleTest {
             val byAddress = LedgerRepository.queryUtxos(network, walletAddresses.toSet())
             assertEquals(2, store.statements.size, "Expected 2 SQL statements instead of 501: ${store.statements}")
             assertTrue(store.statements[0].contains("FROM \"ledger_utxos\"", ignoreCase = true) || store.statements[0].contains("FROM ledger_utxos", ignoreCase = true))
+            assertTrue(store.statements[0].contains("address_hash", ignoreCase = true))
             assertTrue(store.statements[1].contains("FROM \"ledger_utxo_assets\"", ignoreCase = true) || store.statements[1].contains("FROM ledger_utxo_assets", ignoreCase = true))
             assertTrue(store.statements[1].contains("IN (", ignoreCase = true))
             assertTrue(store.statements[1].contains("ORDER BY", ignoreCase = true))

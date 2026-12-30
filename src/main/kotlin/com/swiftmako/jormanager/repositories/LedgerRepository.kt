@@ -16,6 +16,7 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.security.MessageDigest
 import java.sql.Connection
 import technology.westberg.kotlinx.cbor.model.CborDataItem
 
@@ -80,6 +81,7 @@ object LedgerRepository {
         return transaction {
             val utxoRows =
                 addresses.chunked(MAX_IN_LIST_PARAMS).flatMap { chunk ->
+                    val hashes = chunk.map(::addressHash)
                     (LedgerUtxosTable innerJoin LedgerTable)
                         .select(
                             LedgerUtxosTable.id,
@@ -88,8 +90,8 @@ object LedgerRepository {
                             LedgerUtxosTable.txIx,
                             LedgerUtxosTable.lovelace,
                         ).where {
-                            (LedgerUtxosTable.networkKey eq network) and (LedgerTable.address inList chunk) and
-                                LedgerUtxosTable.spendingInclusionId.isNull()
+                            (LedgerUtxosTable.networkKey eq network) and (LedgerTable.addressHash inList hashes) and
+                                (LedgerTable.address inList chunk) and LedgerUtxosTable.spendingInclusionId.isNull()
                         }.toList()
                 }
             if (utxoRows.isEmpty()) return@transaction emptyMap()
@@ -266,7 +268,8 @@ object LedgerRepository {
         bytes: ByteArray,
         address: String = addressText(bytes)
     ): Long {
-        selectAddressId(address)?.let { return it }
+        val hash = addressHash(address)
+        selectAddressId(address, hash)?.let { return it }
         LedgerTable.insertIgnore {
             it[LedgerTable.address] = address
             it[stakeAddress] = if (bytes.size == 57 && (bytes[0].toInt() and 0xf0) < 0x40) {
@@ -276,13 +279,16 @@ object LedgerRepository {
                 null
             }
         }
-        return requireNotNull(selectAddressId(address)) { "Failed to resolve ledger id for address $address" }
+        return requireNotNull(selectAddressId(address, hash)) { "Failed to resolve ledger id for address $address" }
     }
 
-    private fun selectAddressId(address: String): Long? {
+    private fun selectAddressId(
+        address: String,
+        hash: ByteArray = addressHash(address),
+    ): Long? {
         val baseQuery = LedgerTable
             .select(LedgerTable.id)
-            .where { LedgerTable.address eq address }
+            .where { (LedgerTable.addressHash eq hash) and (LedgerTable.address eq address) }
         val vendor = TransactionManager.current().db.vendor
         val lockedQuery = if (vendor.equals("postgresql", ignoreCase = true)) {
             baseQuery.forUpdate(ForUpdateOption.PostgreSQL.ForKeyShare)
@@ -893,6 +899,8 @@ object LedgerRepository {
             LedgerUtxosTable.deleteWhere { (networkKey eq network) and (outputOccurrenceId inList chunk) }
         }
     }
+
+    internal fun addressHash(address: String): ByteArray = MessageDigest.getInstance("SHA-256").digest(address.toByteArray(Charsets.UTF_8))
 
     internal fun addressText(address: ByteArray): String {
         require(address.isNotEmpty()) { "Empty output address" }

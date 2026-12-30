@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="058-ledger-address-hash-index" author="jormanager">
+        <sql splitStatements="true"><![CDATA[
+DROP INDEX IF EXISTS idx_ledger_address;
+ALTER TABLE ledger
+    ADD COLUMN IF NOT EXISTS address_hash bytea;
+UPDATE ledger
+SET address_hash = sha256(convert_to(address, 'UTF8'))
+WHERE address_hash IS NULL;
+ALTER TABLE ledger
+    ALTER COLUMN address_hash SET NOT NULL;
+ALTER TABLE ledger
+    DROP CONSTRAINT IF EXISTS chk_ledger_address_hash_len,
+    ADD CONSTRAINT chk_ledger_address_hash_len CHECK (octet_length(address_hash) = 32);
+        ]]></sql>
+        <sql splitStatements="false"><![CDATA[
+CREATE OR REPLACE FUNCTION ledger_set_address_hash()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.address_hash := sha256(convert_to(NEW.address, 'UTF8'));
+    RETURN NEW;
+END;
+$$;
+        ]]></sql>
+        <sql splitStatements="true"><![CDATA[
+DROP TRIGGER IF EXISTS trg_ledger_set_address_hash ON ledger;
+CREATE TRIGGER trg_ledger_set_address_hash
+    BEFORE INSERT OR UPDATE OF address ON ledger
+    FOR EACH ROW
+    EXECUTE FUNCTION ledger_set_address_hash();
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_address_hash ON ledger (address_hash);
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

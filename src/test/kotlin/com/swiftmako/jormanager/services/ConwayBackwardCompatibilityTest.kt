@@ -984,6 +984,50 @@ class ConwayBackwardCompatibilityTest {
     }
 
     @Test
+    fun `Liquibase changelog 058 replaces ledger address btree index with SHA-256 address_hash unique index`() {
+        val accessor = ClassLoaderResourceAccessor()
+        val database =
+            DatabaseFactory.getInstance().findCorrectDatabaseImplementation(
+                OfflineConnection("offline:postgresql", accessor),
+            )
+        val master =
+            ChangeLogParserFactory
+                .getInstance()
+                .getParser("db/liquibase-changelog.xml", accessor)
+                .parse("db/liquibase-changelog.xml", ChangeLogParameters(database), accessor)
+
+        val paths = master.changeSets.map { it.filePath }
+        val idx057 = paths.indexOfFirst { it.endsWith("057-node-public-address.xml") }
+        val idx058 = paths.indexOfFirst { it.endsWith("058-ledger-address-hash-index.xml") }
+        assertTrue(idx057 >= 0)
+        assertTrue(idx058 > idx057)
+
+        val sql058 =
+            master.changeSets[idx058]
+                .changes
+                .flatMap { SqlGeneratorFactory.getInstance().generateSql(it, database).map { s -> s.toSql() } }
+                .joinToString("\n")
+        assertThat(sql058).contains("DROP INDEX IF EXISTS idx_ledger_address")
+        assertThat(sql058).contains("ADD COLUMN IF NOT EXISTS address_hash bytea")
+        assertThat(sql058).contains("sha256(convert_to(address, 'UTF8'))")
+        assertThat(sql058).contains("CREATE OR REPLACE FUNCTION ledger_set_address_hash()")
+        assertThat(sql058).contains("CREATE TRIGGER trg_ledger_set_address_hash")
+        assertThat(sql058).contains("CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_address_hash ON ledger (address_hash)")
+    }
+
+    @Test
+    fun `LedgerRepository addressHash produces 32-byte SHA-256 digest even for oversized Byron addresses`() {
+        assertThat(LedgerRepository.addressHash("abc").toHexString())
+            .isEqualTo("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        val oversizedByronBytes = ByteArray(8_000) { i -> if (i == 0) 0x82.toByte() else ((i * 31) and 0xff).toByte() }
+        val oversizedByronText = LedgerRepository.addressText(oversizedByronBytes)
+        assertThat(oversizedByronText.length).isGreaterThan(8_191)
+        val hash = LedgerRepository.addressHash(oversizedByronText)
+        assertThat(hash).hasLength(32)
+        assertThat(LedgerRepository.addressHash(oversizedByronText).contentEquals(hash)).isTrue()
+    }
+
+    @Test
     fun `QueryTip tolerates explicit JSON nulls during Origin and Byron sync`() {
         val mapper = JorManagerJackson.createJsonMapper()
         val originTip = mapper.readValue("""{"block":null,"epoch":null,"era":null,"hash":null,"slot":null}""", com.swiftmako.jormanager.model.QueryTip::class.java)

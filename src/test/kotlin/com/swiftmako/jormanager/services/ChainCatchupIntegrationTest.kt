@@ -1310,4 +1310,77 @@ class ChainCatchupIntegrationTest {
                 TransactionManager.closeAndUnregister(recordingDb)
             }
         }
+
+    @Test
+    fun oversizedByronAddressAdoptsDeduplicatesAndQueriesViaAddressHashIndex() =
+        database { source, coordinator, _ ->
+            val oversizedByronBytes = ByteArray(8_000) { i -> if (i == 0) 0x82.toByte() else ((i * 37 + 13) and 0xff).toByte() }
+            val oversizedAddress = LedgerRepository.addressText(oversizedByronBytes)
+            assertTrue(oversizedAddress.length > 8_191, "Expected base58 address > 8191 bytes, got ${oversizedAddress.length}")
+
+            val seeds = listOf(CatchupFixtures.seed(1), CatchupFixtures.seed(2))
+            val tx1 = CatchupFixtures.transaction(
+                listOf(CatchupFixtures.input(seeds[0].txId)),
+                outputs = listOf(CatchupFixtures.output(address = oversizedByronBytes, coin = 4_800_000)),
+            )
+            val tx2 = CatchupFixtures.transaction(
+                listOf(CatchupFixtures.input(seeds[1].txId)),
+                outputs = listOf(CatchupFixtures.output(address = oversizedByronBytes, coin = 5_800_000)),
+            )
+            val b1 = CatchupFixtures.block(7, 1, transactions = listOf(tx1))
+            val b2 = CatchupFixtures.block(7, 2, previous = CatchupFixtures.blockHash(b1), transactions = listOf(tx2))
+            val fixture = CatchupFixtures.Replay("oversized-byron-address", 7, listOf(b1, b2), seeds)
+
+            val gen = prepare(coordinator, fixture)
+            val d1 = LedgerBlockDecoder.decode(7, b1)
+            val d2 = LedgerBlockDecoder.decode(7, b2)
+            coordinator.adopt(fixture.network, gen, 7, d1, ChainPoint("1", requireNotNull(d1.headerDetails).headerHash.toHexString()))
+            coordinator.adopt(fixture.network, gen, 7, d2, ChainPoint("2", requireNotNull(d2.headerDetails).headerHash.toHexString()))
+
+            val ledgerRows = query(
+                source,
+                "SELECT encode(address_hash, 'hex'), length(address)::text FROM ledger WHERE address_hash = decode(?, 'hex')",
+                LedgerRepository.addressHash(oversizedAddress).toHexString(),
+            )
+            assertEquals(1, ledgerRows.size, "Expected oversized Byron address to deduplicate into a single ledger row")
+            assertEquals(LedgerRepository.addressHash(oversizedAddress).toHexString(), ledgerRows.single()[0])
+            assertEquals(oversizedAddress.length.toString(), ledgerRows.single()[1])
+
+            val utxos = LedgerRepository.queryUtxos(fixture.network, setOf(oversizedAddress))
+            assertEquals(setOf(oversizedAddress), utxos.keys)
+            assertEquals(
+                listOf(4_800_000.toBigInteger(), 5_800_000.toBigInteger()),
+                utxos.getValue(oversizedAddress).map { it.lovelace }.sorted(),
+            )
+
+            // Verify raw INSERT and UPDATE triggers maintain address_hash for legacy/manual SQL callers
+            val updatedAddress = "updated-" + oversizedAddress
+            source.connection.use { conn ->
+                val rawId = conn.prepareStatement("INSERT INTO ledger (id, address, stake_address) VALUES (nextval('hibernate_sequence'), ?, NULL) RETURNING id").use { ps ->
+                    ps.setString(1, "raw-trigger-test-address")
+                    ps.executeQuery().use { rs ->
+                        assertTrue(rs.next())
+                        rs.getLong(1)
+                    }
+                }
+                conn.prepareStatement("UPDATE ledger SET address = ? WHERE id = ?").use { ps ->
+                    ps.setString(1, updatedAddress)
+                    ps.setLong(2, rawId)
+                    assertEquals(1, ps.executeUpdate())
+                }
+                conn.commit()
+            }
+            val updatedHash = source.connection.use { conn ->
+                conn.prepareStatement("SELECT encode(address_hash, 'hex') FROM ledger WHERE address_hash = decode(?, 'hex') AND address = ?").use { ps ->
+                    ps.setString(1, LedgerRepository.addressHash(updatedAddress).toHexString())
+                    ps.setString(2, updatedAddress)
+                    ps.executeQuery().use { rs ->
+                        val rows = mutableListOf<String>()
+                        while (rs.next()) rows += rs.getString(1)
+                        rows
+                    }
+                }
+            }
+            assertEquals(listOf(LedgerRepository.addressHash(updatedAddress).toHexString()), updatedHash)
+        }
 }
