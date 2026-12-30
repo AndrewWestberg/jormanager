@@ -92,7 +92,10 @@
           </div>
           <div class="jm-sub-panel jm-tx-stat">
             <span class="jm-kpi-label">Remaining change</span>
-            <span class="jm-mono fw-bold jm-text-emerald">{{ formatAda(calculateSpent(paymentEntries.length).remaining.ada || 0n) }}</span>
+            <span
+              class="jm-mono fw-bold"
+              :class="remainingChangeClass"
+            >{{ formatAda(remainingChangeAda) }}</span>
           </div>
         </div>
 
@@ -240,72 +243,90 @@
               </div>
             </div>
 
-            <div
-              class="accordion"
-              role="tablist"
-            >
+            <div class="jm-accordion-stack">
               <BCard
                 v-for="(toAccount, index) in isDefragment ? [] : formSendAda.toAccounts"
                 :key="index"
                 no-body
                 class="mb-3 jm-accordion-card"
+                :class="{
+                  'jm-accordion-card-invalid': entryHeaderStatus(index, toAccount) === 'invalid',
+                  'jm-accordion-card-open': openIndex === index
+                }"
               >
                 <BCardHeader
                   tag="header"
-                  class="p-0"
-                  role="tab"
+                  class="p-0 jm-accordion-header"
                 >
-                  <div class="d-flex align-items-center gap-2">
-                    <BButton
-                      :variant="headerVariant(index, toAccount)"
-                      class="text-start d-flex align-items-center justify-content-between flex-grow-1 p-2 px-3 text-wrap"
-                      @click="toggleAccordion(index)"
-                    >
-                      <div class="d-flex align-items-center flex-wrap gap-3 me-3 small">
+                  <button
+                    type="button"
+                    class="jm-accordion-trigger"
+                    :aria-expanded="openIndex === index"
+                    :aria-controls="'accordion-' + index"
+                    @click="toggleAccordion(index)"
+                  >
+                    <div class="jm-accordion-summary">
+                      <div class="jm-accordion-primary">
+                        <font-awesome-icon
+                          :icon="entryStatusIcon(index, toAccount)"
+                          :class="entryStatusIconClass(index, toAccount)"
+                          aria-hidden="true"
+                        />
+                        <span class="jm-accordion-title">{{ recipientSummaryLabel(index, toAccount) }}</span>
+                        <span
+                          v-if="entryAllocationLabel(index, toAccount)"
+                          class="jm-mono jm-accordion-allocation"
+                        >{{ entryAllocationLabel(index, toAccount) }}</span>
                         <span
                           v-if="feePayerId === toAccount.account && toAccount.destination === 'account'"
                           class="jm-pill jm-pill-cyan"
                         >Fee payer</span>
+                        <span
+                          v-if="entryHeaderStatus(index, toAccount) === 'invalid'"
+                          class="jm-accordion-error-label"
+                        >Needs attention</span>
+                      </div>
+                      <div class="jm-accordion-meta">
                         <span>Available <strong class="jm-mono">{{ entryAvailableLabel(index, toAccount.currency) }}</strong></span>
                         <span>Remaining <strong class="jm-mono">{{ entryRemainingLabel(index, toAccount.currency) }}</strong></span>
                       </div>
-                      <font-awesome-icon
-                        :icon="['fas', 'chevron-down']"
-                        class="transition-transform"
-                        :class="{ 'rotate-180': openIndex === index }"
-                        aria-hidden="true"
-                      />
-                    </BButton>
-                    <button
-                      v-if="index > 0"
-                      type="button"
-                      class="jm-icon-btn rose me-2"
-                      aria-label="Remove payment entry"
-                      title="Remove recipient"
-                      @click.stop="removePaymentEntry(index)"
-                    >
-                      <font-awesome-icon
-                        :icon="['fas', 'times']"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </div>
+                    </div>
+                    <font-awesome-icon
+                      :icon="['fas', 'chevron-down']"
+                      class="jm-accordion-chevron transition-transform"
+                      :class="{ 'rotate-180': openIndex === index }"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    v-if="index > 0"
+                    type="button"
+                    class="jm-accordion-remove"
+                    :aria-label="`Remove recipient ${index + 1}`"
+                    :title="`Remove recipient ${index + 1}`"
+                    @click.stop="removePaymentEntry(index)"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'times']"
+                      aria-hidden="true"
+                    />
+                  </button>
                 </BCardHeader>
                 <BCollapse
                   :id="'accordion-' + index"
                   :model-value="openIndex === index"
-                  role="tabpanel"
                 >
                   <BCardBody>
                     <BFormGroup
                       label="Currency"
+                      :label-for="`send-currency-${index}`"
                       label-cols-md="3"
                       label-align-md="end"
                       class="mb-3"
                     >
                       <BFormSelect
+                        :id="`send-currency-${index}`"
                         v-model="toAccount.currency"
-                        :state="currencyState(toAccount.currency)"
                         :options="currencyOptions"
                         @change="onCurrencyChange(toAccount)"
                       />
@@ -319,7 +340,6 @@
                     >
                       <BFormRadioGroup
                         v-model="toAccount.destination"
-                        :state="destinationState(toAccount.destination)"
                         class="pt-2"
                         @change="onDestinationChange(toAccount)"
                       >
@@ -337,15 +357,19 @@
 
                     <BFormGroup
                       v-show="toAccount.destination === 'account'"
-                      label="To Account"
+                      label="To account"
+                      :label-for="`send-account-${index}`"
                       label-cols-md="3"
                       label-align-md="end"
                       class="mb-3"
                     >
                       <BFormSelect
+                        :id="`send-account-${index}`"
                         v-model="toAccount.account"
-                        :state="accountState(toAccount)"
+                        :state="accountValidationState(index, toAccount)"
                         :options="paymentOptions"
+                        @change="markFieldTouched(index, 'account')"
+                        @blur="markFieldTouched(index, 'account')"
                       >
                         <template #first>
                           <BFormSelectOption
@@ -356,60 +380,82 @@
                           </BFormSelectOption>
                         </template>
                       </BFormSelect>
+                      <BFormInvalidFeedback>Select a destination account.</BFormInvalidFeedback>
                     </BFormGroup>
 
                     <BFormGroup
                       v-show="toAccount.destination === 'address'"
-                      label="To Address"
+                      label="To address"
+                      :label-for="`send-address-${index}`"
                       label-cols-md="3"
                       label-align-md="end"
                       class="mb-3"
                     >
                       <BFormInput
+                        :id="`send-address-${index}`"
                         v-model.trim="toAccount.address"
-                        :state="addressState(toAccount)"
+                        :state="addressValidationState(index, toAccount)"
                         placeholder="e.g. addr1v805z8cn8z...xrrqj4t30l"
                         class="jm-mono"
+                        autocorrect="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        @blur="markFieldTouched(index, 'address')"
                       />
                       <BFormInvalidFeedback>Enter a valid wallet address.</BFormInvalidFeedback>
                     </BFormGroup>
 
                     <BFormGroup
-                      label="Entry Type"
+                      label="Entry type"
                       label-cols-md="3"
                       label-align-md="end"
                       class="mb-3"
                     >
                       <BFormRadioGroup
                         v-model="toAccount.type"
-                        :state="typeState(toAccount.type)"
+                        :state="typeValidationState(index, toAccount)"
                         class="pt-2"
-                        @change="onTypeChange(toAccount)"
+                        @change="onTypeChange(index, toAccount)"
                       >
                         <BFormRadio
                           value="amount"
                           class="me-3"
                         >
-                          <font-awesome-icon :icon="['fas', 'weight-hanging']" />&nbsp;Amount
+                          <font-awesome-icon
+                            :icon="['fas', 'weight-hanging']"
+                            class="me-1 jm-text-cyan"
+                            aria-hidden="true"
+                          />Amount
                         </BFormRadio>
                         <BFormRadio value="percent">
-                          <font-awesome-icon :icon="['fas', 'balance-scale-right']" />&nbsp;Percent
+                          <font-awesome-icon
+                            :icon="['fas', 'balance-scale-right']"
+                            class="me-1 jm-text-cyan"
+                            aria-hidden="true"
+                          />Percent
                         </BFormRadio>
                       </BFormRadioGroup>
+                      <BFormInvalidFeedback :state="typeValidationState(index, toAccount)">
+                        Select amount or percent.
+                      </BFormInvalidFeedback>
                     </BFormGroup>
 
                     <BFormGroup
                       v-show="toAccount.type === 'amount'"
                       label="Amount"
+                      :label-for="`send-amount-${index}`"
                       label-cols-md="3"
                       label-align-md="end"
                       class="mb-3"
                     >
                       <BFormInput
+                        :id="`send-amount-${index}`"
                         v-model.trim="toAccount.amount"
-                        :state="amountState(index, toAccount.amount, toAccount.currency)"
+                        :state="amountValidationState(index, toAccount)"
                         :placeholder="amountPlaceholder(toAccount.currency)"
                         class="jm-mono"
+                        inputmode="decimal"
+                        @blur="markFieldTouched(index, 'amount')"
                       />
                       <BFormInvalidFeedback>
                         Enter an amount between {{ minAmountLabel(toAccount.currency) }} and {{ amountRemainingLabel(index, toAccount.currency) }}
@@ -419,21 +465,30 @@
                     <BFormGroup
                       v-show="toAccount.type === 'percent'"
                       label="Percent"
+                      :label-for="`send-percent-${index}`"
                       label-cols-md="3"
                       label-align-md="end"
-                      class="mb-3"
+                      class="mb-0"
                     >
-                      <BFormInput
-                        v-model="toAccount.percent"
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="1"
-                        :state="percentState(index, toAccount.percent, toAccount.currency)"
-                      />
-                      <p class="text-center jm-mono mt-2 mb-0">
-                        {{ percentLabel(index, toAccount.percent, toAccount.currency) }}
-                      </p>
+                      <div class="jm-percent-control">
+                        <BFormInput
+                          :id="`send-percent-${index}`"
+                          v-model="toAccount.percent"
+                          type="range"
+                          min="0"
+                          max="100"
+                          step="1"
+                          :style="{ '--jm-range-progress': `${toAccount.percent}%` }"
+                          :state="percentValidationState(index, toAccount)"
+                          @change="markFieldTouched(index, 'percent')"
+                        />
+                        <span class="jm-mono jm-percent-readout">
+                          {{ percentLabel(index, toAccount.percent, toAccount.currency) }}
+                        </span>
+                      </div>
+                      <BFormInvalidFeedback :state="percentValidationState(index, toAccount)">
+                        {{ percentInvalidMessage(index, toAccount) }}
+                      </BFormInvalidFeedback>
                     </BFormGroup>
                   </BCardBody>
                 </BCollapse>
@@ -442,44 +497,81 @@
               <!-- Metadata Card -->
               <BCard
                 no-body
-                class="mb-1"
+                class="mb-1 jm-accordion-card"
+                :class="{
+                  'jm-accordion-card-invalid': metadataHeaderStatus === 'invalid',
+                  'jm-accordion-card-open': metadataOpen
+                }"
               >
                 <BCardHeader
                   tag="header"
-                  class="p-1"
-                  role="tab"
+                  class="p-0 jm-accordion-header"
                 >
-                  <BButton
-                    :variant="metadataState ? 'outline-success' : 'outline-danger'"
-                    class="text-start d-flex align-items-center justify-content-between w-100 p-2 px-3"
+                  <button
+                    type="button"
+                    class="jm-accordion-trigger"
+                    :aria-expanded="metadataOpen"
+                    aria-controls="accordion-metadata"
                     @click="toggleMetadata"
                   >
-                    <span>Transaction Metadata (Optional JSON)</span>
+                    <div class="jm-accordion-summary">
+                      <div class="jm-accordion-primary">
+                        <font-awesome-icon
+                          v-if="metadataHeaderStatus === 'valid'"
+                          :icon="['fas', 'check-circle']"
+                          class="jm-text-emerald"
+                          aria-hidden="true"
+                        />
+                        <font-awesome-icon
+                          v-else-if="metadataHeaderStatus === 'invalid'"
+                          :icon="['fas', 'exclamation-triangle']"
+                          class="jm-text-rose"
+                          aria-hidden="true"
+                        />
+                        <span class="jm-accordion-title">Transaction metadata (optional JSON)</span>
+                        <span
+                          v-if="metadataHeaderStatus === 'invalid'"
+                          class="jm-accordion-error-label"
+                        >Invalid JSON</span>
+                      </div>
+                      <div
+                        v-if="metadataHeaderStatus === 'valid'"
+                        class="jm-accordion-meta"
+                      >
+                        <span class="jm-text-emerald">JSON added</span>
+                      </div>
+                    </div>
                     <font-awesome-icon
                       :icon="['fas', 'chevron-down']"
-                      class="transition-transform"
+                      class="jm-accordion-chevron transition-transform"
                       :class="{ 'rotate-180': metadataOpen }"
+                      aria-hidden="true"
                     />
-                  </BButton>
+                  </button>
                 </BCardHeader>
                 <BCollapse
                   id="accordion-metadata"
                   v-model="metadataOpen"
-                  role="tabpanel"
                 >
                   <BCardBody>
                     <BFormGroup
                       label="Metadata"
+                      label-for="send-metadata"
                       label-cols-md="3"
                       label-align-md="end"
                       class="mb-0"
                     >
                       <BFormTextarea
+                        id="send-metadata"
                         v-model="formSendAda.metadata"
-                        :state="metadataState"
+                        :state="metadataValidationState"
                         rows="5"
                         class="jm-mono"
+                        autocorrect="off"
+                        autocapitalize="none"
+                        spellcheck="false"
                         :placeholder="metadataPlaceholder"
+                        @blur="metadataTouched = true"
                       />
                       <BFormInvalidFeedback>{{ metadataError }}</BFormInvalidFeedback>
                     </BFormGroup>
@@ -643,7 +735,19 @@ function clearSendValidationError() {
 
 function reviewSend() {
   if (reviewing.value || !store.connected || !sourcesReady.value || !feeReady.value) return
-  if (!metadataState.value || (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))) {
+  const firstInvalidIndex = isDefragment.value
+    ? -1
+    : paymentEntries.value.findIndex((entry, index) => !isEntryValid(index, entry))
+  if (!metadataState.value || firstInvalidIndex !== -1) {
+    submitAttempted.value = true
+    if (firstInvalidIndex !== -1) {
+      openIndex.value = firstInvalidIndex
+      metadataOpen.value = false
+    } else if (!metadataState.value) {
+      metadataTouched.value = true
+      openIndex.value = -1
+      metadataOpen.value = true
+    }
     reviewError.value = 'Complete all payment entries and correct any invalid metadata.'
     return
   }
@@ -675,7 +779,7 @@ async function submitInlineSendAuth(rawPassword: string) {
     !feeReady.value ||
     store.responseFeesUUID !== expectedFeesUUID ||
     !metadataState.value ||
-    (!isDefragment.value && paymentEntries.value.some((entry, index) => headerVariant(index, entry) !== 'success'))
+    (!isDefragment.value && paymentEntries.value.some((entry, index) => !isEntryValid(index, entry)))
   ) {
     reviewError.value = 'Transaction fee quote or wallet balances changed; go back to review and submit again.'
     sendAuthErrorKind.value = 'server'
@@ -843,14 +947,48 @@ const metadataValidation = computed<{ valid: boolean; error: string | null }>(()
 const metadataState = computed(() => metadataValidation.value.valid)
 const metadataError = computed(() => metadataValidation.value.error)
 
+type TouchedField = 'account' | 'address' | 'type' | 'amount' | 'percent'
+
 const openIndex = ref<number>(0)
 const metadataOpen = ref(false)
+const submitAttempted = ref(false)
+const metadataTouched = ref(false)
+const touchedEntries = ref<Array<Partial<Record<TouchedField, boolean>>>>([{}])
+
+const remainingChangeAda = computed(() => calculateSpent(paymentEntries.value.length).remaining.ada || 0n)
+const remainingChangeClass = computed(() => remainingChangeAda.value < 0n ? 'jm-text-rose' : 'jm-text-emerald')
+
+const metadataHasContent = computed(() => Boolean(formSendAda.value.metadata && formSendAda.value.metadata.trim().length > 0))
+const metadataValidationState = computed<boolean | null>(() => {
+  if (!metadataHasContent.value) return null
+  if (metadataState.value) return null
+  return (metadataTouched.value || submitAttempted.value) ? false : null
+})
+const metadataHeaderStatus = computed<'empty' | 'valid' | 'invalid'>(() => {
+  if (!metadataHasContent.value) return 'empty'
+  if (metadataState.value) return 'valid'
+  return (metadataTouched.value || submitAttempted.value) ? 'invalid' : 'empty'
+})
+
+function markFieldTouched(index: number, field: TouchedField) {
+  while (touchedEntries.value.length <= index) {
+    touchedEntries.value.push({})
+  }
+  touchedEntries.value[index][field] = true
+}
+
+function isFieldTouched(index: number, field: TouchedField): boolean {
+  return Boolean(touchedEntries.value[index]?.[field])
+}
 
 function clearFormSendAda() {
   pendingSendAuth.value = null
   sendAuthError.value = null
   sendAuthErrorKind.value = null
   reviewError.value = ''
+  submitAttempted.value = false
+  metadataTouched.value = false
+  touchedEntries.value = [{}]
   formSendAda.value = {
     fromId: null,
     fromIds: [],
@@ -903,6 +1041,7 @@ function showMultiClaimModal(items: WalletItem[]) {
 
 function addPaymentEntry() {
   formSendAda.value.toAccounts.push(createEmptyToAccount())
+  touchedEntries.value.push({})
   openIndex.value = formSendAda.value.toAccounts.length - 1
   metadataOpen.value = false
 }
@@ -923,6 +1062,7 @@ function toggleMetadata() {
 
 function removePaymentEntry(index: number) {
   formSendAda.value.toAccounts.splice(index, 1)
+  touchedEntries.value.splice(index, 1)
   if (openIndex.value === index) {
     openIndex.value = -1
   } else if (openIndex.value > index) {
@@ -982,6 +1122,35 @@ function percentState(index: number, percent: number, currency: string): boolean
   return null
 }
 
+function accountValidationState(index: number, toAccount: ToAccount): boolean | null {
+  if (toAccount.destination !== 'account') return null
+  if (accountState(toAccount)) return null
+  return (submitAttempted.value || isFieldTouched(index, 'account')) ? false : null
+}
+
+function addressValidationState(index: number, toAccount: ToAccount): boolean | null {
+  if (toAccount.destination !== 'address') return null
+  if (addressState(toAccount) === true) return null
+  return (submitAttempted.value || isFieldTouched(index, 'address')) ? false : null
+}
+
+function typeValidationState(index: number, toAccount: ToAccount): boolean | null {
+  if (typeState(toAccount.type)) return null
+  return (submitAttempted.value || isFieldTouched(index, 'type')) ? false : null
+}
+
+function amountValidationState(index: number, toAccount: ToAccount): boolean | null {
+  if (toAccount.type !== 'amount') return null
+  if (amountState(index, toAccount.amount, toAccount.currency) === true) return null
+  return (submitAttempted.value || isFieldTouched(index, 'amount')) ? false : null
+}
+
+function percentValidationState(index: number, toAccount: ToAccount): boolean | null {
+  if (toAccount.type !== 'percent') return null
+  if (percentState(index, toAccount.percent, toAccount.currency) === true) return null
+  return (submitAttempted.value || isFieldTouched(index, 'percent')) ? false : null
+}
+
 function parseAmount(amount: string | null, currency: string): bigint | null {
   if (!amount) return null
   const match = currency === 'ada' ? /^(\d+)(?:\.(\d{1,6}))?$/.exec(amount.trim()) : /^(\d+)$/.exec(amount.trim())
@@ -991,15 +1160,72 @@ function parseAmount(amount: string | null, currency: string): bigint | null {
     : BigInt(match[1])
 }
 
-function headerVariant(_index: number, toAccount: ToAccount): 'success' | 'danger' {
-  const isValid = currencyState(toAccount.currency) &&
+function isEntryValid(index: number, toAccount: ToAccount): boolean {
+  return Boolean(
+    currencyState(toAccount.currency) &&
     destinationState(toAccount.destination) &&
     (toAccount.destination === 'account' ? accountState(toAccount) : true) &&
     (toAccount.destination === 'address' ? addressState(toAccount) : true) &&
     typeState(toAccount.type) &&
-    (toAccount.type === 'amount' ? amountState(_index, toAccount.amount, toAccount.currency) : true) &&
-    (toAccount.type === 'percent' ? percentState(_index, toAccount.percent, toAccount.currency) : true)
-  return isValid ? 'success' : 'danger'
+    (toAccount.type === 'amount' ? amountState(index, toAccount.amount, toAccount.currency) : true) &&
+    (toAccount.type === 'percent' ? percentState(index, toAccount.percent, toAccount.currency) : true)
+  )
+}
+
+function entryHasActiveError(index: number, toAccount: ToAccount): boolean {
+  return accountValidationState(index, toAccount) === false ||
+    addressValidationState(index, toAccount) === false ||
+    typeValidationState(index, toAccount) === false ||
+    amountValidationState(index, toAccount) === false ||
+    percentValidationState(index, toAccount) === false
+}
+
+function entryHeaderStatus(index: number, toAccount: ToAccount): 'valid' | 'invalid' | 'incomplete' {
+  if (isEntryValid(index, toAccount)) return 'valid'
+  if (submitAttempted.value || entryHasActiveError(index, toAccount)) return 'invalid'
+  return 'incomplete'
+}
+
+function entryStatusIcon(index: number, toAccount: ToAccount): [string, string] {
+  const status = entryHeaderStatus(index, toAccount)
+  if (status === 'valid') return ['fas', 'check-circle']
+  if (status === 'invalid') return ['fas', 'exclamation-triangle']
+  return ['fas', 'circle']
+}
+
+function entryStatusIconClass(index: number, toAccount: ToAccount): string {
+  const status = entryHeaderStatus(index, toAccount)
+  if (status === 'valid') return 'jm-text-emerald'
+  if (status === 'invalid') return 'jm-text-rose'
+  return 'jm-accordion-status-idle'
+}
+
+function recipientSummaryLabel(index: number, toAccount: ToAccount): string {
+  if (toAccount.destination === 'account' && toAccount.account != null) {
+    return walletItems.value.find(item => item.id === toAccount.account)?.name || `Account #${toAccount.account}`
+  }
+  if (toAccount.destination === 'address' && toAccount.address.trim()) {
+    const addr = toAccount.address.trim()
+    return addr.length > 20 ? `${addr.slice(0, 12)}…${addr.slice(-6)}` : addr
+  }
+  return `Recipient ${index + 1}`
+}
+
+function currencyDisplayLabel(currency: string): string {
+  if (currency === 'ada') return 'ADA'
+  return currencyOptions.value.find(option => option.value === currency)?.text || currency
+}
+
+function entryAllocationLabel(index: number, toAccount: ToAccount): string | null {
+  const allocated = calculateSpent(index + 1).amount[toAccount.currency] || 0n
+  if (allocated <= 0n) return null
+  const formatted = toAccount.currency === 'ada'
+    ? formatAda(allocated)
+    : `${allocated} ${currencyDisplayLabel(toAccount.currency)}`
+  if (toAccount.type === 'percent' && toAccount.percent > 0) {
+    return `${toAccount.percent}% (${formatted})`
+  }
+  return formatted
 }
 
 function entryAvailableLabel(index: number, currency: string): string {
@@ -1031,6 +1257,17 @@ function percentLabel(index: number, percent: number, currency: string): string 
   return `${percent}% - ${formatted}`
 }
 
+function percentInvalidMessage(index: number, toAccount: ToAccount): string {
+  if (!Number.isInteger(Number(toAccount.percent)) || toAccount.percent <= 0) {
+    return 'Choose a percentage greater than 0%.'
+  }
+  const available = calculateSpent(index).remaining[toAccount.currency] || 0n
+  if (available <= 0n) {
+    return 'No remaining balance is available for this recipient.'
+  }
+  return 'Allocated percentage exceeds the remaining balance.'
+}
+
 function onCurrencyChange(toAccount: ToAccount) {
   toAccount.amount = null
   toAccount.percent = 0
@@ -1045,7 +1282,8 @@ function onDestinationChange(toAccount: ToAccount) {
   }
 }
 
-function onTypeChange(toAccount: ToAccount) {
+function onTypeChange(index: number, toAccount: ToAccount) {
+  markFieldTouched(index, 'type')
   if (toAccount.type === 'amount') {
     toAccount.percent = 0
   } else {
@@ -1195,6 +1433,175 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 0.2rem;
   padding: 0.75rem 0.95rem;
+}
+
+.jm-accordion-card {
+  border-radius: var(--jm-radius-md);
+  border: 1px solid var(--jm-border-subtle);
+  background-color: var(--jm-bg-surface);
+  box-shadow: none;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.jm-accordion-card-invalid {
+  border-color: var(--jm-border-rose);
+}
+
+.jm-accordion-header {
+  display: flex;
+  align-items: stretch;
+  background-color: var(--jm-bg-elevated);
+  border-bottom: 0;
+  border-radius: 0;
+}
+
+.jm-accordion-card-open > .jm-accordion-header {
+  border-bottom: 1px solid var(--jm-border-subtle);
+}
+
+.jm-accordion-trigger {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 0;
+  background: transparent;
+  color: var(--jm-text-primary);
+  font-family: var(--jm-font-sans);
+  font-size: 0.875rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.jm-accordion-trigger:hover {
+  background-color: var(--jm-bg-hover);
+}
+
+.jm-accordion-trigger:focus-visible {
+  outline: 2px solid var(--jm-cyan);
+  outline-offset: -2px;
+}
+
+.jm-accordion-summary {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.jm-accordion-primary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.65rem;
+  min-width: 0;
+}
+
+.jm-accordion-title {
+  font-weight: 600;
+  color: var(--jm-text-primary);
+}
+
+.jm-accordion-allocation {
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--jm-text-slate);
+}
+
+.jm-accordion-error-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--jm-rose-text);
+}
+
+.jm-accordion-status-idle {
+  font-size: 0.55rem;
+  color: var(--jm-text-muted);
+}
+
+.jm-accordion-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  font-size: 0.8rem;
+  color: var(--jm-text-secondary);
+}
+
+.jm-accordion-meta strong {
+  color: var(--jm-text-slate);
+  font-weight: 600;
+}
+
+.jm-accordion-chevron {
+  flex-shrink: 0;
+  color: var(--jm-text-secondary);
+  font-size: 0.82rem;
+}
+
+.jm-accordion-remove {
+  appearance: none;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  min-width: 42px;
+  padding: 0 0.75rem;
+  border: 0;
+  border-inline-start: 1px solid var(--jm-border-subtle);
+  background: transparent;
+  color: var(--jm-rose-text);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.jm-accordion-remove:hover {
+  background-color: var(--jm-rose-soft);
+  color: var(--jm-rose-surface-text);
+}
+
+.jm-accordion-remove:focus-visible {
+  outline: 2px solid var(--jm-cyan);
+  outline-offset: -2px;
+}
+
+.jm-percent-control {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding-top: 0.35rem;
+}
+
+.jm-percent-control :deep(.form-range) {
+  flex: 1 1 auto;
+}
+
+.jm-percent-readout {
+  flex: 0 0 auto;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--jm-text-primary);
+  white-space: nowrap;
+}
+
+@media (max-width: 576px) {
+  .jm-percent-control {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+  }
+
+  .jm-percent-readout {
+    text-align: end;
+  }
 }
 
 .jm-budget-progress {

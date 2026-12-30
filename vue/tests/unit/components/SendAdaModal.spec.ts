@@ -64,14 +64,26 @@ describe('send form fees', () => {
     const c = await setup()
     const validAddr = `addr1${'q'.repeat(53)}`
 
-    const entryHeader = c.modal.querySelector('header.card-header.p-0[role="tab"]')
-    const metadataHeader = c.modal.querySelector('header.card-header.p-1[role="tab"]')
-    expect(entryHeader).not.toBeNull()
-    expect(metadataHeader).not.toBeNull()
+    const headers = c.modal.querySelectorAll('header.card-header.p-0.jm-accordion-header')
+    const entryHeader = headers[0] as HTMLElement | undefined
+    const metadataHeader = headers[1] as HTMLElement | undefined
+    expect(entryHeader).toBeDefined()
+    expect(metadataHeader).toBeDefined()
     expect(c.modal.querySelector('[header-tag]')).toBeNull()
     expect(c.modal.querySelector('[block]')).toBeNull()
     expect(c.modal.querySelector('[accordion]')).toBeNull()
     expect(c.modal.querySelector('[trim]')).toBeNull()
+    expect(c.modal.querySelector('[role="tab"]')).toBeNull()
+    expect(c.modal.querySelector('header.card-header.p-1')).toBeNull()
+    expect(c.modal.querySelectorAll('.is-valid')).toHaveLength(0)
+    expect(c.modal.querySelectorAll('.is-invalid')).toHaveLength(0)
+
+    const entryTrigger = entryHeader!.querySelector('button.jm-accordion-trigger') as HTMLButtonElement
+    const metadataTrigger = metadataHeader!.querySelector('button.jm-accordion-trigger') as HTMLButtonElement
+    expect(entryTrigger.getAttribute('aria-expanded')).toBe('true')
+    expect(entryTrigger.getAttribute('aria-controls')).toBe('accordion-0')
+    expect(metadataTrigger.getAttribute('aria-expanded')).toBe('false')
+    expect(metadataTrigger.getAttribute('aria-controls')).toBe('accordion-metadata')
 
     expect(c.modal.querySelectorAll('.text-md-end').length).toBeGreaterThanOrEqual(9)
     expect(c.modal.querySelectorAll('.text-md-right')).toHaveLength(0)
@@ -85,14 +97,18 @@ describe('send form fees', () => {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
       await flushPromises()
     }
-    ;(metadataHeader!.querySelector('button') as HTMLButtonElement).click()
+    metadataTrigger.click()
     await flushCollapseFrame()
     expect(metadataCollapse.style.display).not.toBe('none')
     expect(entryCollapse.style.display).toBe('none')
-    ;(entryHeader!.querySelector('button') as HTMLButtonElement).click()
+    expect(metadataTrigger.getAttribute('aria-expanded')).toBe('true')
+    expect(entryTrigger.getAttribute('aria-expanded')).toBe('false')
+    entryTrigger.click()
     await flushCollapseFrame()
     expect(entryCollapse.style.display).not.toBe('none')
     expect(metadataCollapse.style.display).toBe('none')
+    expect(entryTrigger.getAttribute('aria-expanded')).toBe('true')
+    expect(metadataTrigger.getAttribute('aria-expanded')).toBe('false')
 
     ;(c.modal.querySelector('input[value="address"]') as HTMLInputElement).click()
     ;(c.modal.querySelector('input[value="amount"]') as HTMLInputElement).click()
@@ -107,6 +123,9 @@ describe('send form fees', () => {
 
     expect(addrInput.value).toBe(validAddr)
     expect(amtInput.value).toBe('12.5')
+    expect(c.modal.querySelectorAll('.is-valid')).toHaveLength(0)
+    expect(c.modal.querySelectorAll('.is-invalid')).toHaveLength(0)
+    expect(entryTrigger.textContent).toContain('₳12.500000')
     expect(c.send).toHaveBeenLastCalledWith('/jormanager/calculatefee', expect.objectContaining({
       toAccounts: [expect.objectContaining({ address: validAddr, amount: '12500000' })]
     }))
@@ -193,6 +212,11 @@ describe('send form fees', () => {
     c.fee()
     await nextTick()
     expect(c.modal.textContent).toContain('Fee payer')
+    const headerSummary = c.modal.querySelector('.jm-accordion-trigger')?.textContent ?? ''
+    expect(headerSummary).toContain('Destination')
+    expect(headerSummary).toContain('100% (₳12.000000)')
+    expect(headerSummary).toContain('Fee payer')
+    expect(c.modal.querySelector('.jm-accordion-trigger.btn-success')).toBeNull()
     c.button().click()
     await nextTick()
     expect(c.modal.querySelector('[data-testid="spending-password-action"]')?.textContent?.trim()).toBe('Claim rewards')
