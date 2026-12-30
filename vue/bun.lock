@@ -14,7 +14,7 @@
         "@vue/devtools-api": "^8.2.1",
         "apexcharts": "^8.10.1",
         "bootstrap": "^5.3.9",
-        "bootstrap-vue-next": "^1.5.0",
+        "bootstrap-vue-next": "^1.5.1",
         "bs58check": "^4.0.0",
         "elkjs": "^0.12.2",
         "json-bigint": "^1.0.0",
@@ -321,7 +321,7 @@
 
     "bootstrap": ["bootstrap@5.3.9", "", { "peerDependencies": { "@popperjs/core": "^2.11.8" } }, "sha512-20cU0rcfw8WdxtVbmfU+xT2EjvVTw9Ror/h1Qvd7DXCujRg8OO9mdBCsmTHdJFf3BuadmBNJtgIuUXsBqSkk/w=="],
 
-    "bootstrap-vue-next": ["bootstrap-vue-next@1.5.0", "", { "dependencies": { "@floating-ui/core": "^1.8.0", "@floating-ui/vue": "^2.0.1", "@vueuse/core": "~14.2.1", "@vueuse/integrations": "^14.4.0", "focus-trap": "^8.2.2", "reka-ui": "^2.10.3" }, "peerDependencies": { "@internationalized/date": "*", "bootstrap": "^5.3.0", "vue": "^3.5.13", "vue-router": "*" }, "optionalPeers": ["@internationalized/date", "vue-router"] }, "sha512-HFeDdNj3aXUPwJzaQaO/8I28qA+Sw2PpHmZra+oXXmlwmOKmteMB2WSygYHL9J+1r6VSsmI9Yr2iZBwmUhWTEw=="],
+    "bootstrap-vue-next": ["bootstrap-vue-next@1.5.1", "", { "dependencies": { "@floating-ui/core": "^1.8.0", "@floating-ui/vue": "^2.0.1", "@vueuse/core": "~14.2.1", "@vueuse/integrations": "^14.4.0", "focus-trap": "^8.2.2", "reka-ui": "^2.10.3" }, "peerDependencies": { "@internationalized/date": "*", "bootstrap": "^5.3.0", "vue": "^3.5.13", "vue-router": "*" }, "optionalPeers": ["@internationalized/date", "vue-router"] }, "sha512-m88YWTegEYxOoE/bMvy3ZSSS7v71Oc5OITrMEfOyg2lBDnC4EJSvwMRf24oOrkGmgcj7PmPz0vg1pQmp/q7T8Q=="],
 
     "brace-expansion": ["brace-expansion@5.1.0", "", { "dependencies": { "balanced-match": "^4.0.2" } }, "sha512-aa11Dv491GKnYqxaul3aRJ0szew7yMJMfZPnqD44NjGrZXoj62l41OEDDpdpC4eE2P88vBFfLuSyRhpG91NUvg=="],
 
@@ -709,7 +709,7 @@
 
     "vue-component-type-helpers": ["vue-component-type-helpers@3.3.14", "", {}, "sha512-Pq3+OnbCiPCHk0R7KSZrx+j/XXaUn2kSQ1epxq60w8CPbByLjC1EJgV51n4WY851sTXUVzsNMuitywdkdVyKjA=="],
 
-    "vue-demi": ["vue-demi@0.14.10", "", { "peerDependencies": { "@vue/composition-api": "^1.0.0-rc.1", "vue": "^3.0.0-0 || ^2.6.0" }, "optionalPeers": ["@vue/composition-api"], "hasInstallScript": true, "bin": { "vue-demi-fix": "bin/vue-demi-fix.js", "vue-demi-switch": "bin/vue-demi-switch.js" } }, "sha512-nMZBOwuzabUO0nLgIcc6rycZEebF6eeUfaiQx9+WSk8e29IbLvPU9feI6tqW4kTo3hvoYAJkMh8n8D0fuISphg=="],
+    "vue-demi": ["vue-demi@0.14.10", "", { "peerDependencies": { "@vue/composition-api": "^1.0.0-rc.1", "vue": "^3.0.0-0 || ^2.6.0" }, "optionalPeers": ["@vue/composition-api"], "bin": { "vue-demi-fix": "bin/vue-demi-fix.js", "vue-demi-switch": "bin/vue-demi-switch.js" } }, "sha512-nMZBOwuzabUO0nLgIcc6rycZEebF6eeUfaiQx9+WSk8e29IbLvPU9feI6tqW4kTo3hvoYAJkMh8n8D0fuISphg=="],
 
     "vue-eslint-parser": ["vue-eslint-parser@10.4.2", "", { "dependencies": { "debug": "^4.4.0", "eslint-scope": "^8.2.0 || ^9.0.0", "eslint-visitor-keys": "^4.2.0 || ^5.0.0", "espree": "^10.3.0 || ^11.0.0", "esquery": "^1.6.0", "semver": "^7.6.3" }, "peerDependencies": { "eslint": "^8.57.0 || ^9.0.0 || ^10.0.0" } }, "sha512-WMpzulb50kb6snghzoGzS++62wcOszAk/piYcnvzdStM8Wni/BmogYltpoOFv2eK9hDbXxvwFQgnwZGpAoUfpA=="],
 
