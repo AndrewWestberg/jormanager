@@ -478,6 +478,18 @@ class ChainSyncResponsivenessTest {
                                     }
                                     null
                                 }
+                                "adoptBatch" -> {
+                                    @Suppress("UNCHECKED_CAST")
+                                    val items = call.arguments[2] as List<ChainIngestionCoordinator.PendingBlock>
+                                    items.forEach { block ->
+                                        val p = block.expectedPoint
+                                        adopted.add(p)
+                                        if (p.hash == F.blockHash(forkB3).toHexString() || p.hash == F.blockHash(forkB4).toHexString()) {
+                                            forkBDone.countDown()
+                                        }
+                                    }
+                                    null
+                                }
                                 else -> null
                             }
                         }
@@ -1156,9 +1168,19 @@ class ChainSyncResponsivenessTest {
                         mock(
                             ChainIngestionCoordinator::class.java,
                             org.mockito.Mockito.withSettings().defaultAnswer { call ->
-                                if (call.method.name == "adopt") {
-                                    adopted.add(call.arguments[4] as ChainPoint)
-                                    done.countDown()
+                                when (call.method.name) {
+                                    "adopt" -> {
+                                        adopted.add(call.arguments[4] as ChainPoint)
+                                        done.countDown()
+                                    }
+                                    "adoptBatch" -> {
+                                        @Suppress("UNCHECKED_CAST")
+                                        val items = call.arguments[2] as List<ChainIngestionCoordinator.PendingBlock>
+                                        items.forEach {
+                                            adopted.add(it.expectedPoint)
+                                            done.countDown()
+                                        }
+                                    }
                                 }
                                 null
                             },

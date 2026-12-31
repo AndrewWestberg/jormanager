@@ -488,6 +488,8 @@ class LedgerPruningServiceTest {
         assertThat(deleteChildrenIndex).isAtLeast(0)
         assertThat(deleteParentsIndex).isGreaterThan(deleteChildrenIndex)
         assertThat(deleteBatchesIndex).isGreaterThan(deleteParentsIndex)
+        assertThat(executedQueries[candidateSelectIndex]).contains("AND NOT c.archival_pruned")
+        assertThat(executedUpdates.any { it.contains("archival_pruned = true") }).isTrue()
     }
 
     @Test

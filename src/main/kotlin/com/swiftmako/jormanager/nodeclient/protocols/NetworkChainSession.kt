@@ -16,10 +16,18 @@ class NetworkChainSession(
     val defaultNetwork: Boolean,
     generation: Long,
     val byronEpochSlots: Long,
+    val maxPermits: Int = MAX_PERMITS,
+    val maxBatchSize: Int = MAX_BATCH_SIZE,
 ) {
     companion object {
         const val MAX_PERMITS = 128
         const val MAX_BATCH_SIZE = 64
+        const val MAX_ALLOWED_PERMITS = 2048
+    }
+
+    init {
+        require(maxPermits in 1..MAX_ALLOWED_PERMITS) { "Invalid maxPermits $maxPermits" }
+        require(maxBatchSize in 1..maxPermits) { "Invalid maxBatchSize $maxBatchSize for maxPermits $maxPermits" }
     }
 
     data class Request(
@@ -27,9 +35,9 @@ class NetworkChainSession(
         val generation: Long
     )
 
-    private val permits = Semaphore(MAX_PERMITS)
+    private val permits = Semaphore(maxPermits)
     private val queueLock = Any()
-    private val requests = ArrayDeque<Request>(MAX_PERMITS)
+    private val requests = ArrayDeque<Request>(maxPermits)
     private var closed = false
     private val wakeup = MutableStateFlow(0L)
 
@@ -49,7 +57,7 @@ class NetworkChainSession(
     fun enqueueAll(points: List<ChainPoint>) {
         if (points.isEmpty()) return
         synchronized(queueLock) {
-            check(!closed && requests.size + points.size <= MAX_PERMITS) { "Chain fetch queue closed or full" }
+            check(!closed && requests.size + points.size <= maxPermits) { "Chain fetch queue closed or full" }
             val currentGeneration = generation
             for (point in points) {
                 requests.addLast(Request(point, currentGeneration))
@@ -60,8 +68,8 @@ class NetworkChainSession(
 
     suspend fun next(): Request = nextBatch(1).single()
 
-    suspend fun nextBatch(maxSize: Int = MAX_BATCH_SIZE): List<Request> {
-        require(maxSize in 1..MAX_BATCH_SIZE) { "Invalid batch size $maxSize" }
+    suspend fun nextBatch(maxSize: Int = maxBatchSize): List<Request> {
+        require(maxSize in 1..maxBatchSize) { "Invalid batch size $maxSize" }
         while (true) {
             var staleCount = 0
             var batch: List<Request>? = null
@@ -115,6 +123,25 @@ class NetworkChainSession(
         if (generation != expectedGeneration) return false
         return try {
             coordinator.adopt(networkKey, expectedGeneration, era, decoded, expectedPoint, resolvedLeios)
+            true
+        } catch (e: ChainIngestionCoordinator.StaleGenerationException) {
+            if (!isCurrentGeneration(expectedGeneration)) return false
+            throw e
+        }
+    }
+
+    fun adoptBatch(
+        expectedGeneration: Long,
+        blocks: List<ChainIngestionCoordinator.PendingBlock>,
+    ): Boolean {
+        if (blocks.isEmpty()) return true
+        if (generation != expectedGeneration) return false
+        if (blocks.size == 1) {
+            val only = blocks.single()
+            return adopt(expectedGeneration, only.era, only.decoded, only.expectedPoint, only.resolvedLeios)
+        }
+        return try {
+            coordinator.adoptBatch(networkKey, expectedGeneration, blocks)
             true
         } catch (e: ChainIngestionCoordinator.StaleGenerationException) {
             if (!isCurrentGeneration(expectedGeneration)) return false

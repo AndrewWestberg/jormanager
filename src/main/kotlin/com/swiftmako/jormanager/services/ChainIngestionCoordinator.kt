@@ -16,12 +16,17 @@ import com.swiftmako.jormanager.utils.hash256
 import com.swiftmako.jormanager.utils.rawBytes
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.jdbc.*
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Service
-import org.springframework.beans.factory.annotation.Qualifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.sql.Connection
 import java.util.concurrent.ConcurrentHashMap
 import org.slf4j.LoggerFactory
 
@@ -32,7 +37,39 @@ class ChainIngestionCoordinator(
     private val messages: SimpMessagingTemplate,
     @param:Qualifier("refreshWalletChannel") private val walletRefresh: MutableStateFlow<Long?>,
     private val walletLedger: LedgerDao,
+    @param:Value("\${jormanager.ledger.prune.archival-enabled:true}")
+    private val archivalPruningEnabled: Boolean = true,
+    @param:Value("\${jormanager.ledger.prune.archival-retention-minutes:${LedgerPruningService.DEFAULT_ARCHIVAL_RETENTION_MINUTES}}")
+    private val archivalRetentionMinutes: Long = LedgerPruningService.DEFAULT_ARCHIVAL_RETENTION_MINUTES,
+    @param:Value("\${jormanager.ledger.prune.inactivity-minutes:${LedgerPruningService.DEFAULT_INACTIVITY_MINUTES}}")
+    private val inactivityMinutes: Long = LedgerPruningService.DEFAULT_INACTIVITY_MINUTES,
+    @param:Value("\${jormanager.ledger.catchup.fast-mode-enabled:true}")
+    private val fastCatchupEnabled: Boolean = true,
 ) {
+    companion object {
+        // Extra slot safety buffer beyond retention cutoffs so fast-catchup never approaches tip or k-finality.
+        private const val FAST_CATCHUP_SAFETY_BUFFER_SLOTS = 7_200L
+    }
+
+    data class PendingBlock(
+        val era: Int,
+        val decoded: DecodedLedgerBlock,
+        val expectedPoint: ChainPoint,
+        val resolvedLeios: LeiosContentResolver.Closure? = null,
+    )
+
+    private data class ValidatedBlock(
+        val era: Int,
+        val decoded: DecodedLedgerBlock,
+        val expectedPoint: ChainPoint,
+        val resolvedLeios: LeiosContentResolver.Closure?,
+        val bytes: ByteArray,
+        val hash: ByteArray,
+        val slot: BigInteger,
+        val height: BigInteger,
+        val previous: ByteArray?,
+    )
+
     private val lastProgressNotification = ConcurrentHashMap<String, Long>()
     private val liveWalletGenerations = ConcurrentHashMap<String, Long>()
     private val observedTipHeights = ConcurrentHashMap<String, Long>()
@@ -173,6 +210,53 @@ class ChainIngestionCoordinator(
         publish(networkKey, force = firstReady, refresh = firstReady, unreadySyncing = unreadySyncing && !firstReady)
     }
 
+    private fun validatePending(pending: PendingBlock): ValidatedBlock {
+        val decoded = pending.decoded
+        val bytes = decoded.encoded
+        val byron = decoded.byronHeader
+        val header = decoded.headerDetails
+        val hash = byron?.headerHash ?: header?.headerHash ?: decoded.header.hash256()
+        val slot = byron?.slot ?: requireNotNull(header).slot
+        val height = byron?.blockNumber ?: requireNotNull(header).blockNumber
+        val previous = byron?.previousHash ?: header?.previousHash
+        check(pending.expectedPoint.hash == hash.toHexString() && pending.expectedPoint.slot == slot.toString()) { "Fetched block does not match requested point" }
+        check(decoded.perasCertificate == null) { "Peras content is disabled for this network baseline" }
+        check(decoded.leiosCertificate == null || pending.resolvedLeios != null) { "Certified closure is unavailable" }
+        check(decoded.leiosCertificate != null || pending.resolvedLeios == null) { "Unexpected certified content" }
+        return ValidatedBlock(
+            era = pending.era,
+            decoded = decoded,
+            expectedPoint = pending.expectedPoint,
+            resolvedLeios = pending.resolvedLeios,
+            bytes = bytes,
+            hash = hash,
+            slot = slot,
+            height = height,
+            previous = previous,
+        )
+    }
+
+    private fun fastCatchupCutoffSlot(observedSlot: BigDecimal?): BigDecimal? {
+        if (!fastCatchupEnabled || !archivalPruningEnabled || observedSlot == null) return null
+        val retentionSlots =
+            Math.addExact(
+                Math.multiplyExact(maxOf(archivalRetentionMinutes, inactivityMinutes), 60L),
+                FAST_CATCHUP_SAFETY_BUFFER_SLOTS,
+            )
+        val cutoff = observedSlot.subtract(BigDecimal.valueOf(retentionSlots))
+        return if (cutoff > BigDecimal.ZERO) cutoff else null
+    }
+
+    private fun canUseFastCatchup(
+        block: ValidatedBlock,
+        cutoffSlot: BigDecimal?,
+    ): Boolean =
+        cutoffSlot != null &&
+            block.slot.toBigDecimal() < cutoffSlot &&
+            block.resolvedLeios == null &&
+            block.decoded.leiosCertificate == null &&
+            block.decoded.headerDetails?.announcement == null
+
     fun adopt(
         networkKey: String,
         generation: Long,
@@ -181,136 +265,285 @@ class ChainIngestionCoordinator(
         expectedPoint: ChainPoint,
         resolvedLeios: LeiosContentResolver.Closure? = null
     ) {
-        val bytes = decoded.encoded
-        val byron = decoded.byronHeader
-        val header = decoded.headerDetails
-        val hash = byron?.headerHash ?: header?.headerHash ?: decoded.header.hash256()
-        val slot = byron?.slot ?: requireNotNull(header).slot
-        val height = byron?.blockNumber ?: requireNotNull(header).blockNumber
-        val previous = byron?.previousHash ?: header?.previousHash
-        check(expectedPoint.hash == hash.toHexString() && expectedPoint.slot == slot.toString()) { "Fetched block does not match requested point" }
-        check(decoded.perasCertificate == null) { "Peras content is disabled for this network baseline" }
-        check(decoded.leiosCertificate == null || resolvedLeios != null) { "Certified closure is unavailable" }
-        check(decoded.leiosCertificate != null || resolvedLeios == null) { "Unexpected certified content" }
+        adoptBatch(networkKey, generation, listOf(PendingBlock(era, decoded, expectedPoint, resolvedLeios)))
+    }
+
+    fun adoptBatch(
+        networkKey: String,
+        generation: Long,
+        blocks: List<PendingBlock>,
+    ) {
+        if (blocks.isEmpty()) return
+        val validated = blocks.map(::validatePending)
+        for (i in 1 until validated.size) {
+            check(validated[i].previous?.contentEquals(validated[i - 1].hash) == true) {
+                "Block predecessor is not the last complete point"
+            }
+        }
         val (caughtUp, unreadySyncing) = transaction {
             val state = lock(networkKey)
             if (state[SyncStatesTable.generation] != generation) {
                 throw StaleGenerationException("Discarded old-generation block fetch")
             }
-            val existing = ChainInclusionsTable.selectAll().where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) }.singleOrNull()
-            if (existing != null) {
-                check(existing[ChainInclusionsTable.header].contentEquals(decoded.header.rawBytes()) && existing[ChainInclusionsTable.body].contentEquals(bytes)) { "Conflicting bytes for existing block identity" }
-                if (existing[ChainInclusionsTable.adopted] && existing[ChainInclusionsTable.complete]) {
-                    val currentStatus = state[SyncStatesTable.status]
-                    val hasComplete = state[SyncStatesTable.completeInclusion]?.let(::inclusion)?.let {
-                        it[ChainInclusionsTable.complete] && it[ChainInclusionsTable.adopted]
-                    } == true
-                    return@transaction false to (currentStatus == "syncing" && !isWalletReady(networkKey, generation, currentStatus, hasComplete))
+            val observedSlot = state[SyncStatesTable.observedSlot]
+            val observedHash = state[SyncStatesTable.observedHash]
+            val fastCutoff =
+                if (TransactionManager
+                        .current()
+                        .db.vendor
+                        .equals("postgresql", ignoreCase = true)
+                ) {
+                    fastCatchupCutoffSlot(observedSlot)
+                } else {
+                    null
                 }
-            }
-            val tip = state[SyncStatesTable.completeInclusion]?.let(::inclusion)
-            if (tip != null) {
-                check(previous?.contentEquals(tip[ChainInclusionsTable.hash]) == true) { "Block predecessor is not the last complete point" }
-            } else {
-                val genesis = NetworkGenesisTable.selectAll().where { NetworkGenesisTable.network eq networkKey }.single()
-                check(previous == null || previous.contentEquals(genesis[NetworkGenesisTable.hash])) { "Replay must begin at verified genesis" }
-            }
-            if (resolvedLeios != null) {
-                val announcing = requireNotNull(tip) { "Certified block has no indexed predecessor" }
-                val announcement = LeiosAnnouncementsTable.selectAll().where { LeiosAnnouncementsTable.inclusion eq announcing[ChainInclusionsTable.id].value }.singleOrNull()
-                    ?: throw IllegalStateException("Certified predecessor announcement missing")
-                check(announcement[LeiosAnnouncementsTable.hash].contentEquals(resolvedLeios.ebHash)) { "Certified closure does not match predecessor announcement" }
-            }
-            val id = existing?.get(ChainInclusionsTable.id)?.value ?: ChainInclusionsTable
-                .insert {
-                    it[network] = networkKey
-                    it[ChainInclusionsTable.hash] = hash
-                    it[ChainInclusionsTable.slot] = slot.toBigDecimal()
-                    it[ChainInclusionsTable.height] = height.toBigDecimal()
-                    it[previousHash] = previous
-                    it[ChainInclusionsTable.era] = era
-                    it[ChainInclusionsTable.header] = decoded.header.rawBytes()
-                    it[body] = bytes
-                    it[adopted] = true
-                    it[complete] = false
-                    it[sourceKind] = if (resolvedLeios == null) "direct" else "direct+endorsed"
-                }[ChainInclusionsTable.id]
-                .value
-            if (existing != null) {
-                ReversibleChangesTable.deleteWhere { ReversibleChangesTable.inclusion eq id }
-                ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) { it[adopted] = true }
-            }
-            header?.announcement?.let { announcement ->
-                if (LeiosAnnouncementsTable.selectAll().where { LeiosAnnouncementsTable.inclusion eq id }.empty()) {
-                    LeiosAnnouncementsTable.insert {
-                        it[LeiosAnnouncementsTable.inclusion] = id
-                        it[LeiosAnnouncementsTable.hash] = announcement.hash
-                        it[size] = announcement.size.toBigDecimal()
-                        it[raw] = header.body.rawBytes()
+
+            var currentTip = state[SyncStatesTable.completeInclusion]?.let(::inclusion)
+            var index = 0
+            var finalCaughtUp = false
+            var finalHasComplete = currentTip?.let { it[ChainInclusionsTable.complete] && it[ChainInclusionsTable.adopted] } == true
+            var finalStatus = state[SyncStatesTable.status]
+
+            // Check if the leading block already exists (duplicate delivery or partial-failure recovery).
+            val firstExisting =
+                if (fastCutoff != null && canUseFastCatchup(validated[0], fastCutoff)) {
+                    ChainInclusionsTable
+                        .selectAll()
+                        .where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq validated[0].hash) }
+                        .singleOrNull()
+                } else {
+                    null
+                }
+
+            if (fastCutoff != null && firstExisting == null) {
+                var fastEnd = 0
+                while (fastEnd < validated.size && canUseFastCatchup(validated[fastEnd], fastCutoff)) {
+                    fastEnd++
+                }
+                if (fastEnd > 0) {
+                    val fastBlocks = validated.subList(0, fastEnd)
+                    val first = fastBlocks.first()
+                    if (currentTip != null) {
+                        check(first.previous?.contentEquals(currentTip[ChainInclusionsTable.hash]) == true) {
+                            "Block predecessor is not the last complete point"
+                        }
+                    } else {
+                        val genesis = NetworkGenesisTable.selectAll().where { NetworkGenesisTable.network eq networkKey }.single()
+                        check(first.previous == null || first.previous.contentEquals(genesis[NetworkGenesisTable.hash])) {
+                            "Replay must begin at verified genesis"
+                        }
                     }
-                }
-            }
-            var ordinal = 0
-            val context = LedgerRepository.ProjectionContext(networkKey, id, height.toBigDecimal(), slot.toBigDecimal(), isNewInclusion = existing == null)
-            // Musashi applies the predecessor's endorsed closure before this block's direct sequence.
-            resolvedLeios?.let { closure ->
-                val certification = LeiosCertificationsTable
-                    .select(LeiosCertificationsTable.id)
-                    .where { LeiosCertificationsTable.inclusion eq id }
-                    .singleOrNull()
-                    ?.get(LeiosCertificationsTable.id)
-                    ?.value
-                    ?: LeiosCertificationsTable
+
+                    // Safe during syncing: on abrupt host crash, ChainSync re-intersects from the last durable checkpoint.
+                    val connection = TransactionManager.current().connection.connection as Connection
+                    connection.createStatement().use { it.execute("SET LOCAL synchronous_commit = off") }
+
+                    val last = fastBlocks.last()
+                    val anchorId = ChainInclusionsTable
                         .insert {
-                            it[LeiosCertificationsTable.inclusion] = id
-                            it[announcementHash] = closure.ebHash
-                            it[raw] = requireNotNull(decoded.leiosCertificate).rawBytes()
+                            it[network] = networkKey
+                            it[ChainInclusionsTable.hash] = last.hash
+                            it[ChainInclusionsTable.slot] = last.slot.toBigDecimal()
+                            it[ChainInclusionsTable.height] = last.height.toBigDecimal()
+                            it[previousHash] = last.previous
+                            it[ChainInclusionsTable.era] = last.era
+                            it[ChainInclusionsTable.header] = ByteArray(0)
+                            it[body] = ByteArray(0)
+                            it[adopted] = true
                             it[complete] = true
-                        }[LeiosCertificationsTable.id]
+                            it[sourceKind] = "direct"
+                            it[archivalPruned] = true
+                        }[ChainInclusionsTable.id]
                         .value
-                val existingPositions = LeiosContentReferencesTable
-                    .select(LeiosContentReferencesTable.position)
-                    .where { LeiosContentReferencesTable.certification eq certification }
-                    .map { it[LeiosContentReferencesTable.position] }
-                    .toSet()
-                val missing = closure.entries.mapIndexedNotNull { position, entry ->
-                    val batch = projector.apply(context, entry.batch, position, "endorsed", ordinal++, entry.fullTransactionHash)
-                    if (position in existingPositions) null else Triple(position, entry, batch)
-                }
-                missing.chunked(256).forEach { rows ->
-                    LeiosContentReferencesTable.batchInsert(rows, useMultiRowValues = true, shouldReturnGeneratedValues = false) { (position, entry, batch) ->
-                        this[LeiosContentReferencesTable.id] = nextReferenceId
-                        this[LeiosContentReferencesTable.certification] = certification
-                        this[LeiosContentReferencesTable.position] = position
-                        this[LeiosContentReferencesTable.fullHash] = entry.fullTransactionHash
-                        this[LeiosContentReferencesTable.size] = entry.size.toBigDecimal()
-                        this[LeiosContentReferencesTable.batch] = batch
+
+                    projector.applyFastCatchupBatch(
+                        networkKey,
+                        anchorId,
+                        fastBlocks.map { Triple(it.height, it.slot, it.decoded) },
+                    )
+
+                    val fastCaughtUp = observedHash?.contentEquals(last.hash) == true && observedSlot == last.slot.toBigDecimal()
+                    val nextStatus = if (fastCaughtUp) "complete" else "syncing"
+                    SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
+                        it[completeInclusion] = anchorId
+                        it[status] = nextStatus
+                        it[reason] = null
                     }
+                    finalCaughtUp = fastCaughtUp
+                    finalHasComplete = true
+                    finalStatus = nextStatus
+                    currentTip = if (fastEnd < validated.size) inclusion(anchorId) else null
+                    index = fastEnd
                 }
             }
-            decoded.transactions.forEachIndexed { position, batch -> projector.apply(context, batch, position, "direct", ordinal++) }
-            projector.flushHistory(context)
-            ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) { it[complete] = true }
-            val caughtUp = state[SyncStatesTable.observedHash]?.contentEquals(hash) == true && state[SyncStatesTable.observedSlot] == slot.toBigDecimal()
-            val nextStatus = if (caughtUp) "complete" else "syncing"
-            SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
-                it[completeInclusion] = id
-                it[status] = nextStatus
-                it[reason] = null
+
+            while (index < validated.size) {
+                val block = validated[index++]
+                val outcome =
+                    adoptFullBlockInTransaction(
+                        networkKey = networkKey,
+                        generation = generation,
+                        block = block,
+                        currentTip = currentTip,
+                        currentStatus = finalStatus,
+                        observedHash = observedHash,
+                        observedSlot = observedSlot,
+                    )
+                if (outcome.shortCircuitDuplicate) {
+                    return@transaction false to (finalStatus == "syncing" && !isWalletReady(networkKey, generation, finalStatus, finalHasComplete))
+                }
+                finalCaughtUp = outcome.caughtUp
+                finalHasComplete = true
+                finalStatus = outcome.nextStatus
+                currentTip = if (index < validated.size) inclusion(outcome.inclusionId) else null
             }
-            caughtUp to (!caughtUp && !isWalletReady(networkKey, generation, nextStatus, hasComplete = true))
+
+            finalCaughtUp to (!finalCaughtUp && !isWalletReady(networkKey, generation, finalStatus, hasComplete = finalHasComplete))
         }
         if (caughtUp) markWalletReady(networkKey, generation)
-        walletLedger.confirmed(
-            networkKey,
-            slot,
-            decoded.transactions.map { it.parent.bodyId.toHexString() } +
-                resolvedLeios?.entries.orEmpty().map {
-                    it.batch.parent.bodyId
+        val confirmedTxIds = ArrayList<String>()
+        for (block in validated) {
+            for (tx in block.decoded.transactions) {
+                confirmedTxIds.add(tx.parent.bodyId.toHexString())
+            }
+            block.resolvedLeios?.entries?.forEach { entry ->
+                confirmedTxIds.add(
+                    entry.batch.parent.bodyId
                         .toHexString()
-                }
-        )
+                )
+            }
+        }
+        walletLedger.confirmed(networkKey, validated.last().slot, confirmedTxIds)
         publish(networkKey, refresh = true, unreadySyncing = unreadySyncing)
+    }
+
+    private data class FullAdoptionOutcome(
+        val inclusionId: Long,
+        val caughtUp: Boolean,
+        val nextStatus: String,
+        val shortCircuitDuplicate: Boolean = false,
+    )
+
+    private fun adoptFullBlockInTransaction(
+        networkKey: String,
+        generation: Long,
+        block: ValidatedBlock,
+        currentTip: ResultRow?,
+        currentStatus: String,
+        observedHash: ByteArray?,
+        observedSlot: BigDecimal?,
+    ): FullAdoptionOutcome {
+        val decoded = block.decoded
+        val bytes = block.bytes
+        val header = decoded.headerDetails
+        val hash = block.hash
+        val slot = block.slot
+        val height = block.height
+        val previous = block.previous
+        val resolvedLeios = block.resolvedLeios
+
+        val existing = ChainInclusionsTable.selectAll().where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) }.singleOrNull()
+        if (existing != null) {
+            val existingHeader = existing[ChainInclusionsTable.header]
+            val existingBody = existing[ChainInclusionsTable.body]
+            val compacted = existingHeader.isEmpty() && existingBody.isEmpty()
+            if (!compacted) {
+                check(existingHeader.contentEquals(decoded.header.rawBytes()) && existingBody.contentEquals(bytes)) { "Conflicting bytes for existing block identity" }
+            }
+            if (existing[ChainInclusionsTable.adopted] && existing[ChainInclusionsTable.complete]) {
+                return FullAdoptionOutcome(existing[ChainInclusionsTable.id].value, caughtUp = false, nextStatus = currentStatus, shortCircuitDuplicate = true)
+            }
+        }
+        if (currentTip != null) {
+            check(previous?.contentEquals(currentTip[ChainInclusionsTable.hash]) == true) { "Block predecessor is not the last complete point" }
+        } else {
+            val genesis = NetworkGenesisTable.selectAll().where { NetworkGenesisTable.network eq networkKey }.single()
+            check(previous == null || previous.contentEquals(genesis[NetworkGenesisTable.hash])) { "Replay must begin at verified genesis" }
+        }
+        if (resolvedLeios != null) {
+            val announcing = requireNotNull(currentTip) { "Certified block has no indexed predecessor" }
+            val announcement = LeiosAnnouncementsTable.selectAll().where { LeiosAnnouncementsTable.inclusion eq announcing[ChainInclusionsTable.id].value }.singleOrNull()
+                ?: throw IllegalStateException("Certified predecessor announcement missing")
+            check(announcement[LeiosAnnouncementsTable.hash].contentEquals(resolvedLeios.ebHash)) { "Certified closure does not match predecessor announcement" }
+        }
+        val id = existing?.get(ChainInclusionsTable.id)?.value ?: ChainInclusionsTable
+            .insert {
+                it[network] = networkKey
+                it[ChainInclusionsTable.hash] = hash
+                it[ChainInclusionsTable.slot] = slot.toBigDecimal()
+                it[ChainInclusionsTable.height] = height.toBigDecimal()
+                it[previousHash] = previous
+                it[ChainInclusionsTable.era] = block.era
+                it[ChainInclusionsTable.header] = decoded.header.rawBytes()
+                it[body] = bytes
+                it[adopted] = true
+                it[complete] = false
+                it[sourceKind] = if (resolvedLeios == null) "direct" else "direct+endorsed"
+            }[ChainInclusionsTable.id]
+            .value
+        if (existing != null) {
+            ReversibleChangesTable.deleteWhere { ReversibleChangesTable.inclusion eq id }
+            ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) { it[adopted] = true }
+        }
+        header?.announcement?.let { announcement ->
+            if (LeiosAnnouncementsTable.selectAll().where { LeiosAnnouncementsTable.inclusion eq id }.empty()) {
+                LeiosAnnouncementsTable.insert {
+                    it[LeiosAnnouncementsTable.inclusion] = id
+                    it[LeiosAnnouncementsTable.hash] = announcement.hash
+                    it[size] = announcement.size.toBigDecimal()
+                    it[raw] = header.body.rawBytes()
+                }
+            }
+        }
+        var ordinal = 0
+        val context = LedgerRepository.ProjectionContext(networkKey, id, height.toBigDecimal(), slot.toBigDecimal(), isNewInclusion = existing == null)
+        // Musashi applies the predecessor's endorsed closure before this block's direct sequence.
+        resolvedLeios?.let { closure ->
+            val certification = LeiosCertificationsTable
+                .select(LeiosCertificationsTable.id)
+                .where { LeiosCertificationsTable.inclusion eq id }
+                .singleOrNull()
+                ?.get(LeiosCertificationsTable.id)
+                ?.value
+                ?: LeiosCertificationsTable
+                    .insert {
+                        it[LeiosCertificationsTable.inclusion] = id
+                        it[announcementHash] = closure.ebHash
+                        it[raw] = requireNotNull(decoded.leiosCertificate).rawBytes()
+                        it[complete] = true
+                    }[LeiosCertificationsTable.id]
+                    .value
+            val existingPositions = LeiosContentReferencesTable
+                .select(LeiosContentReferencesTable.position)
+                .where { LeiosContentReferencesTable.certification eq certification }
+                .map { it[LeiosContentReferencesTable.position] }
+                .toSet()
+            val missing = closure.entries.mapIndexedNotNull { position, entry ->
+                val batch = projector.apply(context, entry.batch, position, "endorsed", ordinal++, entry.fullTransactionHash)
+                if (position in existingPositions) null else Triple(position, entry, batch)
+            }
+            missing.chunked(256).forEach { rows ->
+                LeiosContentReferencesTable.batchInsert(rows, useMultiRowValues = true, shouldReturnGeneratedValues = false) { (position, entry, batch) ->
+                    this[LeiosContentReferencesTable.id] = nextReferenceId
+                    this[LeiosContentReferencesTable.certification] = certification
+                    this[LeiosContentReferencesTable.position] = position
+                    this[LeiosContentReferencesTable.fullHash] = entry.fullTransactionHash
+                    this[LeiosContentReferencesTable.size] = entry.size.toBigDecimal()
+                    this[LeiosContentReferencesTable.batch] = batch
+                }
+            }
+        }
+        decoded.transactions.forEachIndexed { position, batch -> projector.apply(context, batch, position, "direct", ordinal++) }
+        projector.flushHistory(context)
+        ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) { it[complete] = true }
+        val caughtUp = observedHash?.contentEquals(hash) == true && observedSlot == slot.toBigDecimal()
+        val nextStatus = if (caughtUp) "complete" else "syncing"
+        SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {
+            it[completeInclusion] = id
+            it[status] = nextStatus
+            it[reason] = null
+        }
+        return FullAdoptionOutcome(id, caughtUp, nextStatus)
     }
 
     class ReplayRequiredException : IllegalStateException("Re-establish intersection from complete retained history")

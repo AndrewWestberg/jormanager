@@ -1,6 +1,7 @@
 package com.swiftmako.jormanager.repositories
 
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.model.DecodedAsset
 import com.swiftmako.jormanager.model.DecodedInput
 import com.swiftmako.jormanager.model.DecodedOutput
 import com.swiftmako.jormanager.model.NativeAsset
@@ -10,6 +11,7 @@ import com.swiftmako.jormanager.tables.*
 import com.swiftmako.jormanager.utils.Bech32
 import com.swiftmako.jormanager.utils.rawBytes
 import org.jetbrains.exposed.v1.core.*
+import org.jetbrains.exposed.v1.core.statements.StatementInterceptor
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.jdbc.*
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
@@ -18,14 +20,107 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.sql.Connection
+import java.util.Collections
+import java.util.WeakHashMap
 import technology.westberg.kotlinx.cbor.model.CborDataItem
 
 /** Maintained projections only. The coordinator owns every adoption/rollback transaction. */
 object LedgerRepository {
     const val DEFAULT_PRUNE_BATCH_SIZE = 1_000
-    const val DEFAULT_ARCHIVAL_PRUNE_BATCH_SIZE = 50
+    const val DEFAULT_ARCHIVAL_PRUNE_BATCH_SIZE = 250
     const val DEFAULT_MIN_RETAINED_INCLUSIONS = 64
     private const val MAX_IN_LIST_PARAMS = 10_000
+    private const val BULK_SQL_CHUNK_SIZE = 2_000
+    private const val MAX_ASSET_CACHE_ENTRIES = 200_000
+
+    private class BoundedLruCache<K, V>(
+        private val maxEntries: Int,
+    ) {
+        private val map =
+            object : LinkedHashMap<K, V>(256, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > maxEntries
+            }
+
+        @Synchronized
+        operator fun get(key: K): V? = map[key]
+
+        @Synchronized
+        operator fun set(
+            key: K,
+            value: V,
+        ) {
+            map[key] = value
+        }
+
+        @Synchronized
+        fun putAll(entries: Map<K, V>) {
+            map.putAll(entries)
+        }
+    }
+
+    private class TxAssetCache(
+        private val committed: BoundedLruCache<Pair<String, String>, Long>,
+    ) : StatementInterceptor {
+        private val pending = HashMap<Pair<String, String>, Long>()
+
+        operator fun get(key: Pair<String, String>): Long? = pending[key] ?: committed[key]
+
+        operator fun set(
+            key: Pair<String, String>,
+            value: Long,
+        ) {
+            pending[key] = value
+        }
+
+        override fun afterCommit(transaction: Transaction) {
+            if (pending.isNotEmpty()) {
+                committed.putAll(pending)
+                pending.clear()
+            }
+        }
+
+        override fun afterRollback(transaction: Transaction) {
+            pending.clear()
+        }
+    }
+
+    // Scoped per Exposed Database instance so disposable test DBs never share IDs,
+    // and staged per Transaction so rolled-back asset inserts are never retained.
+    private val assetCachesByDb = Collections.synchronizedMap(WeakHashMap<Database, BoundedLruCache<Pair<String, String>, Long>>())
+    private val txAssetCaches = Collections.synchronizedMap(WeakHashMap<Transaction, TxAssetCache>())
+
+    private fun currentAssetCache(): TxAssetCache {
+        val tx = TransactionManager.current()
+        val committed = synchronized(assetCachesByDb) {
+            assetCachesByDb.getOrPut(tx.db) { BoundedLruCache(MAX_ASSET_CACHE_ENTRIES) }
+        }
+        return synchronized(txAssetCaches) {
+            txAssetCaches.getOrPut(tx) {
+                TxAssetCache(committed).also { tx.registerInterceptor(it) }
+            }
+        }
+    }
+
+    class ByteArrayKey(
+        val bytes: ByteArray,
+    ) {
+        private val hash: Int = bytes.contentHashCode()
+
+        override fun equals(other: Any?): Boolean = this === other || (other is ByteArrayKey && bytes.contentEquals(other.bytes))
+
+        override fun hashCode(): Int = hash
+    }
+
+    data class FastCreatedOutput(
+        val txId: String,
+        val txIx: Int,
+        val addressBytes: ByteArray,
+        val addressText: String,
+        val coin: BigInteger,
+        val assets: List<DecodedAsset>,
+        val blockCreated: BigDecimal,
+        val slotCreated: BigDecimal,
+    )
 
     data class PruningStats(
         val spentUtxosDeleted: Long,
@@ -210,7 +305,9 @@ object LedgerRepository {
             }
         }
         if (!effective) return outputId
-        check(currentOutput(context.network, txId, index) == null) { "Duplicate adopted output reference" }
+        if (!context.isNewInclusion) {
+            check(currentOutput(context.network, txId, index) == null) { "Duplicate adopted output reference" }
+        }
         val address = addressText(output.address)
         val ledgerId = context.addressIds.getOrPut(address) { addressId(output.address, address) }
         val projectionId = LedgerUtxosTable
@@ -228,27 +325,34 @@ object LedgerRepository {
                 it[spendingInclusionId] = null
             }.single()[LedgerUtxosTable.id]
             .value
+        val assetCache = currentAssetCache()
         val assets = output.assets.map { asset ->
             val policy = asset.policy.toHexString()
             val name = asset.name.toHexString()
-            val assetId = context.assetIds.getOrPut(policy to name) {
-                LedgerAssetsTable
-                    .select(LedgerAssetsTable.id)
-                    .where { (LedgerAssetsTable.policy eq policy) and (LedgerAssetsTable.name eq name) }
-                    .firstOrNull()
-                    ?.get(LedgerAssetsTable.id)
-                    ?.value ?: run {
-                    LedgerAssetsTable.insertIgnore {
-                        it[LedgerAssetsTable.policy] = policy
-                        it[LedgerAssetsTable.name] = name
-                        it[image] = ""
-                        it[description] = null
-                    }
-                    LedgerAssetsTable
-                        .select(LedgerAssetsTable.id)
-                        .where { (LedgerAssetsTable.policy eq policy) and (LedgerAssetsTable.name eq name) }
-                        .single()[LedgerAssetsTable.id]
-                        .value
+            val key = policy to name
+            val assetId = context.assetIds.getOrPut(key) {
+                assetCache[key] ?: run {
+                    val resolved =
+                        LedgerAssetsTable
+                            .select(LedgerAssetsTable.id)
+                            .where { (LedgerAssetsTable.policy eq policy) and (LedgerAssetsTable.name eq name) }
+                            .firstOrNull()
+                            ?.get(LedgerAssetsTable.id)
+                            ?.value ?: run {
+                            LedgerAssetsTable.insertIgnore {
+                                it[LedgerAssetsTable.policy] = policy
+                                it[LedgerAssetsTable.name] = name
+                                it[image] = ""
+                                it[description] = null
+                            }
+                            LedgerAssetsTable
+                                .select(LedgerAssetsTable.id)
+                                .where { (LedgerAssetsTable.policy eq policy) and (LedgerAssetsTable.name eq name) }
+                                .single()[LedgerAssetsTable.id]
+                                .value
+                        }
+                    assetCache[key] = resolved
+                    resolved
                 }
             }
             assetId to asset.quantity.toString()
@@ -264,6 +368,14 @@ object LedgerRepository {
         return outputId
     }
 
+    private fun stakeAddressText(bytes: ByteArray): String? =
+        if (bytes.size == 57 && (bytes[0].toInt() and 0xf0) < 0x40) {
+            val stake = byteArrayOf(((bytes[0].toInt() and 15) or if ((bytes[0].toInt() and 0x20) == 0) 0xe0 else 0xf0).toByte()) + bytes.copyOfRange(29, 57)
+            Bech32.encode(if ((stake[0].toInt() and 15) == 1) "stake" else "stake_test", stake)
+        } else {
+            null
+        }
+
     private fun addressId(
         bytes: ByteArray,
         address: String = addressText(bytes)
@@ -272,14 +384,403 @@ object LedgerRepository {
         selectAddressId(address, hash)?.let { return it }
         LedgerTable.insertIgnore {
             it[LedgerTable.address] = address
-            it[stakeAddress] = if (bytes.size == 57 && (bytes[0].toInt() and 0xf0) < 0x40) {
-                val stake = byteArrayOf(((bytes[0].toInt() and 15) or if ((bytes[0].toInt() and 0x20) == 0) 0xe0 else 0xf0).toByte()) + bytes.copyOfRange(29, 57)
-                Bech32.encode(if ((stake[0].toInt() and 15) == 1) "stake" else "stake_test", stake)
-            } else {
-                null
-            }
+            it[stakeAddress] = stakeAddressText(bytes)
         }
         return requireNotNull(selectAddressId(address, hash)) { "Failed to resolve ledger id for address $address" }
+    }
+
+    internal fun deleteSpentBatch(
+        network: String,
+        refs: Collection<Pair<String, Int>>,
+    ): Int {
+        if (refs.isEmpty()) return 0
+        val connection = TransactionManager.current().connection.connection as Connection
+        var totalDeleted = 0
+        refs.chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+            val txIds = Array(chunk.size) { chunk[it].first }
+            val txIxs = Array(chunk.size) { chunk[it].second }
+            val txIdArray = connection.createArrayOf("text", txIds)
+            val txIxArray = connection.createArrayOf("integer", txIxs)
+            try {
+                connection
+                    .prepareStatement(
+                        """
+                        DELETE FROM ledger_utxos u
+                        USING unnest(?::text[], ?::int[]) AS s(tx_id, tx_ix)
+                        WHERE u.network_key = ?
+                          AND u.spending_inclusion_id IS NULL
+                          AND u.tx_id = s.tx_id
+                          AND u.tx_ix = s.tx_ix
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setArray(1, txIdArray)
+                        stmt.setArray(2, txIxArray)
+                        stmt.setString(3, network)
+                        totalDeleted += stmt.executeUpdate()
+                    }
+            } finally {
+                txIdArray.free()
+                txIxArray.free()
+            }
+        }
+        return totalDeleted
+    }
+
+    internal fun resolveAddressIdsBatch(addresses: Map<String, ByteArray>): Map<String, Long> {
+        if (addresses.isEmpty()) return emptyMap()
+        val connection = TransactionManager.current().connection.connection as Connection
+        val result = HashMap<String, Long>(addresses.size * 2)
+
+        fun selectExisting(subset: List<String>) {
+            subset.chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+                val hashes = Array(chunk.size) { addressHash(chunk[it]) }
+                val texts = Array(chunk.size) { chunk[it] }
+                val hashArray = connection.createArrayOf("bytea", hashes)
+                val textArray = connection.createArrayOf("text", texts)
+                try {
+                    connection
+                        .prepareStatement(
+                            """
+                            SELECT id, address
+                            FROM ledger
+                            WHERE address_hash = ANY(?) AND address = ANY(?)
+                            FOR KEY SHARE
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.setArray(1, hashArray)
+                            stmt.setArray(2, textArray)
+                            stmt.executeQuery().use { rs ->
+                                while (rs.next()) {
+                                    result[rs.getString(2)] = rs.getLong(1)
+                                }
+                            }
+                        }
+                } finally {
+                    hashArray.free()
+                    textArray.free()
+                }
+            }
+        }
+
+        val allKeys = addresses.keys.toList()
+        selectExisting(allKeys)
+        val missing = allKeys.filter { it !in result }
+        if (missing.isNotEmpty()) {
+            missing.chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+                val texts = Array(chunk.size) { chunk[it] }
+                val stakes = Array(chunk.size) { stakeAddressText(addresses.getValue(chunk[it])) }
+                val textArray = connection.createArrayOf("text", texts)
+                val stakeArray = connection.createArrayOf("text", stakes)
+                try {
+                    connection
+                        .prepareStatement(
+                            """
+                            INSERT INTO ledger (id, address, stake_address)
+                            SELECT nextval('hibernate_sequence'), t.address, t.stake_address
+                            FROM unnest(?::text[], ?::text[]) AS t(address, stake_address)
+                            ON CONFLICT (address_hash) DO NOTHING
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.setArray(1, textArray)
+                            stmt.setArray(2, stakeArray)
+                            stmt.executeUpdate()
+                        }
+                } finally {
+                    textArray.free()
+                    stakeArray.free()
+                }
+            }
+            selectExisting(missing)
+        }
+        check(result.size == addresses.size) { "Failed to resolve all ledger address IDs (${result.size}/${addresses.size})" }
+        return result
+    }
+
+    internal fun resolveAssetIdsBatch(assets: Set<Pair<String, String>>): Map<Pair<String, String>, Long> {
+        if (assets.isEmpty()) return emptyMap()
+        val cache = currentAssetCache()
+        val result = HashMap<Pair<String, String>, Long>(assets.size * 2)
+        val misses = ArrayList<Pair<String, String>>()
+        for (asset in assets) {
+            val cached = cache[asset]
+            if (cached != null) {
+                result[asset] = cached
+            } else {
+                misses.add(asset)
+            }
+        }
+        if (misses.isEmpty()) return result
+
+        val connection = TransactionManager.current().connection.connection as Connection
+
+        fun selectExisting(subset: List<Pair<String, String>>) {
+            subset.chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+                val policies = Array(chunk.size) { chunk[it].first }
+                val names = Array(chunk.size) { chunk[it].second }
+                val policyArray = connection.createArrayOf("text", policies)
+                val nameArray = connection.createArrayOf("text", names)
+                try {
+                    connection
+                        .prepareStatement(
+                            """
+                            SELECT a.id, a.policy, a.name
+                            FROM ledger_assets a
+                            JOIN unnest(?::text[], ?::text[]) AS t(policy, name)
+                              ON a.policy = t.policy AND a.name = t.name
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.setArray(1, policyArray)
+                            stmt.setArray(2, nameArray)
+                            stmt.executeQuery().use { rs ->
+                                while (rs.next()) {
+                                    val key = rs.getString(2) to rs.getString(3)
+                                    val id = rs.getLong(1)
+                                    result[key] = id
+                                    cache[key] = id
+                                }
+                            }
+                        }
+                } finally {
+                    policyArray.free()
+                    nameArray.free()
+                }
+            }
+        }
+
+        selectExisting(misses)
+        val stillMissing = misses.filter { it !in result }
+        if (stillMissing.isNotEmpty()) {
+            stillMissing.chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+                val policies = Array(chunk.size) { chunk[it].first }
+                val names = Array(chunk.size) { chunk[it].second }
+                val policyArray = connection.createArrayOf("text", policies)
+                val nameArray = connection.createArrayOf("text", names)
+                try {
+                    connection
+                        .prepareStatement(
+                            """
+                            INSERT INTO ledger_assets (id, policy, name, image, description)
+                            SELECT nextval('hibernate_sequence'), t.policy, t.name, '', NULL
+                            FROM unnest(?::text[], ?::text[]) AS t(policy, name)
+                            ON CONFLICT (policy, name) DO NOTHING
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.setArray(1, policyArray)
+                            stmt.setArray(2, nameArray)
+                            stmt.executeUpdate()
+                        }
+                } finally {
+                    policyArray.free()
+                    nameArray.free()
+                }
+            }
+            selectExisting(stillMissing)
+        }
+        check(result.size == assets.size) { "Failed to resolve all ledger asset IDs (${result.size}/${assets.size})" }
+        return result
+    }
+
+    internal fun insertLiveUtxosBatch(
+        network: String,
+        outputs: List<FastCreatedOutput>,
+        addressIds: Map<String, Long>,
+        assetIds: Map<Pair<String, String>, Long>,
+    ) {
+        if (outputs.isEmpty()) return
+        val connection = TransactionManager.current().connection.connection as Connection
+        val pendingAssetUtxoIds = ArrayList<Long>()
+        val pendingAssetRefIds = ArrayList<Long>()
+        val pendingAssetAmounts = ArrayList<String>()
+
+        outputs.chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+            val ledgerIds = Array(chunk.size) { addressIds.getValue(chunk[it].addressText) }
+            val txIds = Array(chunk.size) { chunk[it].txId }
+            val txIxs = Array(chunk.size) { chunk[it].txIx }
+            val lovelaces = Array(chunk.size) { chunk[it].coin.toString() }
+            val blocksCreated = Array(chunk.size) { chunk[it].blockCreated }
+            val slotsCreated = Array(chunk.size) { chunk[it].slotCreated }
+
+            val ledgerIdArray = connection.createArrayOf("bigint", ledgerIds)
+            val txIdArray = connection.createArrayOf("text", txIds)
+            val txIxArray = connection.createArrayOf("integer", txIxs)
+            val lovelaceArray = connection.createArrayOf("text", lovelaces)
+            val blockArray = connection.createArrayOf("numeric", blocksCreated)
+            val slotArray = connection.createArrayOf("numeric", slotsCreated)
+            val insertedIds = HashMap<Pair<String, Int>, Long>(chunk.size * 2)
+            try {
+                connection
+                    .prepareStatement(
+                        """
+                        INSERT INTO ledger_utxos (
+                            id, ledger_id, network_key, output_occurrence_id,
+                            tx_id, tx_ix, lovelace, block_created, slot_created,
+                            block_spent, slot_spent, spending_inclusion_id
+                        )
+                        SELECT
+                            nextval('hibernate_sequence'), t.ledger_id, ?, NULL,
+                            t.tx_id, t.tx_ix, t.lovelace, t.block_created, t.slot_created,
+                            NULL, NULL, NULL
+                        FROM unnest(
+                            ?::bigint[], ?::text[], ?::int[], ?::text[], ?::numeric[], ?::numeric[]
+                        ) AS t(ledger_id, tx_id, tx_ix, lovelace, block_created, slot_created)
+                        RETURNING id, tx_id, tx_ix
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setString(1, network)
+                        stmt.setArray(2, ledgerIdArray)
+                        stmt.setArray(3, txIdArray)
+                        stmt.setArray(4, txIxArray)
+                        stmt.setArray(5, lovelaceArray)
+                        stmt.setArray(6, blockArray)
+                        stmt.setArray(7, slotArray)
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                insertedIds[rs.getString(2) to rs.getInt(3)] = rs.getLong(1)
+                            }
+                        }
+                    }
+            } finally {
+                ledgerIdArray.free()
+                txIdArray.free()
+                txIxArray.free()
+                lovelaceArray.free()
+                blockArray.free()
+                slotArray.free()
+            }
+
+            for (output in chunk) {
+                if (output.assets.isEmpty()) continue
+                val utxoId = insertedIds.getValue(output.txId to output.txIx)
+                for (asset in output.assets) {
+                    val assetKey = asset.policy.toHexString() to asset.name.toHexString()
+                    pendingAssetUtxoIds.add(utxoId)
+                    pendingAssetRefIds.add(assetIds.getValue(assetKey))
+                    pendingAssetAmounts.add(asset.quantity.toString())
+                }
+            }
+        }
+
+        if (pendingAssetUtxoIds.isNotEmpty()) {
+            var offset = 0
+            while (offset < pendingAssetUtxoIds.size) {
+                val end = minOf(offset + BULK_SQL_CHUNK_SIZE, pendingAssetUtxoIds.size)
+                val size = end - offset
+                val utxoIds = Array(size) { pendingAssetUtxoIds[offset + it] }
+                val refIds = Array(size) { pendingAssetRefIds[offset + it] }
+                val amounts = Array(size) { pendingAssetAmounts[offset + it] }
+                val utxoArray = connection.createArrayOf("bigint", utxoIds)
+                val refArray = connection.createArrayOf("bigint", refIds)
+                val amountArray = connection.createArrayOf("text", amounts)
+                try {
+                    connection
+                        .prepareStatement(
+                            """
+                            INSERT INTO ledger_utxo_assets (id, ledger_utxo_id, ledger_asset_id, amount)
+                            SELECT nextval('hibernate_sequence'), t.utxo_id, t.asset_id, t.amount
+                            FROM unnest(?::bigint[], ?::bigint[], ?::text[]) AS t(utxo_id, asset_id, amount)
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.setArray(1, utxoArray)
+                            stmt.setArray(2, refArray)
+                            stmt.setArray(3, amountArray)
+                            stmt.executeUpdate()
+                        }
+                } finally {
+                    utxoArray.free()
+                    refArray.free()
+                    amountArray.free()
+                }
+                offset = end
+            }
+        }
+    }
+
+    internal fun upsertGovernanceStatesBatch(
+        network: String,
+        inclusionId: Long,
+        deltas: Map<Pair<String, ByteArrayKey>, BigInteger>,
+        overwrites: Map<Pair<String, ByteArrayKey>, String>,
+    ) {
+        if (deltas.isEmpty() && overwrites.isEmpty()) return
+        val connection = TransactionManager.current().connection.connection as Connection
+        val upserts = LinkedHashMap<Pair<String, ByteArrayKey>, String>(deltas.size + overwrites.size)
+        upserts.putAll(overwrites)
+
+        if (deltas.isNotEmpty()) {
+            val existing = HashMap<Pair<String, ByteArrayKey>, BigInteger>(deltas.size * 2)
+            deltas.keys.toList().chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+                val families = Array(chunk.size) { chunk[it].first }
+                val keys = Array(chunk.size) { chunk[it].second.bytes }
+                val familyArray = connection.createArrayOf("text", families)
+                val keyArray = connection.createArrayOf("bytea", keys)
+                try {
+                    connection
+                        .prepareStatement(
+                            """
+                            SELECT d.family, d.state_key, d.state_value
+                            FROM derived_account_governance_states d
+                            JOIN unnest(?::text[], ?::bytea[]) AS t(family, state_key)
+                              ON d.family = t.family AND d.state_key = t.state_key
+                            WHERE d.network_key = ?
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.setArray(1, familyArray)
+                            stmt.setArray(2, keyArray)
+                            stmt.setString(3, network)
+                            stmt.executeQuery().use { rs ->
+                                while (rs.next()) {
+                                    val pair = rs.getString(1) to ByteArrayKey(rs.getBytes(2))
+                                    existing[pair] = BigInteger(rs.getString(3))
+                                }
+                            }
+                        }
+                } finally {
+                    familyArray.free()
+                    keyArray.free()
+                }
+            }
+            deltas.forEach { (key, delta) ->
+                val prior = existing[key] ?: BigInteger.ZERO
+                upserts[key] = (prior + delta).toString()
+            }
+        }
+
+        upserts.entries.toList().chunked(BULK_SQL_CHUNK_SIZE).forEach { chunk ->
+            val families = Array(chunk.size) { chunk[it].key.first }
+            val keys = Array(chunk.size) { chunk[it].key.second.bytes }
+            val values = Array(chunk.size) { chunk[it].value }
+            val familyArray = connection.createArrayOf("text", families)
+            val keyArray = connection.createArrayOf("bytea", keys)
+            val valueArray = connection.createArrayOf("text", values)
+            try {
+                connection
+                    .prepareStatement(
+                        """
+                        INSERT INTO derived_account_governance_states (
+                            network_key, family, state_key, state_value, inclusion_id, member_id
+                        )
+                        SELECT ?, t.family, t.state_key, t.state_value, ?, NULL
+                        FROM unnest(?::text[], ?::bytea[], ?::text[]) AS t(family, state_key, state_value)
+                        ON CONFLICT (network_key, family, state_key)
+                        DO UPDATE SET
+                            state_value = EXCLUDED.state_value,
+                            inclusion_id = EXCLUDED.inclusion_id,
+                            member_id = NULL
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setString(1, network)
+                        stmt.setLong(2, inclusionId)
+                        stmt.setArray(3, familyArray)
+                        stmt.setArray(4, keyArray)
+                        stmt.setArray(5, valueArray)
+                        stmt.executeUpdate()
+                    }
+            } finally {
+                familyArray.free()
+                keyArray.free()
+                valueArray.free()
+            }
+        }
     }
 
     private fun selectAddressId(
@@ -543,6 +1044,7 @@ object LedgerRepository {
                         SELECT c.id
                         FROM chain_inclusions c
                         WHERE c.network_key = ?
+                          AND NOT c.archival_pruned
                           AND c.slot < ?
                           AND c.id NOT IN (SELECT id FROM protected)
                           AND NOT EXISTS (
@@ -552,22 +1054,6 @@ object LedgerRepository {
                               SELECT 1 FROM ledger_utxos u
                               WHERE u.spending_inclusion_id IS NOT NULL
                                 AND u.spending_inclusion_id = c.id
-                          )
-                          AND (
-                              octet_length(c.raw_body) > 0
-                              OR octet_length(c.raw_header) > 0
-                              OR EXISTS (SELECT 1 FROM transaction_batches b WHERE b.inclusion_id = c.id)
-                              OR EXISTS (SELECT 1 FROM reversible_changes r WHERE r.inclusion_id = c.id)
-                              OR EXISTS (SELECT 1 FROM leios_announcements a WHERE a.inclusion_id = c.id)
-                              OR EXISTS (SELECT 1 FROM leios_certifications lc WHERE lc.inclusion_id = c.id)
-                              OR (
-                                  NOT EXISTS (SELECT 1 FROM derived_account_governance_states d WHERE d.inclusion_id = c.id)
-                                  AND NOT EXISTS (
-                                      SELECT 1 FROM reversible_changes r
-                                      WHERE r.prior_inclusion_id IS NOT NULL
-                                        AND r.prior_inclusion_id = c.id
-                                  )
-                              )
                           )
                         ORDER BY c.slot ASC, c.id ASC
                         LIMIT ?
@@ -768,9 +1254,9 @@ object LedgerRepository {
                                 .prepareStatement(
                                     """
                                     UPDATE chain_inclusions
-                                    SET raw_header = ''::bytea, raw_body = ''::bytea
+                                    SET raw_header = ''::bytea, raw_body = ''::bytea, archival_pruned = true
                                     WHERE id = ANY(?)
-                                      AND (octet_length(raw_header) > 0 OR octet_length(raw_body) > 0)
+                                      AND (NOT archival_pruned OR octet_length(raw_header) > 0 OR octet_length(raw_body) > 0)
                                     """.trimIndent(),
                                 ).use { stmt ->
                                     stmt.setArray(1, inclusionArray)

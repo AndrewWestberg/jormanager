@@ -669,12 +669,22 @@ class LedgerPruningIntegrationTest {
             // Verify all 7 indexes from 052-archival-prune-indexes.xml exist and match archival SQL predicates
             val expectedIndexes = setOf(
                 "ix_chain_inclusions_network_slot_id",
+                "ix_chain_inclusions_archival_pending",
+                "ix_ledger_utxos_live_ref",
                 "ix_transaction_members_parent_id",
                 "ix_derived_account_governance_states_inclusion",
                 "ix_derived_account_governance_states_member",
                 "ix_reversible_changes_prior_inclusion",
                 "ix_reversible_changes_prior_member",
                 "ix_leios_content_references_batch",
+            )
+            val droppedIndexes = setOf(
+                "idx_block_created",
+                "idx_spent",
+                "idx_slot_spent",
+                "ix_adopted_chain_slot",
+                "idx_tx_id_tx_ix",
+                "ix_member_txid",
             )
             val existingIndexes =
                 transaction {
@@ -690,6 +700,7 @@ class LedgerPruningIntegrationTest {
                     names
                 }
             assertThat(existingIndexes).containsAtLeastElementsIn(expectedIndexes)
+            assertThat(existingIndexes).containsNoneIn(droppedIndexes)
 
             // With enable_seqscan = off, PostgreSQL can only pick a partial index if the SQL predicates strictly imply it
             fun explainWithIndexesOnly(
@@ -907,28 +918,30 @@ class LedgerPruningIntegrationTest {
 
             transaction {
                 val conn = TransactionManager.current().connection.connection as Connection
+                val poolKey = "pool_abc".toByteArray()
                 conn
                     .prepareStatement(
                         """
                         INSERT INTO derived_account_governance_states
-                        (network_key, state_kind, state_key, inclusion_id, state_value)
-                        VALUES (?, 'pool_registration', 'pool_abc', ?, 'updated-at-tip')
+                        (network_key, family, state_key, inclusion_id, state_value)
+                        VALUES (?, 'POOL_REGISTRATION', ?, ?, 'updated-at-tip')
                         """.trimIndent(),
                     ).use { stmt ->
                         stmt.setString(1, network)
-                        stmt.setLong(2, tipInclusion)
+                        stmt.setBytes(2, poolKey)
+                        stmt.setLong(3, tipInclusion)
                         stmt.executeUpdate()
                     }
                 conn
                     .prepareStatement(
                         """
                         INSERT INTO reversible_changes
-                        (network_key, inclusion_id, state_kind, state_key, prior_inclusion_id, prior_value)
-                        VALUES (?, ?, 'pool_registration', 'pool_abc', ?, 'original-at-old')
+                        (inclusion_id, sequence, family, state_key, prior_inclusion_id, prior_value)
+                        VALUES (?, 0, 'POOL_REGISTRATION', ?, ?, 'original-at-old')
                         """.trimIndent(),
                     ).use { stmt ->
-                        stmt.setString(1, network)
-                        stmt.setLong(2, tipInclusion)
+                        stmt.setLong(1, tipInclusion)
+                        stmt.setBytes(2, poolKey)
                         stmt.setLong(3, oldInclusion)
                         stmt.executeUpdate()
                     }
@@ -959,17 +972,123 @@ class LedgerPruningIntegrationTest {
                     }
                 assertThat(remainingJournalCount).isEqualTo(1L)
 
-                // Old inclusion must be compacted (header/body cleared) but retained so prior_inclusion_id FK stays valid
-                val oldHeaderBytes =
-                    conn.prepareStatement("SELECT octet_length(raw_header), octet_length(raw_body) FROM chain_inclusions WHERE id = ?").use { stmt ->
+                // Old inclusion must be compacted (header/body cleared, archival_pruned = true) so it is never re-scanned
+                val (headerLen, bodyLen, prunedFlag) =
+                    conn.prepareStatement("SELECT octet_length(raw_header), octet_length(raw_body), archival_pruned FROM chain_inclusions WHERE id = ?").use { stmt ->
                         stmt.setLong(1, oldInclusion)
                         stmt.executeQuery().use { rs ->
                             check(rs.next())
-                            rs.getInt(1) to rs.getInt(2)
+                            Triple(rs.getInt(1), rs.getInt(2), rs.getBoolean(3))
                         }
                     }
-                assertThat(oldHeaderBytes).isEqualTo(0 to 0)
+                assertThat(headerLen).isEqualTo(0)
+                assertThat(bodyLen).isEqualTo(0)
+                assertThat(prunedFlag).isTrue()
             }
+
+            // Re-running archival pruning immediately returns 0 without re-scanning compacted rows
+            val secondPass = LedgerRepository.pruneArchivalHistory(
+                network = network,
+                beforeSlot = 90_000L.toBigDecimal(),
+                minRetainedInclusions = 1,
+                batchSize = 100,
+            )
+            assertThat(secondPass).isEqualTo(0L)
+        }
+
+    @Test
+    fun archivalPruningSkipsCompactedStubsViaPartialIndexAndDefersMaintenanceWhileSyncing() =
+        withDatabase { dataSource, coordinator ->
+            val network = "syncing-defer-prune"
+            val genesisHash = "ef".repeat(32)
+            coordinator.registerNetwork(network, genesisHash)
+
+            val pinnedInclusions = (1..200).map { i -> insertInclusion(network, slot = i * 10L, height = i.toLong()) }
+            val tipInclusion = insertInclusion(network, slot = 200_000L, height = 2_000L)
+
+            transaction {
+                val conn = TransactionManager.current().connection.connection as Connection
+                conn
+                    .prepareStatement(
+                        """
+                        INSERT INTO derived_account_governance_states
+                        (network_key, family, state_key, state_value, inclusion_id)
+                        VALUES (?, 'STAKE_REGISTRATION', ?, '{}', ?)
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        pinnedInclusions.forEachIndexed { idx, incId ->
+                            stmt.setString(1, network)
+                            stmt.setBytes(2, txHash(idx + 1))
+                            stmt.setLong(3, incId)
+                            stmt.addBatch()
+                        }
+                        stmt.executeBatch()
+                    }
+                // Insert an orphaned address to verify orphan scan is deferred while status == 'syncing'
+                LedgerTable.insert {
+                    it[address] = LedgerRepository.addressText(addressBytes(9999))
+                    it[stakeAddress] = null
+                }
+                SyncStatesTable.update({ SyncStatesTable.network eq network }) {
+                    it[completeInclusion] = tipInclusion
+                    it[status] = "syncing"
+                }
+            }
+
+            val nodeRepository = mockk<NodeRepository>()
+            every { nodeRepository.findAll() } returns emptyList()
+            val service =
+                LedgerPruningService(
+                    dataSource = dataSource,
+                    nodeRepository = nodeRepository,
+                    fileRepository = mockk<FileRepository>(relaxed = true),
+                    cardanoRepository = mockk<CardanoRepository>(relaxed = true),
+                    jsonMapper = jsonMapper,
+                    inactivityMinutes = 30L,
+                    archivalPruningEnabled = true,
+                    archivalRetentionMinutes = 1_440L,
+                    deferMaintenanceWhileSyncing = true,
+                    vacuumEnabled = true,
+                    minRetainedInclusions = 1,
+                )
+
+            val firstSweep = service.pruneOnce()
+            assertThat(firstSweep.archivalInclusionsPruned).isEqualTo(200L)
+            assertThat(firstSweep.orphanedAddressesDeleted).isEqualTo(0L)
+            assertThat(firstSweep.vacuumCompleted).isFalse()
+
+            // Verify EXPLAIN uses ix_chain_inclusions_archival_pending (0 rows returned on second pass)
+            val plan = explainPlan { conn ->
+                conn.createStatement().use { it.execute("SET LOCAL enable_seqscan = off") }
+                conn
+                    .prepareStatement(
+                        """
+                        EXPLAIN (ANALYZE, FORMAT TEXT)
+                        SELECT c.id
+                        FROM chain_inclusions c
+                        WHERE c.network_key = ?
+                          AND NOT c.archival_pruned
+                          AND c.slot < ?
+                        ORDER BY c.slot ASC, c.id ASC
+                        LIMIT 50
+                        """.trimIndent(),
+                    ).apply {
+                        setString(1, network)
+                        setBigDecimal(2, BigDecimal.valueOf(100_000L))
+                    }
+            }
+            assertThat(plan).contains("ix_chain_inclusions_archival_pending")
+
+            // Once status transitions to complete, orphan cleanup and VACUUM execute cleanly
+            transaction {
+                SyncStatesTable.update({ SyncStatesTable.network eq network }) {
+                    it[status] = "complete"
+                }
+            }
+            val completeSweep = service.pruneOnce()
+            assertThat(completeSweep.archivalInclusionsPruned).isEqualTo(0L)
+            assertThat(completeSweep.orphanedAddressesDeleted).isEqualTo(1L)
+            assertThat(completeSweep.vacuumCompleted).isTrue()
         }
 
     @Test

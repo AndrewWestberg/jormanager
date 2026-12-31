@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="059-blockfetch-catchup-performance" author="jormanager">
+        <sql splitStatements="true"><![CDATA[
+ALTER TABLE chain_inclusions
+    ADD COLUMN IF NOT EXISTS archival_pruned boolean NOT NULL DEFAULT false;
+
+UPDATE chain_inclusions c
+SET archival_pruned = true
+WHERE NOT c.archival_pruned
+  AND octet_length(c.raw_header) = 0
+  AND octet_length(c.raw_body) = 0
+  AND NOT EXISTS (SELECT 1 FROM transaction_batches b WHERE b.inclusion_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM reversible_changes r WHERE r.inclusion_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM leios_announcements a WHERE a.inclusion_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM leios_certifications lc WHERE lc.inclusion_id = c.id);
+
+CREATE INDEX IF NOT EXISTS ix_chain_inclusions_archival_pending
+    ON chain_inclusions(network_key, slot, id)
+    WHERE NOT archival_pruned;
+
+CREATE INDEX IF NOT EXISTS ix_ledger_utxos_live_ref
+    ON ledger_utxos(tx_id, tx_ix)
+    WHERE network_key IS NOT NULL AND spending_inclusion_id IS NULL;
+
+DROP INDEX IF EXISTS idx_block_created;
+DROP INDEX IF EXISTS idx_spent;
+DROP INDEX IF EXISTS idx_slot_spent;
+DROP INDEX IF EXISTS ix_adopted_chain_slot;
+DROP INDEX IF EXISTS idx_tx_id_tx_ix;
+DROP INDEX IF EXISTS ix_member_txid;
+DROP TABLE IF EXISTS blockfetch;
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

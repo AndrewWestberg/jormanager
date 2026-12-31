@@ -67,6 +67,7 @@ class LedgerProjectionAndThrottleTest {
         var adopted: Boolean,
         var complete: Boolean,
         val source: String = "direct",
+        val archivalPruned: Boolean = false,
     )
 
     private data class HistoryRow(
@@ -346,6 +347,7 @@ class LedgerProjectionAndThrottleTest {
                                 "adopted" -> row.adopted
                                 "complete" -> row.complete
                                 "source" -> row.source
+                                "archival_pruned" -> row.archivalPruned
                                 else -> error("Unexpected chain_inclusions column '$col' in SQL: $sql")
                             }
                         }

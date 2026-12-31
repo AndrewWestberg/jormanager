@@ -32,6 +32,7 @@ import io.ktor.network.sockets.aSocket
 import io.ktor.network.sockets.connection
 import kotlinx.coroutines.*
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.SmartLifecycle
 import org.springframework.context.annotation.Lazy
 import org.springframework.data.repository.findByIdOrNull
@@ -50,6 +51,10 @@ class ChainMonitor(
     private val pooltoolService: PooltoolService,
     private val cardanoRepository: CardanoRepository,
     private val coordinator: ChainIngestionCoordinator,
+    @param:Value("\${jormanager.chain.max-batch-size:256}")
+    private val maxBatchSize: Int = 256,
+    @param:Value("\${jormanager.chain.max-permits:512}")
+    private val maxPermits: Int = 512,
 ) : SmartLifecycle {
     private val log = KotlinLogging.logger("ChainMonitor")
     private val lifecycle = ScopedJobMonitorLifecycle()
@@ -233,7 +238,16 @@ class ChainMonitor(
                 val byron = requireNotNull(jsonMapper.readValue(byronFile.content, GenesisByron::class.java))
                 val epochSlots = Math.multiplyExact(byron.protocolConsts.k, 10L)
                 require(epochSlots > 0)
-                session = NetworkChainSession(key, coordinator, node.isDefault, coordinator.beginSession(key), epochSlots)
+                session =
+                    NetworkChainSession(
+                        networkKey = key,
+                        coordinator = coordinator,
+                        defaultNetwork = node.isDefault,
+                        generation = coordinator.beginSession(key),
+                        byronEpochSlots = epochSlots,
+                        maxPermits = maxPermits,
+                        maxBatchSize = maxBatchSize,
+                    )
                 val configValues = lenientJsonMapper.readValue(config.content, Map::class.java)
                 val byronGenesisHash = requireNotNull(configValues?.get("ByronGenesisHash") as? String) { "Byron genesis hash missing" }
                 require(GenesisLedgerDecoder.verifyByronGenesisHash(byronFile.content, byronGenesisHash.hexToByteArray())) { "Byron genesis hash mismatch" }
@@ -295,7 +309,7 @@ class ChainMonitor(
                                         intersectionPoints,
                                         persistChainHeaders = !node.isDefault,
                                     ),
-                                    BlockFetchProtocol(active, leios, this),
+                                    BlockFetchProtocol(active, leios, this, maxBatchSize = maxBatchSize),
                                     leios,
                                 )
                             } catch (failure: Throwable) {

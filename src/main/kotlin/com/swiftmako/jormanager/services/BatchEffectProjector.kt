@@ -87,7 +87,7 @@ class BatchEffectProjector(
                 upper: BigInteger? = null
             ) {
                 val index = effectPosition++
-                if (AccountEffectsTable.selectAll().where { (AccountEffectsTable.member eq memberId) and (AccountEffectsTable.position eq index) }.empty()) {
+                if (context.isNewInclusion || AccountEffectsTable.selectAll().where { (AccountEffectsTable.member eq memberId) and (AccountEffectsTable.position eq index) }.empty()) {
                     AccountEffectsTable.insert {
                         it[member] = memberId
                         it[AccountEffectsTable.position] = index
@@ -135,19 +135,157 @@ class BatchEffectProjector(
             }
             tx.fields[22]?.let { effect("DONATION", byteArrayOf(), it.requireUntaggedInteger()) }
             tx.votes.forEachIndexed { index, vote ->
-                val key = byteArrayOf(vote.voterKind.toByte()) + vote.voterHash + vote.actionTransactionId + byteArrayOf((vote.actionIndex ushr 8).toByte(), vote.actionIndex.toByte())
-                val typed = mapOf("voterKind" to vote.voterKind, "voterHash" to vote.voterHash.toHexString(), "actionTxId" to vote.actionTransactionId.toHexString(), "actionIndex" to vote.actionIndex, "vote" to vote.vote, "anchor" to vote.anchor?.let(::cborValue))
-                governance(memberId, index, "VOTE", key, null, requireNotNull(tx.fields[19]), typed, valid)
+                val (key, typed) = voteProjection(vote)
+                governance(context, memberId, index, "VOTE", key, null, requireNotNull(tx.fields[19]), typed, valid)
                 if (valid) project(network, inclusion, memberId, "VOTE", key, json.writeValueAsString(typed), context.nextSequence++)
             }
             tx.proposals.forEachIndexed { index, proposal ->
-                val key = tx.bodyId + byteArrayOf((index ushr 8).toByte(), index.toByte())
-                val typed = mapOf("actionKind" to proposal.actionKind, "deposit" to proposal.deposit.toString(), "rewardAccount" to proposal.rewardAccount.toHexString(), "action" to cborValue(proposal.action), "anchor" to cborValue(proposal.anchor))
-                governance(memberId, index, "PROPOSAL", key, proposal.deposit, proposal.raw, typed, valid)
+                val (key, typed) = proposalProjection(tx.bodyId, index, proposal)
+                governance(context, memberId, index, "PROPOSAL", key, proposal.deposit, proposal.raw, typed, valid)
                 if (valid) project(network, inclusion, memberId, "PROPOSAL", key, json.writeValueAsString(typed), context.nextSequence++)
             }
         }
         return batchId
+    }
+
+    /**
+     * Fast-catchup projection for historical blocks beyond the archival and spent-UTxO retention
+     * cutoff. Nets out intra-batch UTxO creation/spending in memory, directly deletes externally
+     * spent UTxOs, bulk-inserts surviving UTxOs/assets, and bulk-upserts derived governance states.
+     */
+    internal fun applyFastCatchupBatch(
+        network: String,
+        inclusionId: Long,
+        blocks: List<Triple<BigInteger, BigInteger, DecodedLedgerBlock>>,
+    ) {
+        val createdOutputs = LinkedHashMap<Pair<String, Int>, LedgerRepository.FastCreatedOutput>()
+        val externalSpends = LinkedHashSet<Pair<String, Int>>()
+        val governanceDeltas = LinkedHashMap<Pair<String, LedgerRepository.ByteArrayKey>, BigInteger>()
+        val governanceOverwrites = LinkedHashMap<Pair<String, LedgerRepository.ByteArrayKey>, String>()
+
+        fun addDelta(
+            kind: String,
+            address: ByteArray,
+            amount: BigInteger,
+        ) {
+            val key = kind to LedgerRepository.ByteArrayKey(address)
+            governanceDeltas[key] = (governanceDeltas[key] ?: BigInteger.ZERO) + amount
+        }
+
+        fun spendInput(input: DecodedInput) {
+            val ref = input.transactionId.toHexString() to input.index
+            if (createdOutputs.remove(ref) == null) {
+                if (!externalSpends.add(ref)) {
+                    throw IllegalStateException("Referenced input is outside complete indexed coverage")
+                }
+            }
+        }
+
+        for ((height, slot, decoded) in blocks) {
+            val heightDecimal = height.toBigDecimal()
+            val slotDecimal = slot.toBigDecimal()
+            for (batch in decoded.transactions) {
+                val valid = requireNotNull(batch.isValid) { "A submission is not an adopted batch" }
+                val ordered = batch.children + batch.parent
+                val batchIds = ordered.map { it.bodyId.toHexString() }.toSet()
+                ordered.forEach { tx -> require(tx.inputs.none { it.transactionId.toHexString() in batchIds }) { "Same-batch spending reference" } }
+                val checkpoints = BatchAccountCheckpoints(batch)
+
+                for (tx in ordered) {
+                    val txIdHex = tx.bodyId.toHexString()
+                    if (valid) {
+                        tx.inputs.forEach(::spendInput)
+                        tx.outputs.forEachIndexed { index, output ->
+                            val ref = txIdHex to index
+                            check(ref !in createdOutputs) { "Duplicate adopted output reference" }
+                            createdOutputs[ref] =
+                                LedgerRepository.FastCreatedOutput(
+                                    txId = txIdHex,
+                                    txIx = index,
+                                    addressBytes = output.address,
+                                    addressText = LedgerRepository.addressText(output.address),
+                                    coin = output.coin,
+                                    assets = output.assets,
+                                    blockCreated = heightDecimal,
+                                    slotCreated = slotDecimal,
+                                )
+                        }
+                    } else {
+                        tx.collateralInputs.forEach(::spendInput)
+                        tx.collateralReturn?.let { output ->
+                            val ref = txIdHex to tx.outputs.size
+                            check(ref !in createdOutputs) { "Duplicate adopted output reference" }
+                            createdOutputs[ref] =
+                                LedgerRepository.FastCreatedOutput(
+                                    txId = txIdHex,
+                                    txIx = tx.outputs.size,
+                                    addressBytes = output.address,
+                                    addressText = LedgerRepository.addressText(output.address),
+                                    coin = output.coin,
+                                    assets = output.assets,
+                                    blockCreated = heightDecimal,
+                                    slotCreated = slotDecimal,
+                                )
+                        }
+                    }
+
+                    if (valid) {
+                        tx.startingAccountIntervals.forEach { checkpoints.starting(it) }
+                        tx.accountIntervals.forEach { checkpoints.current(it) }
+                        tx.withdrawals.forEach {
+                            checkpoints.withdraw(it.address, it.amount)
+                            addDelta("WITHDRAWAL", it.address, it.amount)
+                        }
+                        tx.certificates.forEach { cert ->
+                            val (family, key, typed) = certificateProjection(cert)
+                            governanceOverwrites[family to LedgerRepository.ByteArrayKey(key)] = json.writeValueAsString(typed)
+                            if (cert.kind == 3) {
+                                governanceOverwrites["POOL_RETIREMENT" to LedgerRepository.ByteArrayKey(key)] = "null"
+                            }
+                        }
+                        tx.directDeposits.forEach {
+                            checkpoints.deposit(it.address, it.amount)
+                            addDelta("DIRECT_DEPOSIT", it.address, it.amount)
+                        }
+                        tx.fields[22]?.let { addDelta("DONATION", byteArrayOf(), it.requireUntaggedInteger()) }
+                        tx.votes.forEach { vote ->
+                            val (key, typed) = voteProjection(vote)
+                            governanceOverwrites["VOTE" to LedgerRepository.ByteArrayKey(key)] = json.writeValueAsString(typed)
+                        }
+                        tx.proposals.forEachIndexed { index, proposal ->
+                            val (key, typed) = proposalProjection(tx.bodyId, index, proposal)
+                            governanceOverwrites["PROPOSAL" to LedgerRepository.ByteArrayKey(key)] = json.writeValueAsString(typed)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (externalSpends.isNotEmpty()) {
+            val deleted = LedgerRepository.deleteSpentBatch(network, externalSpends)
+            if (deleted != externalSpends.size) {
+                throw IllegalStateException("Referenced input is outside complete indexed coverage")
+            }
+        }
+
+        val survivingOutputs = createdOutputs.values.toList()
+        if (survivingOutputs.isNotEmpty()) {
+            val distinctAddresses = HashMap<String, ByteArray>(survivingOutputs.size)
+            val distinctAssets = HashSet<Pair<String, String>>()
+            for (output in survivingOutputs) {
+                distinctAddresses.putIfAbsent(output.addressText, output.addressBytes)
+                for (asset in output.assets) {
+                    distinctAssets.add(asset.policy.toHexString() to asset.name.toHexString())
+                }
+            }
+            val addressIds = LedgerRepository.resolveAddressIdsBatch(distinctAddresses)
+            val assetIds = LedgerRepository.resolveAssetIdsBatch(distinctAssets)
+            LedgerRepository.insertLiveUtxosBatch(network, survivingOutputs, addressIds, assetIds)
+        }
+
+        if (governanceDeltas.isNotEmpty() || governanceOverwrites.isNotEmpty()) {
+            LedgerRepository.upsertGovernanceStatesBatch(network, inclusionId, governanceDeltas, governanceOverwrites)
+        }
     }
 
     private fun member(
@@ -317,19 +455,11 @@ class BatchEffectProjector(
         context.pendingData.clear()
     }
 
-    private fun certificate(
-        context: LedgerRepository.ProjectionContext,
-        member: Long,
-        position: Int,
-        cert: DecodedCertificate,
-        effective: Boolean
-    ) {
+    private fun certificateProjection(cert: DecodedCertificate): Triple<String, ByteArray, Map<String, Any?>> {
         val credential = cert.credential?.let { byteArrayOf(it.kind.toByte()) + it.hash }
         val key = cert.pool ?: credential ?: cert.raw.hash256()
         val typed = linkedMapOf<String, Any?>("tag" to cert.kind, "credential" to credential?.toHexString(), "pool" to cert.pool?.toHexString(), "amount" to cert.amount?.toString(), "epoch" to cert.epoch?.toString(), "payload" to cborValue(cert.raw))
         cert.poolParameters?.let { pool -> typed["poolParameters"] = mapOf("operator" to pool.operator.toHexString(), "vrf" to pool.vrf.toHexString(), "blsPublicKey" to pool.blsPublicKey?.toHexString(), "blsProof" to pool.blsProof?.toHexString(), "pledge" to pool.pledge.toString(), "cost" to pool.cost.toString(), "marginNumerator" to pool.marginNumerator.toString(), "marginDenominator" to pool.marginDenominator.toString(), "rewardAccount" to pool.rewardAccount.toHexString(), "owners" to pool.owners.map { it.toHexString() }, "relays" to cborValue(pool.relays), "metadata" to pool.metadata?.let(::cborValue)) }
-        governance(member, position, "CERTIFICATE", key, cert.amount, cert.raw, typed, effective)
-        if (!effective) return
         // Registration intent and scheduled retirement are distinct from epoch-bound activation/refund.
         val family = when (cert.kind) {
             3 -> "POOL_REGISTRATION"
@@ -341,11 +471,41 @@ class BatchEffectProjector(
             16, 17, 18 -> "DREP"
             else -> "CERTIFICATE_${cert.kind}"
         }
+        return Triple(family, key, typed)
+    }
+
+    private fun voteProjection(vote: DecodedVote): Pair<ByteArray, Map<String, Any?>> {
+        val key = byteArrayOf(vote.voterKind.toByte()) + vote.voterHash + vote.actionTransactionId + byteArrayOf((vote.actionIndex ushr 8).toByte(), vote.actionIndex.toByte())
+        val typed = mapOf("voterKind" to vote.voterKind, "voterHash" to vote.voterHash.toHexString(), "actionTxId" to vote.actionTransactionId.toHexString(), "actionIndex" to vote.actionIndex, "vote" to vote.vote, "anchor" to vote.anchor?.let(::cborValue))
+        return key to typed
+    }
+
+    private fun proposalProjection(
+        txBodyId: ByteArray,
+        index: Int,
+        proposal: DecodedProposal,
+    ): Pair<ByteArray, Map<String, Any?>> {
+        val key = txBodyId + byteArrayOf((index ushr 8).toByte(), index.toByte())
+        val typed = mapOf("actionKind" to proposal.actionKind, "deposit" to proposal.deposit.toString(), "rewardAccount" to proposal.rewardAccount.toHexString(), "action" to cborValue(proposal.action), "anchor" to cborValue(proposal.anchor))
+        return key to typed
+    }
+
+    private fun certificate(
+        context: LedgerRepository.ProjectionContext,
+        member: Long,
+        position: Int,
+        cert: DecodedCertificate,
+        effective: Boolean
+    ) {
+        val (family, key, typed) = certificateProjection(cert)
+        governance(context, member, position, "CERTIFICATE", key, cert.amount, cert.raw, typed, effective)
+        if (!effective) return
         project(context.network, context.inclusion, member, family, key, json.writeValueAsString(typed), context.nextSequence++)
         if (cert.kind == 3) project(context.network, context.inclusion, member, "POOL_RETIREMENT", key, "null", context.nextSequence++)
     }
 
     private fun governance(
+        context: LedgerRepository.ProjectionContext,
         member: Long,
         position: Int,
         kind: String,
@@ -355,7 +515,7 @@ class BatchEffectProjector(
         typed: Any,
         effective: Boolean
     ) {
-        if (CertificateGovernanceEffectsTable.selectAll().where { (CertificateGovernanceEffectsTable.member eq member) and (CertificateGovernanceEffectsTable.kind eq kind) and (CertificateGovernanceEffectsTable.position eq position) }.empty()) {
+        if (context.isNewInclusion || CertificateGovernanceEffectsTable.selectAll().where { (CertificateGovernanceEffectsTable.member eq member) and (CertificateGovernanceEffectsTable.kind eq kind) and (CertificateGovernanceEffectsTable.position eq position) }.empty()) {
             CertificateGovernanceEffectsTable.insert {
                 it[CertificateGovernanceEffectsTable.member] = member
                 it[CertificateGovernanceEffectsTable.position] = position

@@ -42,6 +42,8 @@ class LedgerPruningService(
     private val archivalRetentionMinutes: Long = DEFAULT_ARCHIVAL_RETENTION_MINUTES,
     @param:Value("\${jormanager.ledger.prune.legacy-enabled:false}")
     private val legacyPruningEnabled: Boolean = false,
+    @param:Value("\${jormanager.ledger.prune.defer-maintenance-while-syncing:true}")
+    private val deferMaintenanceWhileSyncing: Boolean = true,
     @param:Value("\${jormanager.ledger.prune.min-retained-inclusions:${LedgerRepository.DEFAULT_MIN_RETAINED_INCLUSIONS}}")
     private val minRetainedInclusions: Int = LedgerRepository.DEFAULT_MIN_RETAINED_INCLUSIONS,
 ) {
@@ -141,20 +143,25 @@ class LedgerPruningService(
                     cancellation = cancellation,
                 )
             }
-            checkpoint()
-            val orphansDeleted = LedgerRepository.pruneOrphanedAddresses(
-                batchSize = batchSize,
-                onBatchCompleted = checkpoint,
-                cancellation = cancellation,
-            )
-            val shouldVacuumLedger = vacuumEnabled && (spentDeleted > 0L || orphansDeleted > 0L || legacyDeleted > 0L)
+            val deferMaintenance = deferMaintenanceWhileSyncing && hasSyncingNetwork()
+            val orphansDeleted = if (deferMaintenance) {
+                0L
+            } else {
+                checkpoint()
+                LedgerRepository.pruneOrphanedAddresses(
+                    batchSize = batchSize,
+                    onBatchCompleted = checkpoint,
+                    cancellation = cancellation,
+                )
+            }
+            val shouldVacuumLedger = !deferMaintenance && vacuumEnabled && (spentDeleted > 0L || orphansDeleted > 0L || legacyDeleted > 0L)
             val ledgerVacuumed = if (shouldVacuumLedger) {
                 checkpoint()
                 vacuumLedgerTables(cancellation)
             } else {
                 false
             }
-            val shouldVacuumArchival = vacuumEnabled && archivalPruned > 0L
+            val shouldVacuumArchival = !deferMaintenance && vacuumEnabled && archivalPruned > 0L
             val archivalVacuumed = if (shouldVacuumArchival) {
                 checkpoint()
                 vacuumArchivalTables(cancellation)
@@ -235,42 +242,11 @@ class LedgerPruningService(
         }
 
     internal fun vacuumLedgerTables(cancellation: PruneCancellation = PruneCancellation()): Boolean =
-        try {
-            cancellation.checkCancelled()
-            dataSource.connection.use { connection ->
-                val previousAutoCommit = connection.autoCommit
-                try {
-                    if (!previousAutoCommit) {
-                        connection.rollback()
-                        connection.autoCommit = true
-                    }
-                    connection.createStatement().use { statement ->
-                        listOf(
-                            "ledger_utxo_assets",
-                            "ledger_utxos",
-                            "ledger",
-                        ).forEach { table ->
-                            cancellation.withCancellableStatement(statement) {
-                                it.execute("VACUUM (ANALYZE) $table")
-                            }
-                        }
-                    }
-                    true
-                } finally {
-                    if (connection.autoCommit != previousAutoCommit) {
-                        connection.autoCommit = previousAutoCommit
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (cancellation.isCancelled && PruneCancellation.isQueryCancelled(e)) {
-                throw CancellationException("Ledger VACUUM cancelled", e)
-            }
-            log.warn(e) { "Non-blocking VACUUM (ANALYZE) after ledger pruning did not complete" }
-            false
-        }
+        vacuumTables(
+            tables = listOf("ledger_utxo_assets", "ledger_utxos", "ledger"),
+            label = "ledger",
+            cancellation = cancellation,
+        )
 
     private fun hasCompleteNetwork(): Boolean =
         transaction {
@@ -281,51 +257,71 @@ class LedgerPruningService(
                 .any()
         }
 
+    private fun hasSyncingNetwork(): Boolean =
+        transaction {
+            SyncStatesTable
+                .select(SyncStatesTable.network)
+                .where { SyncStatesTable.status eq "syncing" }
+                .limit(1)
+                .any()
+        }
+
     internal fun vacuumArchivalTables(cancellation: PruneCancellation = PruneCancellation()): Boolean =
+        vacuumTables(
+            tables = listOf(
+                "member_data",
+                "input_occurrences",
+                "output_assets",
+                "output_occurrences",
+                "account_effects",
+                "certificate_governance_effects",
+                "reversible_changes",
+                "leios_content_references",
+                "leios_certifications",
+                "leios_announcements",
+                "transaction_members",
+                "transaction_batches",
+                "chain_inclusions",
+            ),
+            label = "archival",
+            cancellation = cancellation,
+        )
+
+    private fun vacuumTables(
+        tables: List<String>,
+        label: String,
+        cancellation: PruneCancellation,
+    ): Boolean =
         try {
-            cancellation.checkCancelled()
-            dataSource.connection.use { connection ->
-                val previousAutoCommit = connection.autoCommit
-                try {
-                    if (!previousAutoCommit) {
-                        connection.rollback()
-                        connection.autoCommit = true
-                    }
-                    connection.createStatement().use { statement ->
-                        listOf(
-                            "member_data",
-                            "input_occurrences",
-                            "output_assets",
-                            "output_occurrences",
-                            "account_effects",
-                            "certificate_governance_effects",
-                            "reversible_changes",
-                            "leios_content_references",
-                            "leios_certifications",
-                            "leios_announcements",
-                            "transaction_members",
-                            "transaction_batches",
-                            "chain_inclusions",
-                        ).forEach { table ->
+            tables.forEach { table ->
+                cancellation.checkCancelled()
+                dataSource.connection.use { connection ->
+                    val previousAutoCommit = connection.autoCommit
+                    try {
+                        if (!previousAutoCommit) {
+                            connection.rollback()
+                            connection.autoCommit = true
+                        }
+                        connection.createStatement().use { statement ->
                             cancellation.withCancellableStatement(statement) {
                                 it.execute("VACUUM (ANALYZE) $table")
                             }
                         }
-                    }
-                    true
-                } finally {
-                    if (connection.autoCommit != previousAutoCommit) {
-                        connection.autoCommit = previousAutoCommit
+                    } finally {
+                        if (connection.autoCommit != previousAutoCommit) {
+                            connection.autoCommit = previousAutoCommit
+                        }
                     }
                 }
             }
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (cancellation.isCancelled && PruneCancellation.isQueryCancelled(e)) {
-                throw CancellationException("Archival VACUUM cancelled", e)
+                throw CancellationException("Ledger VACUUM cancelled", e)
             }
-            log.warn(e) { "Non-blocking VACUUM (ANALYZE) after archival pruning did not complete" }
+            log.warn(e) { "Non-blocking VACUUM (ANALYZE) after $label pruning did not complete" }
             false
         }
 

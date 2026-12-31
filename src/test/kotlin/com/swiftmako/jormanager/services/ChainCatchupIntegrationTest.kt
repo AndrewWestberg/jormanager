@@ -1383,4 +1383,121 @@ class ChainCatchupIntegrationTest {
             }
             assertEquals(listOf(LedgerRepository.addressHash(updatedAddress).toHexString()), updatedHash)
         }
+
+    @Test
+    fun fastCatchupBatchMatchesFullReplayAndTransitionsSeamlesslyIntoRetentionWindow() =
+        database { source, coordinator, _ ->
+            val seedA = CatchupFixtures.seed(1)
+            val seedB = CatchupFixtures.seed(2)
+            val seedC = CatchupFixtures.seed(3)
+            val assetPolicy = ByteArray(28) { 0x42 }
+            val assetName = "FAST".toByteArray()
+
+            // Block 1 (slot 100): spends seedA -> creates output tx1#0 (will be spent intra-batch in block 2)
+            // and tx1#1 (survives with native asset), plus a direct deposit.
+            val tx1 = CatchupFixtures.transaction(
+                inputs = listOf(CatchupFixtures.input(seedA.txId)),
+                outputs = listOf(
+                    CatchupFixtures.output(coin = 4_000_000),
+                    CatchupFixtures.output(coin = 5_800_000, assets = listOf(Triple(assetPolicy, assetName, 77L))),
+                ),
+                fee = 200_000,
+                directDeposits = mapOf(CatchupFixtures.rewardAddress to 123_456L),
+            )
+            val tx1Id = CatchupFixtures.transactionId(tx1)
+
+            // Block 2 (slot 200): spends tx1#0 (intra-batch!) and seedB -> creates tx2#0, plus another direct deposit to same account.
+            val tx2 = CatchupFixtures.transaction(
+                inputs = listOf(CatchupFixtures.input(tx1Id, 0), CatchupFixtures.input(seedB.txId)),
+                outputs = listOf(CatchupFixtures.output(coin = 13_500_000)),
+                fee = 500_000,
+                directDeposits = mapOf(CatchupFixtures.rewardAddress to 200_000L),
+            )
+            val tx2Id = CatchupFixtures.transactionId(tx2)
+
+            // Block 3 (slot 300): invalid Phase-2 transaction -> spends collateral seedC and creates collateralReturn!
+            val tx3Invalid = CatchupFixtures.transaction(
+                inputs = listOf(CatchupFixtures.input(tx2Id, 0)),
+                outputs = listOf(CatchupFixtures.output(coin = 13_000_000)),
+                fee = 500_000,
+                collateral = listOf(CatchupFixtures.input(seedC.txId)),
+                collateralReturn = CatchupFixtures.output(coin = 8_500_000),
+                valid = false,
+            )
+
+            // Block 4 (slot 190_000): inside the 24h retention window of observedTip (200_000) -> MUST use full archival mode!
+            val tx4NearTip = CatchupFixtures.transaction(
+                inputs = listOf(CatchupFixtures.input(tx2Id, 0)),
+                outputs = listOf(CatchupFixtures.output(coin = 13_200_000)),
+                fee = 300_000,
+            )
+
+            val b1 = CatchupFixtures.block(7, 100L, transactions = listOf(tx1))
+            val b2 = CatchupFixtures.block(7, 200L, previous = CatchupFixtures.blockHash(b1), transactions = listOf(tx2))
+            val b3 = CatchupFixtures.block(7, 300L, previous = CatchupFixtures.blockHash(b2), transactions = listOf(tx3Invalid))
+            val b4 = CatchupFixtures.block(7, 190_000L, previous = CatchupFixtures.blockHash(b3), transactions = listOf(tx4NearTip))
+            val rawBlocks = listOf(b1, b2, b3, b4)
+            val decodedBlocks = rawBlocks.map { LedgerBlockDecoder.decode(7, it) }
+            val pendingBlocks = decodedBlocks.map { ChainIngestionCoordinator.PendingBlock(7, it, point(it)) }
+            val tipPoint = ChainPoint("200000", "ff".repeat(32))
+
+            // Network 1: fast-catchup adoptBatch (blocks 1..3 fast, block 4 transitions seamlessly to full archival!)
+            val fastNet = "fast-catchup-net"
+            coordinator.registerNetwork(fastNet, CatchupFixtures.genesisHash, listOf(seedA, seedB, seedC))
+            val fastGen = coordinator.beginSession(fastNet)
+            coordinator.observeTip(fastNet, tipPoint, fastGen)
+            coordinator.adoptBatch(fastNet, fastGen, pendingBlocks)
+
+            // Network 2: reference full-archival replay (fastCatchupEnabled = false)
+            val fullNet = "full-reference-net"
+            val fullCoordinator = ChainIngestionCoordinator(
+                BatchEffectProjector(json),
+                mock(SimpMessagingTemplate::class.java),
+                Configuration().getRefreshWalletChannel(),
+                mockk<LedgerDao>(relaxed = true),
+                fastCatchupEnabled = false,
+            )
+            fullCoordinator.registerNetwork(fullNet, CatchupFixtures.genesisHash, listOf(seedA, seedB, seedC))
+            val fullGen = fullCoordinator.beginSession(fullNet)
+            fullCoordinator.observeTip(fullNet, tipPoint, fullGen)
+            fullCoordinator.adoptBatch(fullNet, fullGen, pendingBlocks)
+
+            // 1. Live unspent UTxOs and native assets MUST be 100% identical
+            val liveSql = "SELECT tx_id, tx_ix::text, lovelace, block_created::text, slot_created::text FROM ledger_utxos WHERE network_key=? AND spending_inclusion_id IS NULL ORDER BY tx_id, tx_ix"
+            assertEquals(query(source, liveSql, fullNet), query(source, liveSql, fastNet))
+
+            val assetSql = "SELECT u.tx_id, u.tx_ix::text, a.policy, a.name, ua.amount FROM ledger_utxo_assets ua JOIN ledger_utxos u ON u.id = ua.ledger_utxo_id JOIN ledger_assets a ON a.id = ua.ledger_asset_id WHERE u.network_key=? AND u.spending_inclusion_id IS NULL ORDER BY u.tx_id, u.tx_ix, a.policy, a.name"
+            assertEquals(query(source, assetSql, fullNet), query(source, assetSql, fastNet))
+
+            // 2. Derived account/governance states MUST be 100% identical (including summed direct deposits: 123_456 + 200_000 = 323_456)
+            val govSql = "SELECT family, encode(state_key, 'hex'), state_value FROM derived_account_governance_states WHERE network_key=? ORDER BY family, state_key"
+            assertEquals(query(source, govSql, fullNet), query(source, govSql, fastNet))
+            assertEquals(
+                listOf(listOf("DIRECT_DEPOSIT", CatchupFixtures.rewardAddress.toHexString(), "323456")),
+                query(source, govSql, fastNet),
+            )
+
+            // 3. Fast prefix created only 1 compacted checkpoint (block 3, archival_pruned = true) and skipped archival tables;
+            //    block 4 (within retention window) created full archival records!
+            val inclusions = query(source, "SELECT slot::text, archival_pruned::text, octet_length(raw_body)::text FROM chain_inclusions WHERE network_key=? ORDER BY chain_inclusions.slot", fastNet)
+            assertEquals(2, inclusions.size)
+            assertEquals(listOf("300", "true", "0"), inclusions[0])
+            assertEquals("190000", inclusions[1][0])
+            assertEquals("false", inclusions[1][1])
+            assertTrue(inclusions[1][2]!!.toInt() > 0)
+
+            // Only block 4 has transaction_batches (blocks 1..3 skipped ephemeral archival tables)
+            assertEquals(
+                listOf(listOf("1")),
+                query(source, "SELECT count(*)::text FROM transaction_batches b JOIN chain_inclusions c ON c.id = b.inclusion_id WHERE c.network_key=?", fastNet),
+            )
+
+            // 4. Restart intersection points include both block 4 and the fast-catchup checkpoint block 3
+            assertEquals(listOf(point(decodedBlocks[3]), point(decodedBlocks[2])), coordinator.intersectionPoints(fastNet))
+
+            // 5. Rollback of near-tip block 4 back to fast-catchup checkpoint block 3 restores tx2#0 cleanly!
+            coordinator.rollback(fastNet, point(decodedBlocks[2]), fastGen)
+            val restoredLive = query(source, "SELECT tx_id, tx_ix::text, lovelace FROM ledger_utxos WHERE network_key=? AND spending_inclusion_id IS NULL ORDER BY tx_id, tx_ix", fastNet)
+            assertTrue(restoredLive.any { it[0] == tx2Id.toHexString() && it[1] == "0" && it[2] == "13500000" })
+        }
 }

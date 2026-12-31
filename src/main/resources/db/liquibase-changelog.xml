@@ -64,5 +64,6 @@
     <include file="changelog/056-dijkstra-bls-uncompressed-lengths.xml" relativeToChangelogFile="true"/>
     <include file="changelog/057-node-public-address.xml" relativeToChangelogFile="true"/>
     <include file="changelog/058-ledger-address-hash-index.xml" relativeToChangelogFile="true"/>
+    <include file="changelog/059-blockfetch-catchup-performance.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

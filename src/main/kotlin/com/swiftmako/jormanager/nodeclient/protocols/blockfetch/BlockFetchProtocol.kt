@@ -5,20 +5,24 @@ import com.swiftmako.jormanager.ktx.elementToByteArray
 import com.swiftmako.jormanager.ktx.elementToLong
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.model.DecodedLedgerBlock
 import com.swiftmako.jormanager.nodeclient.protocols.MiniProtocol
 import com.swiftmako.jormanager.nodeclient.protocols.NetworkChainSession
 import com.swiftmako.jormanager.nodeclient.protocols.mux.muxByteBufferPool
+import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import com.swiftmako.jormanager.utils.JormanagerCbor
 import com.swiftmako.jormanager.utils.rawBytes
 import com.swiftmako.jormanager.utils.requireUntaggedArray
 import com.swiftmako.jormanager.utils.requireUntaggedInteger
 import java.nio.ByteBuffer
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.floor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -34,10 +38,11 @@ class BlockFetchProtocol(
     private val session: NetworkChainSession,
     private val leios: LeiosFetchProtocol,
     scope: CoroutineScope,
-    private val maxBatchSize: Int = MAX_BATCH_SIZE,
+    private val maxBatchSize: Int = session.maxBatchSize,
 ) : MiniProtocol(protocolId = 0x0003.toShort()) {
     companion object {
         const val MAX_BATCH_SIZE = NetworkChainSession.MAX_BATCH_SIZE
+        private val DECODE_PARALLELISM = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
     }
 
     private val log = LoggerFactory.getLogger("LedgerDao")
@@ -64,6 +69,11 @@ class BlockFetchProtocol(
         val payloads: Result<List<Pair<Int, ByteArray>>>,
     )
 
+    private data class DecodedBatch(
+        val requests: List<NetworkChainSession.Request>,
+        val decoded: Result<List<Result<Pair<Int, DecodedLedgerBlock>>>>,
+    )
+
     private val permits = Semaphore(2)
     private val wireLock = Any()
     private var current: List<NetworkChainSession.Request>? = null
@@ -71,7 +81,7 @@ class BlockFetchProtocol(
     private val pending = mutableListOf<Pair<Int, ByteArray>>()
 
     init {
-        require(maxBatchSize in 1..NetworkChainSession.MAX_BATCH_SIZE) { "Invalid maxBatchSize $maxBatchSize" }
+        require(maxBatchSize in 1..session.maxBatchSize) { "Invalid maxBatchSize $maxBatchSize" }
     }
 
     private fun releaseBatch(sessionCount: Int) {
@@ -80,31 +90,152 @@ class BlockFetchProtocol(
     }
 
     private val batches = Channel<FetchedBatch>(2, onUndeliveredElement = { releaseBatch(it.requests.size) })
-    private val worker = scope.launch(Dispatchers.IO) {
+    private val decodedBatches = Channel<DecodedBatch>(2, onUndeliveredElement = { releaseBatch(it.requests.size) })
+
+    private val decodeWorker = scope.launch(Dispatchers.Default) {
         for (batch in batches) {
+            var handedOff = false
+            try {
+                val first = batch.requests.first()
+                val decoded =
+                    if (first.generation != session.generation) {
+                        Result.success(emptyList())
+                    } else {
+                        batch.payloads.map { blocks ->
+                            decodeBatchInParallel(blocks, first.generation)
+                        }
+                    }
+                decodedBatches.send(DecodedBatch(batch.requests, decoded))
+                handedOff = true
+            } finally {
+                if (!handedOff) releaseBatch(batch.requests.size)
+            }
+        }
+    }
+
+    private val worker = scope.launch(Dispatchers.IO) {
+        for (batch in decodedBatches) {
             var remainingSessionPermits = batch.requests.size
             try {
                 val first = batch.requests.first()
                 if (first.generation == session.generation) {
                     val blocks =
                         try {
-                            batch.payloads.getOrThrow()
+                            batch.decoded.getOrThrow()
                         } catch (e: Exception) {
                             if (!session.isCurrentGeneration(first.generation)) continue
                             throw recordFailure(first, null, e)
                         }
-                    for (index in batch.requests.indices) {
-                        val request = batch.requests[index]
-                        if (request.generation != session.generation) break
-                        if (!save(request, blocks[index])) break
-                        session.release()
-                        remainingSessionPermits--
+                    if (blocks.size == batch.requests.size) {
+                        var index = 0
+                        while (index < batch.requests.size) {
+                            val request = batch.requests[index]
+                            if (request.generation != session.generation) break
+                            val (era, decoded) =
+                                try {
+                                    blocks[index].getOrThrow()
+                                } catch (e: CancellationException) {
+                                    if (!session.isCurrentGeneration(request.generation)) break
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (!session.isCurrentGeneration(request.generation)) break
+                                    throw recordFailure(request, null, e)
+                                }
+                            if (requiresSingleBlockAdoption(decoded)) {
+                                if (!saveDecoded(request, era, decoded)) break
+                                session.release()
+                                remainingSessionPermits--
+                                index++
+                            } else {
+                                val run = ArrayList<ChainIngestionCoordinator.PendingBlock>()
+                                var lastBlockNumber = blockNumberOf(decoded)
+                                run.add(ChainIngestionCoordinator.PendingBlock(era, decoded, request.point))
+                                var nextIndex = index + 1
+                                while (nextIndex < batch.requests.size) {
+                                    val nextReq = batch.requests[nextIndex]
+                                    if (nextReq.generation != request.generation) break
+                                    val nextPair = blocks[nextIndex].getOrNull() ?: break
+                                    if (requiresSingleBlockAdoption(nextPair.second)) break
+                                    run.add(ChainIngestionCoordinator.PendingBlock(nextPair.first, nextPair.second, nextReq.point))
+                                    lastBlockNumber = blockNumberOf(nextPair.second)
+                                    nextIndex++
+                                }
+                                currentCoroutineContext().ensureActive()
+                                val adopted =
+                                    try {
+                                        session.adoptBatch(request.generation, run)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        throw recordFailure(request, null, e)
+                                    }
+                                if (!adopted) break
+                                logSavedBlock(lastBlockNumber)
+                                repeat(run.size) { session.release() }
+                                remainingSessionPermits -= run.size
+                                index = nextIndex
+                            }
+                        }
                     }
                 }
             } finally {
                 releaseBatch(remainingSessionPermits)
             }
         }
+    }
+
+    private suspend fun decodeBatchInParallel(
+        blocks: List<Pair<Int, ByteArray>>,
+        expectedGeneration: Long,
+    ): List<Result<Pair<Int, DecodedLedgerBlock>>> {
+        if (blocks.isEmpty()) return emptyList()
+        if (blocks.size == 1) {
+            val (era, bytes) = blocks[0]
+            return listOf(runCatching { era to LedgerBlockDecoder.decode(era, bytes, session.byronEpochSlots) })
+        }
+        val parallelism = minOf(blocks.size, DECODE_PARALLELISM)
+        val results = arrayOfNulls<Result<Pair<Int, DecodedLedgerBlock>>>(blocks.size)
+        val nextIndex = AtomicInteger(0)
+        coroutineScope {
+            repeat(parallelism) {
+                launch {
+                    while (true) {
+                        if (expectedGeneration != session.generation) break
+                        val idx = nextIndex.getAndIncrement()
+                        if (idx >= blocks.size) break
+                        val (era, bytes) = blocks[idx]
+                        results[idx] = runCatching {
+                            era to LedgerBlockDecoder.decode(era, bytes, session.byronEpochSlots)
+                        }
+                    }
+                }
+            }
+        }
+        return results.map { it ?: Result.failure(CancellationException("Stale generation during block decode")) }
+    }
+
+    private fun requiresSingleBlockAdoption(decoded: DecodedLedgerBlock): Boolean = decoded.leiosCertificate != null || decoded.headerDetails?.announcement != null
+
+    private fun blockNumberOf(decoded: DecodedLedgerBlock): Long = (decoded.byronHeader?.blockNumber ?: requireNotNull(decoded.headerDetails).blockNumber).longValueExact()
+
+    internal fun unwrapBlockEnvelope(encoded: ByteArray): Pair<Int, ByteArray> {
+        // Fast path for the standard 2-element definite-length CBOR array [tag, block].
+        if (encoded.size > 2 && encoded[0] == 0x82.toByte()) {
+            val tag = encoded[1].toInt() and 0xff
+            if (tag in 0..8) {
+                val era = if (tag < 2) 0 else tag - 1
+                val block = if (era == 0) encoded else encoded.copyOfRange(2, encoded.size)
+                return era to block
+            }
+        }
+        val envelope = JormanagerCbor.decodeLedger(encoded).requireUntaggedArray()
+        require(envelope.size == 2) { "Invalid Cardano block envelope" }
+        // Cardano's disk-compatible block tags reserve 0 and 1 for Byron blocks.
+        val tag = envelope[0].requireUntaggedInteger().intValueExact()
+        require(tag in 0..8) { "Unknown Cardano block tag $tag" }
+        val era = if (tag < 2) 0 else tag - 1
+        val block = if (era == 0) encoded else envelope[1].rawBytes()
+        return era to block
     }
 
     override suspend fun sendData(): ByteBuffer {
@@ -181,15 +312,9 @@ class BlockFetchProtocol(
                         } ?: continue
                         if (activeBatch.first().generation == session.generation) {
                             val encoded = message.elementToByteArray(1)
-                            val envelope = JormanagerCbor.decodeLedger(encoded).requireUntaggedArray()
-                            require(envelope.size == 2) { "Invalid Cardano block envelope" }
-                            // Cardano's disk-compatible block tags reserve 0 and 1 for Byron blocks.
-                            val tag = envelope[0].requireUntaggedInteger().intValueExact()
-                            require(tag in 0..8) { "Unknown Cardano block tag $tag" }
-                            val era = if (tag < 2) 0 else tag - 1
-                            val block = if (era == 0) encoded else envelope[1].rawBytes()
+                            val unwrapped = unwrapBlockEnvelope(encoded)
                             synchronized(wireLock) {
-                                if (current === activeBatch) pending.add(era to block)
+                                if (current === activeBatch) pending.add(unwrapped)
                             }
                         }
                     }
@@ -245,16 +370,15 @@ class BlockFetchProtocol(
         return contextual
     }
 
-    private suspend fun save(
+    private suspend fun saveDecoded(
         request: NetworkChainSession.Request,
-        payload: Pair<Int, ByteArray>,
+        era: Int,
+        decoded: DecodedLedgerBlock,
     ): Boolean {
         var fetchingLeios = false
         var commitment: String? = null
 
         try {
-            val (era, bytes) = payload
-            val decoded = LedgerBlockDecoder.decode(era, bytes, session.byronEpochSlots)
             val closure = if (decoded.leiosCertificate != null) {
                 val previous = requireNotNull(decoded.headerDetails?.previousHash).toHexString()
                 fetchingLeios = true
@@ -266,7 +390,7 @@ class BlockFetchProtocol(
             }
             currentCoroutineContext().ensureActive()
             if (!session.adopt(request.generation, era, decoded, request.point, closure)) return false
-            logSavedBlock((decoded.byronHeader?.blockNumber ?: requireNotNull(decoded.headerDetails).blockNumber).longValueExact())
+            logSavedBlock(blockNumberOf(decoded))
             return true
         } catch (e: CancellationException) {
             if (currentCoroutineContext().isActive && fetchingLeios) throw recordFailure(request, commitment, e)
@@ -303,6 +427,8 @@ class BlockFetchProtocol(
         }
         inFlightCount?.let { releaseBatch(it) }
         batches.cancel()
+        decodedBatches.cancel()
+        decodeWorker.cancel()
         worker.cancel()
     }
 }

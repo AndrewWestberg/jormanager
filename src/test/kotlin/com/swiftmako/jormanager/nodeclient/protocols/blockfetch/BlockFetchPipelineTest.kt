@@ -63,6 +63,12 @@ class BlockFetchPipelineTest {
                         adopt(call.arguments[4] as ChainPoint)
                         null
                     }
+                    "adoptBatch" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = call.arguments[2] as List<ChainIngestionCoordinator.PendingBlock>
+                        items.forEach { adopt(it.expectedPoint) }
+                        null
+                    }
                     "rollback" -> 2L
                     "boundaryFailure" -> {
                         failure()
@@ -1028,6 +1034,120 @@ class BlockFetchPipelineTest {
                     assertThat(currentHarness.errors.first().cause).isInstanceOf(IllegalArgumentException::class.java)
                 } finally {
                     currentHarness.close()
+                }
+            }
+        }
+
+    @Test
+    fun unwrapBlockEnvelopeFastPathMatchesFullDecodeAndHandlesIndefiniteArrays() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val session = NetworkChainSession("unwrap", coordinator(), false, 1, 21600)
+        val leios = LeiosFetchProtocol({ true })
+        val fetch = BlockFetchProtocol(session, leios, scope)
+        try {
+            val conwayBody = blocks[0]
+            val definiteEnvelope = byteArrayOf(0x82.toByte(), 0x07.toByte()) + conwayBody
+            val (era, unwrapped) = fetch.unwrapBlockEnvelope(definiteEnvelope)
+            assertThat(era).isEqualTo(6)
+            assertThat(unwrapped).isEqualTo(conwayBody)
+
+            val byronEnvelope = byteArrayOf(0x82.toByte(), 0x01.toByte()) + byteArrayOf(0x80.toByte())
+            val (byronEra, byronBytes) = fetch.unwrapBlockEnvelope(byronEnvelope)
+            assertThat(byronEra).isEqualTo(0)
+            assertThat(byronBytes).isEqualTo(byronEnvelope)
+
+            // Indefinite-length array falls back cleanly to full CBOR decode
+            val indefiniteEnvelope = byteArrayOf(0x9f.toByte(), 0x07.toByte()) + conwayBody + byteArrayOf(0xff.toByte())
+            val (indefEra, indefBytes) = fetch.unwrapBlockEnvelope(indefiniteEnvelope)
+            assertThat(indefEra).isEqualTo(6)
+            assertThat(indefBytes).isEqualTo(conwayBody)
+        } finally {
+            fetch.shutdown()
+            leios.shutdown()
+            session.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun supportsLargerConfiguredBatchSizeAndParallelDecodeWithExactOrderingAndErrorFencing() =
+        runBlocking {
+            withTimeout(15000) {
+                val largeBlocks = F.conway(260, 0).blocks
+                val largePoints = largeBlocks.mapIndexed { i, b -> ChainPoint((i + 1).toString(), F.blockHash(b).toHexString()) }
+                val finished = CountDownLatch(260)
+                val adopted = Collections.synchronizedList(mutableListOf<ChainPoint>())
+                val batchSizes = Collections.synchronizedList(mutableListOf<Int>())
+                val coord =
+                    mock(
+                        ChainIngestionCoordinator::class.java,
+                        withSettings().defaultAnswer { call ->
+                            when (call.method.name) {
+                                "adopt" -> {
+                                    adopted.add(call.arguments[4] as ChainPoint)
+                                    batchSizes.add(1)
+                                    finished.countDown()
+                                    null
+                                }
+                                "adoptBatch" -> {
+                                    @Suppress("UNCHECKED_CAST")
+                                    val items = call.arguments[2] as List<ChainIngestionCoordinator.PendingBlock>
+                                    batchSizes.add(items.size)
+                                    items.forEach {
+                                        adopted.add(it.expectedPoint)
+                                        finished.countDown()
+                                    }
+                                    null
+                                }
+                                else -> null
+                            }
+                        },
+                    )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val session = NetworkChainSession("large-batch", coord, false, 1, 21600, maxPermits = 512, maxBatchSize = 256)
+                val leios = LeiosFetchProtocol({ it == session.generation })
+                val fetch = BlockFetchProtocol(session, leios, scope, maxBatchSize = 256)
+                try {
+                    largePoints.forEach { p ->
+                        session.reserve()
+                        session.enqueue(p)
+                    }
+                    val firstBuf = fetch.sendData()
+                    val firstReq = ByteArray(firstBuf.remaining()).also { firstBuf.get(it) }
+                    muxByteBufferPool.recycle(firstBuf)
+                    assertRange(firstReq, largePoints[0], largePoints[255], F.blockHash(largeBlocks[0]), F.blockHash(largeBlocks[255]))
+
+                    fetch.receiveData(ByteBuffer.wrap(F.startBatch()))
+                    largeBlocks.subList(0, 256).forEach { fetch.receiveData(ByteBuffer.wrap(F.blockReply(6, it))) }
+                    fetch.receiveData(ByteBuffer.wrap(F.batchDone()))
+
+                    val secondBuf = fetch.sendData()
+                    val secondReq = ByteArray(secondBuf.remaining()).also { secondBuf.get(it) }
+                    muxByteBufferPool.recycle(secondBuf)
+                    assertRange(secondReq, largePoints[256], largePoints[259], F.blockHash(largeBlocks[256]), F.blockHash(largeBlocks[259]))
+
+                    fetch.receiveData(ByteBuffer.wrap(F.startBatch()))
+                    largeBlocks.subList(256, 260).forEach { fetch.receiveData(ByteBuffer.wrap(F.blockReply(6, it))) }
+                    fetch.receiveData(ByteBuffer.wrap(F.batchDone()))
+
+                    entered(finished)
+                    assertThat(adopted.toList()).containsExactlyElementsIn(largePoints).inOrder()
+                    assertThat(batchSizes.toList()).containsExactly(256, 4).inOrder()
+
+                    // Verify all 512 permits are conserved
+                    withTimeout(3000) { repeat(512) { session.reserve() } }
+                    assertThat(
+                        withTimeoutOrNull(100) {
+                            session.reserve()
+                            true
+                        },
+                    ).isNull()
+                    repeat(512) { session.release() }
+                } finally {
+                    fetch.shutdown()
+                    leios.shutdown()
+                    session.close()
+                    scope.cancel()
                 }
             }
         }

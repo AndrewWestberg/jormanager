@@ -25,6 +25,7 @@ object ChainInclusionsTable : JmLongIdTable("chain_inclusions") {
     val adopted = bool("adopted")
     val complete = bool("complete")
     val sourceKind = text("source")
+    val archivalPruned = bool("archival_pruned").default(false)
 }
 
 object TransactionBatchesTable : JmLongIdTable("transaction_batches") {
