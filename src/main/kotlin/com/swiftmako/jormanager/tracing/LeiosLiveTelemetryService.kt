@@ -22,13 +22,14 @@ class LeiosLiveTelemetryService(
     ) {
         val lock = Any()
         var ebsForged: Long = 0L
-        var ebsAnnounced: Long = 0L
-        var ebsCertified: Long = 0L
+        var certRbsForged: Long = 0L
+        var quorumCertified: Long = 0L
         var votesCast: Long = 0L
         var votesSkipped: Long = 0L
         val votesSkippedByReason = LinkedHashMap<String, Long>()
-        var certRbWarnings: Long = 0L
-        var dbExceptions: Long = 0L
+        var quorumMissed: Long = 0L
+        var aggregationFailures: Long = 0L
+        var dbWarnings: Long = 0L
         var lastEbForgedAt: String? = null
         var lastEbForgedSlot: Long? = null
         var lastEbForgedHash: String? = null
@@ -51,13 +52,14 @@ class LeiosLiveTelemetryService(
                     nodeId = nodeId,
                     nodeName = overrideName ?: nodeName,
                     ebsForged = ebsForged,
-                    ebsAnnounced = ebsAnnounced,
-                    ebsCertified = ebsCertified,
+                    certRbsForged = certRbsForged,
+                    quorumCertified = quorumCertified,
                     votesCast = votesCast,
                     votesSkipped = votesSkipped,
                     votesSkippedByReason = LinkedHashMap(votesSkippedByReason),
-                    certRbWarnings = certRbWarnings,
-                    dbExceptions = dbExceptions,
+                    quorumMissed = quorumMissed,
+                    aggregationFailures = aggregationFailures,
+                    dbWarnings = dbWarnings,
                     lastEbForgedAt = lastEbForgedAt,
                     lastEbForgedSlot = lastEbForgedSlot,
                     lastEbForgedHash = lastEbForgedHash,
@@ -89,7 +91,7 @@ class LeiosLiveTelemetryService(
                 state.nodeName = nodeName
                 for (event in events) {
                     when (event) {
-                        is ForwardedLeiosEvent.BlockForged -> {
+                        is ForwardedLeiosEvent.EndorserBlockForged -> {
                             state.ebsForged++
                             state.lastEbForgedAt = event.timestamp
                             state.lastEbForgedSlot = event.slot ?: state.lastEbForgedSlot
@@ -97,30 +99,45 @@ class LeiosLiveTelemetryService(
                             highPriority = true
                             val detail =
                                 buildList {
-                                    event.ebSize?.let { add("ebSize=$it") }
-                                    event.closureSize?.let { add("closure=$it") }
+                                    event.txCount?.let { add("txs=$it") }
+                                    event.ebSize?.let { add("size=$it") }
                                 }.joinToString(", ").takeIf { it.isNotEmpty() }
                             state.appendRecent(
                                 LeiosLiveEventView(
-                                    type = "BlockForged",
+                                    type = "ForgedEndorserBlock",
                                     namespace = event.namespace,
                                     timestamp = event.timestamp,
                                     slot = event.slot,
                                     ebHash = event.ebHash,
+                                    rbHash = event.rbHash,
                                     detail = detail,
                                 ),
                             )
                         }
 
-                        is ForwardedLeiosEvent.BlockAnnounced -> {
-                            state.ebsAnnounced++
+                        is ForwardedLeiosEvent.CertifyingBlock -> {
                             state.appendRecent(
                                 LeiosLiveEventView(
-                                    type = "BlockAnnounced",
+                                    type = "Certifying",
                                     namespace = event.namespace,
                                     timestamp = event.timestamp,
                                     slot = event.slot,
                                     ebHash = event.ebHash,
+                                    rbHash = event.rbHash,
+                                ),
+                            )
+                        }
+
+                        is ForwardedLeiosEvent.CertRbForged -> {
+                            state.certRbsForged++
+                            highPriority = true
+                            state.appendRecent(
+                                LeiosLiveEventView(
+                                    type = "CertRbForged",
+                                    namespace = event.namespace,
+                                    timestamp = event.timestamp,
+                                    slot = event.slot,
+                                    ebHash = event.certifiedEbHash,
                                     rbHash = event.rbHash,
                                 ),
                             )
@@ -131,7 +148,7 @@ class LeiosLiveTelemetryService(
                             state.lastVoteAt = event.timestamp
                             state.lastVoteSlot = event.slot ?: state.lastVoteSlot
                             highPriority = true
-                            val detail = event.weight?.let { "weight=$it" }
+                            val detail = event.seat?.let { "seat=$it" }
                             state.appendRecent(
                                 LeiosLiveEventView(
                                     type = "Voted",
@@ -148,8 +165,13 @@ class LeiosLiveTelemetryService(
                         is ForwardedLeiosEvent.NotVoted -> {
                             state.votesSkipped++
                             val normalizedReason = event.reason.ifBlank { "unknown" }
-                            state.votesSkippedByReason[normalizedReason] =
-                                (state.votesSkippedByReason[normalizedReason] ?: 0L) + 1L
+                            val bucketKey =
+                                if (normalizedReason in state.votesSkippedByReason || state.votesSkippedByReason.size < MAX_DISTINCT_NOT_VOTED_REASONS) {
+                                    normalizedReason
+                                } else {
+                                    OVERFLOW_REASON_KEY
+                                }
+                            state.votesSkippedByReason[bucketKey] = (state.votesSkippedByReason[bucketKey] ?: 0L) + 1L
                             state.lastNotVotedAt = event.timestamp
                             state.lastNotVotedReason = normalizedReason
                             state.appendRecent(
@@ -164,28 +186,24 @@ class LeiosLiveTelemetryService(
                             )
                         }
 
-                        is ForwardedLeiosEvent.BlockCertified -> {
-                            state.ebsCertified++
-                            if (event.announcedEbHash != null) {
-                                state.ebsAnnounced++
-                            }
+                        is ForwardedLeiosEvent.VoteStateCertified -> {
+                            state.quorumCertified++
                             state.appendRecent(
                                 LeiosLiveEventView(
-                                    type = "BlockCertified",
+                                    type = "VoteStateCertified",
                                     namespace = event.namespace,
                                     timestamp = event.timestamp,
                                     slot = event.slot,
-                                    ebHash = event.certifiedEbHash ?: event.announcedEbHash,
                                     rbHash = event.rbHash,
                                 ),
                             )
                         }
 
                         is ForwardedLeiosEvent.WarningEvent -> {
-                            if (event.kind == "DbException") {
-                                state.dbExceptions++
-                            } else {
-                                state.certRbWarnings++
+                            when (event.kind) {
+                                "AggregationFailed" -> state.aggregationFailures++
+                                "QuorumMissed" -> state.quorumMissed++
+                                else -> state.dbWarnings++
                             }
                             state.lastWarningAt = event.timestamp
                             state.lastWarningDetail = event.detail ?: event.kind
@@ -240,13 +258,14 @@ class LeiosLiveTelemetryService(
         return base
             .copy(
                 ebsForged = live.ebsForged,
-                ebsAnnounced = live.ebsAnnounced,
-                ebsCertified = live.ebsCertified,
+                certRbsForged = live.certRbsForged,
+                quorumCertified = live.quorumCertified,
                 votesCast = live.votesCast,
                 votesSkipped = live.votesSkipped,
                 lastVoteAt = live.lastVoteAt,
-                certRbWarnings = live.certRbWarnings,
-                dbExceptions = live.dbExceptions,
+                quorumMissed = live.quorumMissed,
+                aggregationFailures = live.aggregationFailures,
+                dbWarnings = live.dbWarnings,
             ).takeIf { it.hasAnyValue() }
     }
 
@@ -262,6 +281,8 @@ class LeiosLiveTelemetryService(
     }
 
     companion object {
+        internal const val MAX_DISTINCT_NOT_VOTED_REASONS = 32
+        internal const val OVERFLOW_REASON_KEY = "Other"
         private const val MAX_RECENT_EVENTS = 50
         private const val BROADCAST_THROTTLE_NANOS = 1_000_000_000L
     }

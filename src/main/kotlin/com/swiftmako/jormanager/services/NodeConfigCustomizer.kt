@@ -272,12 +272,12 @@ class NodeConfigCustomizer {
 
         val DEFAULT_DIJKSTRA_CORE_TRACE_OPTIONS: Map<String, String> =
             linkedMapOf(
-                "Consensus.LeiosKernel.BlockForged" to "Info",
-                "Consensus.LeiosKernel.BlockAnnounced" to "Info",
-                "Consensus.LeiosKernel.Voted" to "Info",
-                "Consensus.LeiosKernel.NotVoted" to "Info",
-                "Consensus.LeiosKernel.BlockCertified" to "Info",
-                "Consensus.LeiosKernel.CertifiedAndAnnounced" to "Info",
+                "Forge.Loop.ForgedEndorserBlock" to "Info",
+                "Forge.Loop.Certifying" to "Info",
+                "Leios.Voting.Voted" to "Info",
+                "Leios.Voting.NotVoted" to "Info",
+                "Leios.VoteState.Certified" to "Info",
+                "Leios.VoteState.QuorumMissed" to "Info",
             )
     }
 }

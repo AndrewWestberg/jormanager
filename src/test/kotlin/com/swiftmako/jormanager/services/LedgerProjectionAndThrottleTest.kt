@@ -100,6 +100,29 @@ class LedgerProjectionAndThrottleTest {
         val amount: String,
     )
 
+    private data class LeiosActivityRow(
+        val id: Long,
+        val network: String,
+        val blockHash: ByteArray,
+        var previousHash: ByteArray?,
+        var slot: BigDecimal,
+        var height: BigDecimal,
+        var poolId: String,
+        var announcedEbHash: ByteArray?,
+        var announcedEbSize: Long?,
+        var announcedEbStatus: String?,
+        var announcedEbTxCount: Int? = null,
+        var announcedEbTxBytes: Long? = null,
+        var certifiedByBlockHash: ByteArray? = null,
+        var certifiedAtSlot: BigDecimal? = null,
+        var certifiedEbHash: ByteArray? = null,
+        var certifiedEbTxCount: Int? = null,
+        var certifiedEbTxBytes: Long? = null,
+        var certifiedEbProducerPoolId: String? = null,
+        var directTxCount: Int = 0,
+        var endorsedTxCount: Int = 0,
+    )
+
     private class FakeLedgerStore {
         val statements = Collections.synchronizedList(mutableListOf<String>())
         val syncStates = linkedMapOf<String, SyncRow>()
@@ -108,8 +131,10 @@ class LedgerProjectionAndThrottleTest {
         val historyRows = mutableListOf<HistoryRow>()
         val utxoRows = mutableListOf<UtxoRow>()
         val utxoAssetRows = mutableListOf<UtxoAssetRow>()
+        val leiosActivityRows = linkedMapOf<Long, LeiosActivityRow>()
         val effectiveInputCountsByInclusion = linkedMapOf<Long, Long>()
         var nextInclusionId = 100L
+        var nextLeiosActivityId = 1_000L
 
         fun clearSql() {
             statements.clear()
@@ -407,10 +432,46 @@ class LedgerProjectionAndThrottleTest {
                         ?.toLong()
                     listOf(listOf(effectiveInputCountsByInclusion[inclusionId] ?: 0L))
                 }
+                normalized.contains("FROM leios_block_activity", ignoreCase = true) -> {
+                    val network = params[1] as String
+                    val hashParam = params[2] as? ByteArray
+                    val requireAnnounced = normalized.contains("announced_eb_hash IS NOT NULL", ignoreCase = true)
+                    leiosActivityRows.values
+                        .filter { row ->
+                            row.network == network &&
+                                (hashParam == null || row.blockHash.contentEquals(hashParam)) &&
+                                (!requireAnnounced || row.announcedEbHash != null)
+                        }.map { row ->
+                            columns.map { col ->
+                                when (col.substringAfterLast('.')) {
+                                    "id" -> row.id
+                                    "network_key" -> row.network
+                                    "block_hash" -> row.blockHash
+                                    "previous_hash" -> row.previousHash
+                                    "slot" -> row.slot
+                                    "height" -> row.height
+                                    "pool_id" -> row.poolId
+                                    "announced_eb_hash" -> row.announcedEbHash
+                                    "announced_eb_size" -> row.announcedEbSize
+                                    "announced_eb_status" -> row.announcedEbStatus
+                                    "announced_eb_tx_count" -> row.announcedEbTxCount
+                                    "announced_eb_tx_bytes" -> row.announcedEbTxBytes
+                                    "certified_by_block_hash" -> row.certifiedByBlockHash
+                                    "certified_at_slot" -> row.certifiedAtSlot
+                                    "certified_eb_hash" -> row.certifiedEbHash
+                                    "certified_eb_tx_count" -> row.certifiedEbTxCount
+                                    "certified_eb_tx_bytes" -> row.certifiedEbTxBytes
+                                    "certified_eb_producer_pool_id" -> row.certifiedEbProducerPoolId
+                                    "direct_tx_count" -> row.directTxCount
+                                    "endorsed_tx_count" -> row.endorsedTxCount
+                                    else -> error("Unexpected leios_block_activity column '$col' in SQL: $sql")
+                                }
+                            }
+                        }
+                }
                 normalized.contains("FROM output_occurrences", ignoreCase = true) ||
                     normalized.contains("FROM reversible_changes", ignoreCase = true) ||
-                    normalized.contains("FROM leios_announcements", ignoreCase = true) ||
-                    normalized.contains("FROM leios_block_activity", ignoreCase = true) -> emptyList()
+                    normalized.contains("FROM leios_announcements", ignoreCase = true) -> emptyList()
                 normalized.contains("INSERT INTO chain_inclusions", ignoreCase = true) -> {
                     val id = ++nextInclusionId
                     insertInclusion(id, params)
@@ -522,10 +583,101 @@ class LedgerProjectionAndThrottleTest {
                     }
                     updated
                 }
-                normalized.startsWith("DELETE FROM reversible_changes", ignoreCase = true) ||
-                    normalized.startsWith("DELETE FROM leios_block_activity", ignoreCase = true) ||
-                    normalized.startsWith("UPDATE leios_block_activity", ignoreCase = true) ||
-                    normalized.startsWith("INSERT INTO leios_block_activity", ignoreCase = true) -> 0
+                normalized.startsWith("INSERT INTO leios_block_activity", ignoreCase = true) -> {
+                    val colList =
+                        Regex("(?is)INSERT\\s+INTO\\s+leios_block_activity\\s*\\((.*?)\\)\\s*VALUES")
+                            .find(normalized)
+                            ?.groupValues
+                            ?.get(1)
+                            ?.split(',')
+                            ?.map { it.trim() }
+                            ?: error("Unable to parse INSERT INTO leios_block_activity: $sql")
+                    val byCol = colList.mapIndexed { idx, col -> col to params[idx + 1] }.toMap()
+                    val id = ++nextLeiosActivityId
+                    leiosActivityRows[id] =
+                        LeiosActivityRow(
+                            id = id,
+                            network = byCol["network_key"] as String,
+                            blockHash = byCol["block_hash"] as ByteArray,
+                            previousHash = byCol["previous_hash"] as ByteArray?,
+                            slot = byCol["slot"] as BigDecimal,
+                            height = byCol["height"] as BigDecimal,
+                            poolId = byCol["pool_id"] as String,
+                            announcedEbHash = byCol["announced_eb_hash"] as ByteArray?,
+                            announcedEbSize = (byCol["announced_eb_size"] as Number?)?.toLong(),
+                            announcedEbStatus = byCol["announced_eb_status"] as String?,
+                            certifiedEbHash = byCol["certified_eb_hash"] as ByteArray?,
+                            certifiedEbTxCount = (byCol["certified_eb_tx_count"] as Number?)?.toInt(),
+                            certifiedEbTxBytes = (byCol["certified_eb_tx_bytes"] as Number?)?.toLong(),
+                            certifiedEbProducerPoolId = byCol["certified_eb_producer_pool_id"] as String?,
+                            directTxCount = (byCol["direct_tx_count"] as Number?)?.toInt() ?: 0,
+                            endorsedTxCount = (byCol["endorsed_tx_count"] as Number?)?.toInt() ?: 0,
+                        )
+                    onGeneratedKey(id)
+                    1
+                }
+                normalized.startsWith("UPDATE leios_block_activity", ignoreCase = true) -> {
+                    val setClause =
+                        Regex("(?is)UPDATE\\s+leios_block_activity\\s+SET\\s+(.*?)\\s+WHERE")
+                            .find(normalized)
+                            ?.groupValues
+                            ?.get(1)
+                            ?: error("Unable to parse UPDATE leios_block_activity: $sql")
+                    val assignments = setClause.split(',').map { it.substringBefore('=').trim() }
+                    val targets =
+                        if (normalized.contains("WHERE leios_block_activity.id = ?", ignoreCase = true)) {
+                            val id = (params[assignments.size + 1] as Number).toLong()
+                            listOfNotNull(leiosActivityRows[id])
+                        } else {
+                            val network = params[assignments.size + 1] as String
+                            val hash = params[assignments.size + 2] as ByteArray
+                            val statusFilter = params[assignments.size + 3] as? String
+                            val requireAnnounced = normalized.contains("announced_eb_hash IS NOT NULL", ignoreCase = true)
+                            leiosActivityRows.values.filter { row ->
+                                row.network == network &&
+                                    row.blockHash.contentEquals(hash) &&
+                                    (!requireAnnounced || row.announcedEbHash != null) &&
+                                    (statusFilter == null || row.announcedEbStatus == statusFilter)
+                            }
+                        }
+                    for (row in targets) {
+                        assignments.forEachIndexed { idx, col ->
+                            val value = params[idx + 1]
+                            when (col) {
+                                "previous_hash" -> row.previousHash = value as ByteArray?
+                                "slot" -> row.slot = value as BigDecimal
+                                "height" -> row.height = value as BigDecimal
+                                "pool_id" -> row.poolId = value as String
+                                "announced_eb_hash" -> row.announcedEbHash = value as ByteArray?
+                                "announced_eb_size" -> row.announcedEbSize = (value as Number?)?.toLong()
+                                "announced_eb_status" -> row.announcedEbStatus = value as String?
+                                "announced_eb_tx_count" -> row.announcedEbTxCount = (value as Number?)?.toInt()
+                                "announced_eb_tx_bytes" -> row.announcedEbTxBytes = (value as Number?)?.toLong()
+                                "certified_by_block_hash" -> row.certifiedByBlockHash = value as ByteArray?
+                                "certified_at_slot" -> row.certifiedAtSlot = value as BigDecimal?
+                                "certified_eb_hash" -> row.certifiedEbHash = value as ByteArray?
+                                "certified_eb_tx_count" -> row.certifiedEbTxCount = (value as Number?)?.toInt()
+                                "certified_eb_tx_bytes" -> row.certifiedEbTxBytes = (value as Number?)?.toLong()
+                                "certified_eb_producer_pool_id" -> row.certifiedEbProducerPoolId = value as String?
+                                "direct_tx_count" -> row.directTxCount = (value as Number?)?.toInt() ?: 0
+                                "endorsed_tx_count" -> row.endorsedTxCount = (value as Number?)?.toInt() ?: 0
+                                else -> error("Unexpected leios_block_activity assignment '$col' in $sql")
+                            }
+                        }
+                    }
+                    targets.size
+                }
+                normalized.startsWith("DELETE FROM leios_block_activity", ignoreCase = true) -> {
+                    val network = params[1] as String
+                    val hash = params[2] as ByteArray
+                    val ids =
+                        leiosActivityRows.values
+                            .filter { it.network == network && it.blockHash.contentEquals(hash) }
+                            .map { it.id }
+                    ids.forEach { leiosActivityRows.remove(it) }
+                    ids.size
+                }
+                normalized.startsWith("DELETE FROM reversible_changes", ignoreCase = true) -> 0
                 else -> error("Unhandled mutation in FakeLedgerStore: $sql")
             }
         }

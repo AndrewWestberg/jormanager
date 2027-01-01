@@ -435,8 +435,10 @@ class LeiosController(
                     requestedEpoch = request?.epoch,
                 ) ?: LeiosActivitySnapshot(
                     requestId = request?.requestId,
+                    requestedEpoch = request?.epoch,
                     networkKey = null,
                     era = null,
+                    availableEpochs = emptyList(),
                     summary =
                         LeiosActivitySummary(
                             epoch = request?.epoch,
@@ -466,24 +468,34 @@ class LeiosController(
                     ?: root.path("TraceOptions").takeIf { it.isObject }
                     ?: return@runCatching false
 
-            fun severityAllowsInfo(node: JsonNode?): Boolean {
-                val sev = node
-                    ?.path("severity")
-                    ?.takeIf { it.isString }
-                    ?.asString()
-                    ?.trim() ?: return false
-                return sev.equals("Info", ignoreCase = true) || sev.equals("Debug", ignoreCase = true)
+            fun effectiveSeverityAllowsInfo(namespace: String): Boolean {
+                val parts = namespace.split('.').filter { it.isNotEmpty() }
+                val candidates =
+                    buildList {
+                        for (length in parts.size downTo 1) {
+                            add(parts.subList(0, length).joinToString("."))
+                        }
+                        add("")
+                    }
+                for (candidate in candidates) {
+                    val severity =
+                        traceOptions
+                            .get(candidate)
+                            ?.path("severity")
+                            ?.takeIf { it.isString }
+                            ?.asString()
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                    if (severity != null) {
+                        return severity.equals("Info", ignoreCase = true) ||
+                            severity.equals("Debug", ignoreCase = true)
+                    }
+                }
+                return false
             }
 
-            val rootAllowsInfo = severityAllowsInfo(traceOptions.get(""))
-            val kernelAllowsInfo = severityAllowsInfo(traceOptions.get("Consensus.LeiosKernel"))
-            val forgedConfigured =
-                severityAllowsInfo(traceOptions.get("Consensus.LeiosKernel.BlockForged")) ||
-                    (traceOptions.get("Consensus.LeiosKernel.BlockForged") == null && (kernelAllowsInfo || rootAllowsInfo))
-            val votedConfigured =
-                severityAllowsInfo(traceOptions.get("Consensus.LeiosKernel.Voted")) ||
-                    (traceOptions.get("Consensus.LeiosKernel.Voted") == null && (kernelAllowsInfo || rootAllowsInfo))
-            forgedConfigured && votedConfigured
+            effectiveSeverityAllowsInfo("Leios.Voting.Voted") &&
+                effectiveSeverityAllowsInfo("Forge.Loop.ForgedEndorserBlock")
         }.getOrNull()
     }
 }

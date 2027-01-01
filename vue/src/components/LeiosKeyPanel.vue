@@ -625,7 +625,7 @@
             role="status"
             data-testid="leios-tracing-hint"
           >
-            Enable Leios kernel tracing in Node Config (<span class="jm-mono">Consensus.LeiosKernel.*</span> at <span class="jm-mono">Info</span>) and restart <strong class="jm-mono">{{ producerName }}</strong> to see live BLS votes and EB forging here. On-chain EB history still updates automatically in Blocks.
+            Enable Leios tracing in Node Config (<span class="jm-mono">Leios.Voting.*</span> and <span class="jm-mono">Forge.Loop.ForgedEndorserBlock</span> at <span class="jm-mono">Info</span>) and restart <strong class="jm-mono">{{ producerName }}</strong> to see live BLS votes and EB forging here. On-chain EB history still updates automatically in Blocks.
           </div>
 
           <dl class="jm-dl-grid mb-0">
@@ -652,12 +652,12 @@
               </dd>
             </div>
             <div>
-              <dt>EBs forged / announced</dt>
+              <dt>EBs forged / CertRBs</dt>
               <dd class="jm-mono">
                 <span :class="(liveTelemetry?.ebsForged ?? 0) > 0 ? 'jm-text-cyan fw-semibold' : ''">
                   {{ liveTelemetry?.ebsForged ?? 0 }}
                 </span>
-                <span class="text-secondary"> / {{ liveTelemetry?.ebsAnnounced ?? 0 }}</span>
+                <span class="text-secondary"> / {{ liveTelemetry?.certRbsForged ?? 0 }}</span>
                 <span
                   v-if="liveTelemetry?.lastEbForgedSlot != null"
                   class="text-secondary small ms-1"
@@ -670,7 +670,7 @@
                 <span
                   v-if="liveWarningCount > 0"
                   class="jm-pill"
-                  :class="(liveTelemetry?.dbExceptions ?? 0) > 0 ? 'jm-pill-rose' : 'jm-pill-amber'"
+                  :class="((liveTelemetry?.dbWarnings ?? 0) + (liveTelemetry?.aggregationFailures ?? 0)) > 0 ? 'jm-pill-rose' : 'jm-pill-amber'"
                 >
                   {{ liveWarningCount }}<template v-if="liveTelemetry?.lastWarningDetail"> · {{ liveTelemetry.lastWarningDetail }}</template>
                 </span>
@@ -846,11 +846,22 @@ const liveTelemetry = computed<LeiosNodeLiveTelemetry | null>(() => {
 const hasLiveTelemetryEvents = computed(() => {
   const t = liveTelemetry.value
   if (!t) return false
-  return (t.votesCast + t.votesSkipped + t.ebsForged + t.ebsAnnounced + t.ebsCertified + t.certRbWarnings + t.dbExceptions) > 0
+  return (
+    t.votesCast +
+    t.votesSkipped +
+    t.ebsForged +
+    t.certRbsForged +
+    t.quorumCertified +
+    t.quorumMissed +
+    t.aggregationFailures +
+    t.dbWarnings
+  ) > 0
 })
 
 const liveWarningCount = computed(() =>
-  (liveTelemetry.value?.certRbWarnings ?? 0) + (liveTelemetry.value?.dbExceptions ?? 0)
+  (liveTelemetry.value?.aggregationFailures ?? 0) +
+  (liveTelemetry.value?.quorumMissed ?? 0) +
+  (liveTelemetry.value?.dbWarnings ?? 0)
 )
 
 const liveNotVotedSummary = computed(() => {

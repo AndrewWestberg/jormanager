@@ -471,13 +471,14 @@ describe('StackedBarChart.vue', () => {
     expect(wrapper.text()).not.toContain('Pending Restart')
   })
 
-  it('hides the Leios Pipeline strip on Conway and renders live Leios metrics and alerts on Dijkstra', async () => {
+  it('hides the Leios Pipeline strip on Conway, renders 12.0.1 metrics/epoch label on Dijkstra, and merges live + metric-only producers without dropping or double-counting', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useJorManagerStore()
     store.connected = true
     store.nodes = [
-      { id: 1, hostId: 1, name: 'bp-1', type: 'core', color: '#10b981' }
+      { id: 1, hostId: 1, name: 'bp-1', type: 'core', color: '#10b981' },
+      { id: 2, hostId: 1, name: 'bp-2', type: 'core', color: '#38bdf8' }
     ]
 
     const wrapper = mount(Dashboard, {
@@ -495,6 +496,24 @@ describe('StackedBarChart.vue', () => {
 
     expect(wrapper.find('[data-testid="dashboard-leios-strip"]').exists()).toBe(false)
 
+    // Producer bp-1 has BOTH live telemetry (15 votes) and nodeMetrics (12 votes -> should NOT double-count);
+    // Producer bp-2 has ONLY nodeMetrics (8 votes -> should NOT be dropped!).
+    store.leiosLiveTelemetryByNode = {
+      1: {
+        nodeId: 1,
+        nodeName: 'bp-1',
+        ebsForged: 1,
+        certRbsForged: 1,
+        votesCast: 15,
+        votesSkipped: 2,
+        votesSkippedByReason: { NotOnCommittee: 2 },
+        quorumCertified: 10,
+        quorumMissed: 1,
+        aggregationFailures: 0,
+        dbWarnings: 0,
+        recentEvents: []
+      }
+    }
     store.saveNodeStats([
       makeStatEvent({
         nodeName: 'bp-1',
@@ -504,19 +523,34 @@ describe('StackedBarChart.vue', () => {
           dbVolatileEbs: 3,
           dbImmutableEbs: 120,
           dbWalBytes: 32768,
-          dbCopyErrors: 1,
+          dbWritesAbandoned: 1,
           fetchBodyGoodBytes: 65536,
           fetchTxsGoodBytes: 131072,
-          votesCast: 15,
-          votesSkipped: 2,
+          votesCast: 12,
+          votesSkipped: 1,
           ebsForged: 1,
-          certRbWarnings: 1
+          quorumMissed: 1
+        }
+      }),
+      makeStatEvent({
+        nodeName: 'bp-2',
+        timestamp: 2000,
+        blockHeight: 500,
+        leios: {
+          dbVolatileEbs: 2,
+          dbImmutableEbs: 118,
+          dbWalBytes: 16384,
+          votesCast: 8,
+          votesSkipped: 3,
+          ebsForged: 2,
+          aggregationFailures: 1
         }
       })
     ])
     store.leiosActivity = {
       networkKey: '164:2026:abc',
       era: 'dijkstra',
+      availableEpochs: [12, 11],
       summary: {
         epoch: 12,
         myPools: { announcedEbs: 2, certifiedEbs: 2, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 1, endorsedTxs: 90, directTxs: 5, endorsedBytes: 40960 },
@@ -528,10 +562,12 @@ describe('StackedBarChart.vue', () => {
 
     const strip = wrapper.get('[data-testid="dashboard-leios-strip"]')
     expect(strip.text()).toContain('120')
+    expect(strip.get('[data-testid="dashboard-leios-cert-label"]').text()).toBe('Epoch 12 EB Certification')
     expect(strip.text()).toContain('95.0%')
     expect(strip.text()).toContain('My Pools: 2/2 EBs')
-    expect(strip.text()).toContain('15')
+    // 15 (bp-1 live) + 8 (bp-2 metrics) = 23 votes cast; warnings = 1 (bp-1 quorumMissed) + 1 (bp-2 aggregationFailures) = 2
+    expect(strip.text()).toContain('23')
     expect(strip.get('[data-testid="dashboard-leios-db-errors"]').text()).toContain('1 DB errors')
-    expect(strip.get('[data-testid="dashboard-leios-warnings"]').text()).toContain('1 warnings')
+    expect(strip.get('[data-testid="dashboard-leios-warnings"]').text()).toContain('2 warnings')
   })
 })

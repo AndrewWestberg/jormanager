@@ -43,9 +43,6 @@ data class TracingLeiosMetrics(
     val dbCopiedEbs: Long? = null,
     val dbEvictedEbs: Long? = null,
     val dbWalBytes: Long? = null,
-    val dbCopyErrors: Long? = null,
-    val dbSweepErrors: Long? = null,
-    val dbFillsRejected: Long? = null,
     val dbWritesAbandoned: Long? = null,
     val fetchBodyGoodBytes: Long? = null,
     val fetchBodyExtraBytes: Long? = null,
@@ -64,9 +61,6 @@ data class TracingLeiosMetrics(
                 dbCopiedEbs,
                 dbEvictedEbs,
                 dbWalBytes,
-                dbCopyErrors,
-                dbSweepErrors,
-                dbFillsRejected,
                 dbWritesAbandoned,
                 fetchBodyGoodBytes,
                 fetchBodyExtraBytes,
@@ -85,9 +79,6 @@ data class TracingLeiosMetrics(
             dbCopiedEbs = dbCopiedEbs,
             dbEvictedEbs = dbEvictedEbs,
             dbWalBytes = dbWalBytes,
-            dbCopyErrors = dbCopyErrors,
-            dbSweepErrors = dbSweepErrors,
-            dbFillsRejected = dbFillsRejected,
             dbWritesAbandoned = dbWritesAbandoned,
             fetchBodyGoodBytes = fetchBodyGoodBytes,
             fetchBodyExtraBytes = fetchBodyExtraBytes,
@@ -207,9 +198,6 @@ class TracingMetricDecoder {
             dbCopiedEbs = leiosNumeric(LEIOS_DB_COPIED_EBS),
             dbEvictedEbs = leiosNumeric(LEIOS_DB_EVICTED_EBS),
             dbWalBytes = leiosNumeric(LEIOS_DB_WAL_BYTES),
-            dbCopyErrors = leiosNumeric(LEIOS_DB_COPY_ERRORS),
-            dbSweepErrors = leiosNumeric(LEIOS_DB_SWEEP_ERRORS),
-            dbFillsRejected = leiosNumeric(LEIOS_DB_FILLS_REJECTED),
             dbWritesAbandoned = leiosNumeric(LEIOS_DB_WRITES_ABANDONED),
             fetchBodyGoodBytes = leiosNumeric(LEIOS_FETCH_BODY_GOOD_BYTES),
             fetchBodyExtraBytes = leiosNumeric(LEIOS_FETCH_BODY_EXTRA_BYTES),
@@ -283,9 +271,6 @@ class TracingMetricDecoder {
         const val LEIOS_DB_COPIED_EBS = "leiosDbCopiedEbs"
         const val LEIOS_DB_EVICTED_EBS = "leiosDbEvictedEbs"
         const val LEIOS_DB_WAL_BYTES = "leiosDbWalBytes"
-        const val LEIOS_DB_COPY_ERRORS = "leiosDbCopyErrors"
-        const val LEIOS_DB_SWEEP_ERRORS = "leiosDbSweepErrors"
-        const val LEIOS_DB_FILLS_REJECTED = "leiosDbFillsRejected"
         const val LEIOS_DB_WRITES_ABANDONED = "leiosDbWritesAbandoned"
         const val LEIOS_FETCH_BODY_GOOD_BYTES = "leiosFetchBodyGoodBytes"
         const val LEIOS_FETCH_BODY_EXTRA_BYTES = "leiosFetchBodyExtraBytes"
@@ -303,9 +288,6 @@ class TracingMetricDecoder {
                 LEIOS_DB_COPIED_EBS,
                 LEIOS_DB_EVICTED_EBS,
                 LEIOS_DB_WAL_BYTES,
-                LEIOS_DB_COPY_ERRORS,
-                LEIOS_DB_SWEEP_ERRORS,
-                LEIOS_DB_FILLS_REJECTED,
                 LEIOS_DB_WRITES_ABANDONED,
                 LEIOS_FETCH_BODY_GOOD_BYTES,
                 LEIOS_FETCH_BODY_EXTRA_BYTES,

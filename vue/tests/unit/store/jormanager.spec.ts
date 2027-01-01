@@ -1432,6 +1432,7 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
       data: {
         networkKey: '164:2026:abc',
         era: 'dijkstra',
+        availableEpochs: [12, 11],
         summary: {
           epoch: 12,
           myPools: { announcedEbs: 2, certifiedEbs: 1, uncertifiedEbs: 1, pendingEbs: 0, certRbs: 1, endorsedTxs: 80, directTxs: 10, endorsedBytes: 40960 },
@@ -1449,13 +1450,14 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
         nodeId: 7,
         nodeName: 'bp-leios',
         ebsForged: 2,
-        ebsAnnounced: 2,
-        ebsCertified: 1,
+        certRbsForged: 1,
         votesCast: 14,
         votesSkipped: 3,
-        votesSkippedByReason: { notOnCommittee: 2, tooLate: 1 },
-        certRbWarnings: 0,
-        dbExceptions: 0,
+        votesSkippedByReason: { NotOnCommittee: 2, Superseded: 1 },
+        quorumCertified: 10,
+        quorumMissed: 0,
+        aggregationFailures: 0,
+        dbWarnings: 0,
         recentEvents: []
       }
     })
@@ -1478,11 +1480,146 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
           dbVolatileEbs: 4,
           dbImmutableEbs: 210,
           dbWalBytes: 65536,
+          dbWritesAbandoned: 1,
           fetchBodyGoodBytes: 131072
         }
       }
     ])
     expect(store.leiosNodeMetrics['bp-leios']?.dbImmutableEbs).toBe(210)
     expect(store.leiosNodeMetrics['bp-leios']?.fetchBodyGoodBytes).toBe(131072)
+
+    // Disconnect clears all cached Leios telemetry and activity state
+    store.disconnectFromServer()
+    expect(store.leiosActivity).toBeNull()
+    expect(store.leiosEpochActivity).toBeNull()
+    expect(store.leiosLiveTelemetryByNode).toEqual({})
+    expect(store.leiosNodeMetrics).toEqual({})
+  })
+
+  it('clears stale producer liveTelemetry when leios_status returns null, isolates epoch activity by requestId, deduplicates Conway requests, and preserves block leios metadata', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+    store.connected = true
+    const sendSpy = vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    // Seed stale live telemetry for producer 7, then receive leios_status with liveTelemetry: null
+    store.leiosLiveTelemetryByNode = {
+      7: {
+        nodeId: 7,
+        nodeName: 'bp-1',
+        ebsForged: 1,
+        certRbsForged: 1,
+        votesCast: 5,
+        votesSkipped: 0,
+        votesSkippedByReason: {},
+        quorumCertified: 1,
+        quorumMissed: 0,
+        aggregationFailures: 0,
+        dbWarnings: 0,
+        recentEvents: []
+      }
+    }
+    store.leiosStatusRequest = { requestId: 'req-clear', nodeId: 8, hostId: 1, networkKey: 'net', invalidated: false }
+    store.handleMessage({
+      type: 'leios_status',
+      data: {
+        requestId: 'req-clear',
+        target: { nodeId: 8, hostId: 1, networkKey: 'net' },
+        producerNodeId: 7,
+        era: 'dijkstra',
+        keys: [],
+        readState: { status: 'complete', reasonCode: 'OK', affectedData: [] },
+        liveTelemetry: null
+      }
+    })
+    expect(store.leiosLiveTelemetryByNode[7]).toBeUndefined()
+
+    // Option 9B: Epoch-filtered leios_activity updates only matching requestId and never overwrites global leiosActivity
+    store.handleMessage({
+      type: 'leios_activity',
+      data: {
+        networkKey: 'net',
+        era: 'dijkstra',
+        availableEpochs: [12, 11],
+        summary: {
+          epoch: 12,
+          myPools: { announcedEbs: 2, certifiedEbs: 2, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 2, endorsedTxs: 100, directTxs: 5, endorsedBytes: 1000 },
+          network: { announcedEbs: 10, certifiedEbs: 10, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 10, endorsedTxs: 500, directTxs: 20, endorsedBytes: 5000 }
+        },
+        recent: []
+      }
+    })
+    store.requestLeiosEpochActivity(11)
+    const sentReqId = store.leiosEpochActivityRequestId
+    expect(sentReqId).toBeTruthy()
+    expect(sendSpy).toHaveBeenCalledWith('/jormanager/leios/activity', { requestId: sentReqId, epoch: 11 })
+
+    // Response from another tab (wrong requestId) is ignored completely
+    store.handleMessage({
+      type: 'leios_activity',
+      data: {
+        requestId: 'other-tab-req',
+        requestedEpoch: 9,
+        networkKey: 'net',
+        era: 'dijkstra',
+        summary: {
+          epoch: 9,
+          myPools: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+          network: { announcedEbs: 1, certifiedEbs: 1, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 1, endorsedTxs: 1, directTxs: 0, endorsedBytes: 100 }
+        },
+        recent: []
+      }
+    })
+    expect(store.leiosEpochActivity).toBeNull()
+    expect(store.leiosActivity?.summary.epoch).toBe(12)
+
+    // Matching requestId populates leiosEpochActivity while global leiosActivity stays on epoch 12
+    store.handleMessage({
+      type: 'leios_activity',
+      data: {
+        requestId: sentReqId,
+        requestedEpoch: 11,
+        networkKey: 'net',
+        era: 'dijkstra',
+        summary: {
+          epoch: 11,
+          myPools: { announcedEbs: 1, certifiedEbs: 1, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 1, endorsedTxs: 50, directTxs: 2, endorsedBytes: 500 },
+          network: { announcedEbs: 5, certifiedEbs: 4, uncertifiedEbs: 1, pendingEbs: 0, certRbs: 4, endorsedTxs: 200, directTxs: 10, endorsedBytes: 2000 }
+        },
+        recent: []
+      }
+    })
+    expect(store.leiosEpochActivity?.summary.epoch).toBe(11)
+    expect(store.leiosActivity?.summary.epoch).toBe(12)
+
+    // Non-Dijkstra era deduplicates repeated requestLeiosActivity() calls
+    sendSpy.mockClear()
+    store.leiosActivity = {
+      networkKey: 'net',
+      era: 'conway',
+      summary: {
+        epoch: 12,
+        myPools: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+        network: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 }
+      },
+      recent: []
+    }
+    store.requestLeiosActivity()
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // addBlock preserves existing leios metadata if an un-enriched update arrives for the same slot
+    store.setBlocks([
+      {
+        slot: 1000,
+        epoch: 12,
+        status: 'completed',
+        hash: 'abcd',
+        leios: { announcedEbHash: 'eb1', announcedEbStatus: 'certified', announcedEbTxCount: 12 }
+      }
+    ])
+    store.addBlock({ slot: 1000, epoch: 12, status: 'forged', hash: 'abcd' })
+    expect(store.blocks[0].status).toBe('forged')
+    expect(store.blocks[0].leios?.announcedEbHash).toBe('eb1')
+    expect(store.blocks[0].leios?.announcedEbStatus).toBe('certified')
   })
 })

@@ -324,7 +324,10 @@
 
       <div class="jm-card jm-kpi-card">
         <div class="jm-kpi-top">
-          <span class="jm-kpi-label">Epoch EB Certification</span>
+          <span
+            class="jm-kpi-label"
+            data-testid="dashboard-leios-cert-label"
+          >Epoch{{ leiosSummaryEpoch != null ? ` ${leiosSummaryEpoch}` : '' }} EB Certification</span>
           <span
             class="jm-kpi-icon jm-kpi-icon--emerald"
             aria-hidden="true"
@@ -396,7 +399,7 @@
             >
               <span class="jm-mono">{{ totalVotesSkipped.toLocaleString() }}</span> skipped · <span class="jm-mono">{{ totalEbsForged }}</span> forged
             </span>
-            <span v-else>Enable kernel tracing for live votes</span>
+            <span v-else>Enable Leios tracing for live votes</span>
           </div>
         </div>
       </div>
@@ -498,12 +501,13 @@ const {
   epochLength,
   epochStale,
   leiosActivity,
+  leiosActivityLoading,
   leiosNodeMetrics,
   leiosLiveTelemetryByNode
 } = storeToRefs(store)
 
 onMounted(() => {
-  if (!leiosActivity.value) {
+  if (!leiosActivity.value && !leiosActivityLoading.value) {
     store.requestLeiosActivity()
   }
 })
@@ -722,6 +726,7 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
 
 const leiosMetricEntries = computed(() => Object.values(leiosNodeMetrics.value))
 const leiosLiveEntries = computed(() => Object.values(leiosLiveTelemetryByNode.value))
+const leiosSummaryEpoch = computed(() => leiosActivity.value?.summary?.epoch ?? null)
 const leiosNetworkSummary = computed(() => leiosActivity.value?.summary?.network ?? null)
 const leiosMyPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
 
@@ -752,12 +757,7 @@ const leiosDbWalMax = computed(() =>
 
 const leiosDbErrorTotal = computed(() =>
   leiosMetricEntries.value.reduce(
-    (sum, m) =>
-      sum +
-      (m.dbCopyErrors ?? 0) +
-      (m.dbSweepErrors ?? 0) +
-      (m.dbFillsRejected ?? 0) +
-      (m.dbWritesAbandoned ?? 0),
+    (sum, m) => sum + (m.dbWritesAbandoned ?? 0) + (m.dbWarnings ?? 0),
     0
   )
 )
@@ -768,38 +768,72 @@ const leiosCertRate = computed(() => {
   return (s.certifiedEbs / s.announcedEbs) * 100
 })
 
-const totalVotesCast = computed(() => {
-  if (leiosLiveEntries.value.length > 0) {
-    return leiosLiveEntries.value.reduce((sum, t) => sum + t.votesCast, 0)
+interface LeiosParticipationSample {
+  votesCast: number
+  votesSkipped: number
+  ebsForged: number
+  warnings: number
+}
+
+const mergedLeiosParticipation = computed<LeiosParticipationSample[]>(() => {
+  const samples: LeiosParticipationSample[] = []
+  const coveredNodeNames = new Set<string>()
+  const coveredNodeIds = new Set<number>()
+
+  for (const [idStr, live] of Object.entries(leiosLiveTelemetryByNode.value)) {
+    const nodeId = Number(idStr)
+    coveredNodeIds.add(nodeId)
+    const matchedName = live.nodeName ?? nodes.value.find(n => n.id === nodeId)?.name
+    if (matchedName) coveredNodeNames.add(matchedName)
+    samples.push({
+      votesCast: live.votesCast ?? 0,
+      votesSkipped: live.votesSkipped ?? 0,
+      ebsForged: live.ebsForged ?? 0,
+      warnings: (live.aggregationFailures ?? 0) + (live.quorumMissed ?? 0) + (live.dbWarnings ?? 0)
+    })
   }
-  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.votesCast ?? 0), 0)
+
+  for (const [nodeName, metrics] of Object.entries(leiosNodeMetrics.value)) {
+    if (coveredNodeNames.has(nodeName)) continue
+    const matchedNode = nodes.value.find(n => !n.isDeleted && n.name === nodeName)
+    if (matchedNode && coveredNodeIds.has(matchedNode.id)) continue
+    const hasParticipation =
+      metrics.votesCast != null ||
+      metrics.votesSkipped != null ||
+      metrics.ebsForged != null ||
+      metrics.certRbsForged != null ||
+      metrics.quorumMissed != null ||
+      metrics.aggregationFailures != null ||
+      metrics.dbWarnings != null
+    if (!hasParticipation) continue
+    samples.push({
+      votesCast: metrics.votesCast ?? 0,
+      votesSkipped: metrics.votesSkipped ?? 0,
+      ebsForged: metrics.ebsForged ?? 0,
+      warnings: (metrics.aggregationFailures ?? 0) + (metrics.quorumMissed ?? 0) + (metrics.dbWarnings ?? 0)
+    })
+  }
+
+  return samples
 })
 
-const totalVotesSkipped = computed(() => {
-  if (leiosLiveEntries.value.length > 0) {
-    return leiosLiveEntries.value.reduce((sum, t) => sum + t.votesSkipped, 0)
-  }
-  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.votesSkipped ?? 0), 0)
-})
-
-const totalEbsForged = computed(() => {
-  if (leiosLiveEntries.value.length > 0) {
-    return leiosLiveEntries.value.reduce((sum, t) => sum + t.ebsForged, 0)
-  }
-  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.ebsForged ?? 0), 0)
-})
-
-const totalLeiosWarnings = computed(() => {
-  if (leiosLiveEntries.value.length > 0) {
-    return leiosLiveEntries.value.reduce((sum, t) => sum + t.certRbWarnings + t.dbExceptions, 0)
-  }
-  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.certRbWarnings ?? 0) + (m.dbExceptions ?? 0), 0)
-})
-
-const hasLiveVotingCounters = computed(() =>
-  leiosLiveEntries.value.length > 0 ||
-  leiosMetricEntries.value.some(m => m.votesCast != null || m.votesSkipped != null || m.ebsForged != null)
+const totalVotesCast = computed(() =>
+  mergedLeiosParticipation.value.reduce((sum, s) => sum + s.votesCast, 0)
 )
+
+const totalVotesSkipped = computed(() =>
+  mergedLeiosParticipation.value.reduce((sum, s) => sum + s.votesSkipped, 0)
+)
+
+const totalEbsForged = computed(() =>
+  mergedLeiosParticipation.value.reduce((sum, s) => sum + s.ebsForged, 0)
+)
+
+const totalLeiosWarnings = computed(() =>
+  mergedLeiosParticipation.value.reduce((sum, s) => sum + s.warnings, 0)
+)
+
+const hasLiveVotingCounters = computed(() => mergedLeiosParticipation.value.length > 0)
 
 const leiosFetchGoodTotal = computed(() =>
   leiosMetricEntries.value.reduce((sum, m) => sum + (m.fetchBodyGoodBytes ?? 0) + (m.fetchTxsGoodBytes ?? 0), 0)

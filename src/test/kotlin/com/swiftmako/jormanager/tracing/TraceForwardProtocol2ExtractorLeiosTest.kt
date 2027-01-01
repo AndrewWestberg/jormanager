@@ -7,131 +7,215 @@ class TraceForwardProtocol2ExtractorLeiosTest {
     private val extractor = TraceForwardProtocol2Extractor()
 
     @Test
-    fun decodesBlockForgedAndAnnouncedEvents() {
-        val forgedJson =
+    fun decodes1201ForgedEndorserBlockCertifyingAndForgedCertRbEvents() {
+        val forgedEbJson =
             """
             {
-              "ns": "Consensus.LeiosKernel.BlockForged",
+              "ns": "Forge.Loop.ForgedEndorserBlock",
               "at": "2026-11-20T12:00:00Z",
               "host": "bp-1",
               "data": {
+                "kind": "TraceForgedEndorserBlock",
                 "slot": 555001,
-                "ebHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "ebSize": 4096,
-                "closureSize": 81920
+                "rankingBlock": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "endorserBlock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "references": 14,
+                "size": 4096,
+                "txReferencesSize": 81920
               }
             }
             """.trimIndent()
-        val forged = extractor.decodeLeiosEvent(forgedJson) as ForwardedLeiosEvent.BlockForged
-        assertThat(forged.slot).isEqualTo(555001L)
-        assertThat(forged.ebHash).isEqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-        assertThat(forged.ebSize).isEqualTo(4096L)
-        assertThat(forged.closureSize).isEqualTo(81920L)
+        val forgedEb = extractor.decodeLeiosEvent(forgedEbJson) as ForwardedLeiosEvent.EndorserBlockForged
+        assertThat(forgedEb.slot).isEqualTo(555001L)
+        assertThat(forgedEb.rbHash).isEqualTo("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assertThat(forgedEb.ebHash).isEqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        assertThat(forgedEb.txCount).isEqualTo(14L)
+        assertThat(forgedEb.ebSize).isEqualTo(4096L)
+        assertThat(forgedEb.txReferencesSize).isEqualTo(81920L)
 
-        val announcedJson =
+        val certifyingJson =
             """
             {
-              "ns": "Consensus.LeiosKernel.BlockAnnounced",
+              "ns": "Forge.Loop.Certifying",
               "at": "2026-11-20T12:00:01Z",
               "host": "bp-1",
               "data": {
-                "announcingRbHashBytes": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                "announcedEbPoint": {
-                  "slot": 555001,
-                  "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
+                "slot": 555020,
+                "announcingBlock": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "endorserBlock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
               }
             }
             """.trimIndent()
-        val announced = extractor.decodeLeiosEvent(announcedJson) as ForwardedLeiosEvent.BlockAnnounced
-        assertThat(announced.slot).isEqualTo(555001L)
-        assertThat(announced.rbHash).isEqualTo("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-        assertThat(announced.ebHash).isEqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    }
+        val certifying = extractor.decodeLeiosEvent(certifyingJson) as ForwardedLeiosEvent.CertifyingBlock
+        assertThat(certifying.slot).isEqualTo(555020L)
+        assertThat(certifying.rbHash).isEqualTo("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assertThat(certifying.ebHash).isEqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
-    @Test
-    fun decodesVotedAndNotVotedWithReasonNormalization() {
-        val votedJson =
+        val forgedCertRbJson =
             """
             {
-              "ns": "Consensus.LeiosKernel.Voted",
+              "ns": "Forge.Loop.ForgedBlock",
               "at": "2026-11-20T12:00:02Z",
               "host": "bp-1",
               "data": {
+                "kind": "TraceForgedBlock",
+                "slot": 555020,
+                "block": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "blockPrev": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "certifiedEndorserBlock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+            """.trimIndent()
+        val certRb = extractor.decodeLeiosEvent(forgedCertRbJson) as ForwardedLeiosEvent.CertRbForged
+        assertThat(certRb.slot).isEqualTo(555020L)
+        assertThat(certRb.rbHash).isEqualTo("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+        assertThat(certRb.certifiedEbHash).isEqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+        val plainForgedRbJson =
+            """
+            {
+              "ns": "Forge.Loop.ForgedBlock",
+              "at": "2026-11-20T12:00:03Z",
+              "host": "bp-1",
+              "data": {
+                "kind": "TraceForgedBlock",
+                "slot": 555021,
+                "block": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "blockPrev": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            }
+            """.trimIndent()
+        assertThat(extractor.decodeLeiosEvent(plainForgedRbJson)).isNull()
+    }
+
+    @Test
+    fun decodes1201VotedAndNormalizesHaskellShowNotVotedReasons() {
+        val votedJson =
+            """
+            {
+              "ns": "Leios.Voting.Voted",
+              "at": "2026-11-20T12:00:02Z",
+              "host": "bp-1",
+              "data": {
+                "kind": "Voted",
                 "slot": 555010,
-                "weight": 3,
-                "vote": {
-                  "voterId": "voter-7",
-                  "announcingRbHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-                }
+                "ebHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "rbHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "seat": 7
               }
             }
             """.trimIndent()
         val voted = extractor.decodeLeiosEvent(votedJson) as ForwardedLeiosEvent.Voted
         assertThat(voted.slot).isEqualTo(555010L)
-        assertThat(voted.weight).isEqualTo(3L)
-        assertThat(voted.voterId).isEqualTo("voter-7")
+        assertThat(voted.ebHash).isEqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         assertThat(voted.rbHash).isEqualTo("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+        assertThat(voted.seat).isEqualTo(7L)
 
-        val notVotedJson =
-            """
-            {
-              "ns": "Consensus.LeiosKernel.NotVoted",
-              "at": "2026-11-20T12:00:03Z",
-              "host": "bp-1",
-              "data": {
-                "ebPoint": {
-                  "slot": 555011,
-                  "hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-                },
-                "reason": "closureUnavailable: missing tx 123"
-              }
-            }
-            """.trimIndent()
-        val notVoted = extractor.decodeLeiosEvent(notVotedJson) as ForwardedLeiosEvent.NotVoted
-        assertThat(notVoted.slot).isEqualTo(555011L)
-        assertThat(notVoted.ebHash).isEqualTo("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
-        assertThat(notVoted.reason).isEqualTo("closureUnavailable")
+        val reasonCases =
+            listOf(
+                "Superseded 555123" to "Superseded",
+                "AnnouncedLate 0.012345" to "AnnouncedLate",
+                "VoteNotAdded (ArrivedTooLate 555010)" to "VoteNotAdded",
+                "EbInvalid(BadHeader)" to "EbInvalid",
+                "NotOnCommittee" to "NotOnCommittee",
+                "TooLate" to "TooLate",
+            )
+        for ((rawReason, expectedKey) in reasonCases) {
+            val notVotedJson =
+                """
+                {
+                  "ns": "Leios.Voting.NotVoted",
+                  "at": "2026-11-20T12:00:03Z",
+                  "host": "bp-1",
+                  "data": {
+                    "kind": "NotVoted",
+                    "slot": 555011,
+                    "ebHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "reason": "$rawReason"
+                  }
+                }
+                """.trimIndent()
+            val notVoted = extractor.decodeLeiosEvent(notVotedJson) as ForwardedLeiosEvent.NotVoted
+            assertThat(notVoted.slot).isEqualTo(555011L)
+            assertThat(notVoted.ebHash).isEqualTo("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+            assertThat(notVoted.reason).isEqualTo(expectedKey)
+        }
     }
 
     @Test
-    fun decodesBlockCertifiedCertifiedAndAnnouncedAndWarnings() {
-        val certAndAnnouncedJson =
+    fun decodes1201VoteStateAndLeiosDbWarningsAndIgnoresLegacyPrototypeNamespaces() {
+        val certifiedJson =
             """
             {
-              "ns": "Consensus.LeiosKernel.CertifiedAndAnnounced",
+              "ns": "Leios.VoteState.Certified",
               "at": "2026-11-20T12:00:04Z",
               "host": "bp-1",
               "data": {
-                "atSlot": 555020,
-                "rbHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-                "certifiedPoint": { "hash": "1111111111111111111111111111111111111111111111111111111111111111" },
-                "announcedEbPoint": { "hash": "2222222222222222222222222222222222222222222222222222222222222222" }
+                "kind": "Certified",
+                "slot": 555020,
+                "rbHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
               }
             }
             """.trimIndent()
-        val certEvent = extractor.decodeLeiosEvent(certAndAnnouncedJson) as ForwardedLeiosEvent.BlockCertified
-        assertThat(certEvent.slot).isEqualTo(555020L)
-        assertThat(certEvent.certifiedEbHash).isEqualTo("1111111111111111111111111111111111111111111111111111111111111111")
-        assertThat(certEvent.announcedEbHash).isEqualTo("2222222222222222222222222222222222222222222222222222222222222222")
+        val certified = extractor.decodeLeiosEvent(certifiedJson) as ForwardedLeiosEvent.VoteStateCertified
+        assertThat(certified.slot).isEqualTo(555020L)
+        assertThat(certified.rbHash).isEqualTo("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
 
-        val warningJson =
+        val quorumMissedJson =
             """
             {
-              "ns": "ChainDB.AddBlockEvent.AddBlockLeiosEvent.LeiosCertRbWithoutCandidate",
+              "ns": "Leios.VoteState.QuorumMissed",
               "at": "2026-11-20T12:00:05Z",
               "host": "bp-1",
               "data": {
-                "blockSlot": 555025,
-                "predecessorSlot": 555005,
-                "immutableTipSlot": 554000
+                "kind": "QuorumMissed",
+                "slot": 555025,
+                "rbHash": "1111111111111111111111111111111111111111111111111111111111111111",
+                "weight": 42
               }
             }
             """.trimIndent()
-        val warning = extractor.decodeLeiosEvent(warningJson) as ForwardedLeiosEvent.WarningEvent
-        assertThat(warning.kind).isEqualTo("CertRbWithoutCandidate")
-        assertThat(warning.slot).isEqualTo(555025L)
-        assertThat(warning.detail).contains("blockSlot=555025")
+        val quorumMissed = extractor.decodeLeiosEvent(quorumMissedJson) as ForwardedLeiosEvent.WarningEvent
+        assertThat(quorumMissed.kind).isEqualTo("QuorumMissed")
+        assertThat(quorumMissed.slot).isEqualTo(555025L)
+        assertThat(quorumMissed.detail).contains("weight=42")
+
+        val aggFailedJson =
+            """
+            {
+              "ns": "Leios.VoteState.AggregationFailed",
+              "at": "2026-11-20T12:00:06Z",
+              "host": "bp-1",
+              "data": {
+                "kind": "AggregationFailed",
+                "slot": 555026,
+                "rbHash": "2222222222222222222222222222222222222222222222222222222222222222"
+              }
+            }
+            """.trimIndent()
+        val aggFailed = extractor.decodeLeiosEvent(aggFailedJson) as ForwardedLeiosEvent.WarningEvent
+        assertThat(aggFailed.kind).isEqualTo("AggregationFailed")
+        assertThat(aggFailed.slot).isEqualTo(555026L)
+
+        val dbAbandonedJson =
+            """
+            {
+              "ns": "LeiosDB.WriteAbandoned",
+              "at": "2026-11-20T12:00:07Z",
+              "host": "bp-1",
+              "data": {
+                "ebHash": "3333333333333333333333333333333333333333333333333333333333333333",
+                "reason": "diskFull"
+              }
+            }
+            """.trimIndent()
+        val dbWarn = extractor.decodeLeiosEvent(dbAbandonedJson) as ForwardedLeiosEvent.WarningEvent
+        assertThat(dbWarn.kind).isEqualTo("LeiosDbWarning")
+        assertThat(dbWarn.detail).contains("diskFull")
+
+        // Obsolete 11.2.0.164 prototype namespaces must not be matched
+        val legacyJson = """{"ns":"Consensus.LeiosKernel.Voted","at":"2026-11-20T12:00:00Z","data":{"slot":555000}}"""
+        assertThat(extractor.decodeLeiosEvent(legacyJson)).isNull()
 
         val unrelatedJson = """{"ns":"Forge.Loop.AdoptedBlock","at":"2026-11-20T12:00:00Z","data":{"kind":"TraceAdoptedBlock"}}"""
         assertThat(extractor.decodeLeiosEvent(unrelatedJson)).isNull()
