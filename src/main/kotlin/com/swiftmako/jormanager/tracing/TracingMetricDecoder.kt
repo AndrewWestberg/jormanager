@@ -1,5 +1,7 @@
 package com.swiftmako.jormanager.tracing
 
+import com.swiftmako.jormanager.model.NodeLeiosStats
+
 data class TracingChainMetrics(
     val blockNum: Long,
     val slotNum: Long,
@@ -35,12 +37,76 @@ data class TracingMempoolMetrics(
     val txsMempoolTimeoutSoft: Long? = null,
 )
 
+data class TracingLeiosMetrics(
+    val dbVolatileEbs: Long? = null,
+    val dbImmutableEbs: Long? = null,
+    val dbCopiedEbs: Long? = null,
+    val dbEvictedEbs: Long? = null,
+    val dbWalBytes: Long? = null,
+    val dbCopyErrors: Long? = null,
+    val dbSweepErrors: Long? = null,
+    val dbFillsRejected: Long? = null,
+    val dbWritesAbandoned: Long? = null,
+    val fetchBodyGoodBytes: Long? = null,
+    val fetchBodyExtraBytes: Long? = null,
+    val fetchBodyInvalidBytes: Long? = null,
+    val fetchBodyEvictedBytes: Long? = null,
+    val fetchTxsGoodBytes: Long? = null,
+    val fetchTxsExtraBytes: Long? = null,
+    val fetchTxsInvalidBytes: Long? = null,
+    val fetchTxsEvictedBytes: Long? = null,
+) {
+    val hasAnyMetric: Boolean
+        get() =
+            listOf(
+                dbVolatileEbs,
+                dbImmutableEbs,
+                dbCopiedEbs,
+                dbEvictedEbs,
+                dbWalBytes,
+                dbCopyErrors,
+                dbSweepErrors,
+                dbFillsRejected,
+                dbWritesAbandoned,
+                fetchBodyGoodBytes,
+                fetchBodyExtraBytes,
+                fetchBodyInvalidBytes,
+                fetchBodyEvictedBytes,
+                fetchTxsGoodBytes,
+                fetchTxsExtraBytes,
+                fetchTxsInvalidBytes,
+                fetchTxsEvictedBytes,
+            ).any { it != null }
+
+    fun toNodeLeiosStats(): NodeLeiosStats =
+        NodeLeiosStats(
+            dbVolatileEbs = dbVolatileEbs,
+            dbImmutableEbs = dbImmutableEbs,
+            dbCopiedEbs = dbCopiedEbs,
+            dbEvictedEbs = dbEvictedEbs,
+            dbWalBytes = dbWalBytes,
+            dbCopyErrors = dbCopyErrors,
+            dbSweepErrors = dbSweepErrors,
+            dbFillsRejected = dbFillsRejected,
+            dbWritesAbandoned = dbWritesAbandoned,
+            fetchBodyGoodBytes = fetchBodyGoodBytes,
+            fetchBodyExtraBytes = fetchBodyExtraBytes,
+            fetchBodyInvalidBytes = fetchBodyInvalidBytes,
+            fetchBodyEvictedBytes = fetchBodyEvictedBytes,
+            fetchTxsGoodBytes = fetchTxsGoodBytes,
+            fetchTxsExtraBytes = fetchTxsExtraBytes,
+            fetchTxsInvalidBytes = fetchTxsInvalidBytes,
+            fetchTxsEvictedBytes = fetchTxsEvictedBytes,
+        )
+}
+
 data class TracingMetricSnapshot(
     val chain: TracingChainMetrics?,
     val forge: TracingForgeMetrics,
     val kes: TracingKesMetrics?,
     val mempool: TracingMempoolMetrics,
     val peers: TracingPeerMetrics,
+    val leios: TracingLeiosMetrics? = null,
 ) {
     fun toNodeStateMetrics(
         peers: Int,
@@ -58,6 +124,7 @@ data class TracingMetricSnapshot(
             slot = chain.slotNum,
             slotInEpoch = chain.slotInEpoch,
             txsProcessed = mempool.txsProcessedNum ?: 0,
+            leios = leios?.takeIf { it.hasAnyMetric }?.toNodeLeiosStats(),
         )
     }
 }
@@ -75,6 +142,7 @@ class TracingMetricDecoder {
             kes = metrics.toKesMetrics(),
             mempool = metrics.toMempoolMetrics(),
             peers = metrics.toPeerMetrics(),
+            leios = metrics.toLeiosMetrics(),
         )
 
     private fun Map<String, TracingRawMetricValue>.toKesMetrics(): TracingKesMetrics? {
@@ -132,6 +200,44 @@ class TracingMetricDecoder {
             incomingConnections = intGauge(INBOUND_CONNS),
         )
 
+    private fun Map<String, TracingRawMetricValue>.toLeiosMetrics(): TracingLeiosMetrics? =
+        TracingLeiosMetrics(
+            dbVolatileEbs = leiosNumeric(LEIOS_DB_VOLATILE_EBS),
+            dbImmutableEbs = leiosNumeric(LEIOS_DB_IMMUTABLE_EBS),
+            dbCopiedEbs = leiosNumeric(LEIOS_DB_COPIED_EBS),
+            dbEvictedEbs = leiosNumeric(LEIOS_DB_EVICTED_EBS),
+            dbWalBytes = leiosNumeric(LEIOS_DB_WAL_BYTES),
+            dbCopyErrors = leiosNumeric(LEIOS_DB_COPY_ERRORS),
+            dbSweepErrors = leiosNumeric(LEIOS_DB_SWEEP_ERRORS),
+            dbFillsRejected = leiosNumeric(LEIOS_DB_FILLS_REJECTED),
+            dbWritesAbandoned = leiosNumeric(LEIOS_DB_WRITES_ABANDONED),
+            fetchBodyGoodBytes = leiosNumeric(LEIOS_FETCH_BODY_GOOD_BYTES),
+            fetchBodyExtraBytes = leiosNumeric(LEIOS_FETCH_BODY_EXTRA_BYTES),
+            fetchBodyInvalidBytes = leiosNumeric(LEIOS_FETCH_BODY_INVALID_BYTES),
+            fetchBodyEvictedBytes = leiosNumeric(LEIOS_FETCH_BODY_EVICTED_BYTES),
+            fetchTxsGoodBytes = leiosNumeric(LEIOS_FETCH_TXS_GOOD_BYTES),
+            fetchTxsExtraBytes = leiosNumeric(LEIOS_FETCH_TXS_EXTRA_BYTES),
+            fetchTxsInvalidBytes = leiosNumeric(LEIOS_FETCH_TXS_INVALID_BYTES),
+            fetchTxsEvictedBytes = leiosNumeric(LEIOS_FETCH_TXS_EVICTED_BYTES),
+        ).takeIf { it.hasAnyMetric }
+
+    private fun Map<String, TracingRawMetricValue>.leiosNumeric(baseName: String): Long? {
+        val candidates =
+            listOf(
+                "$METRICS_PREFIX${baseName}_int",
+                "$METRICS_PREFIX${baseName}_counter",
+                "$METRICS_PREFIX$baseName",
+            )
+        for (key in candidates) {
+            when (val raw = this[key]) {
+                is TracingRawMetricValue.IntGauge -> return raw.value
+                is TracingRawMetricValue.Counter -> return raw.value
+                else -> Unit
+            }
+        }
+        return null
+    }
+
     private fun Map<String, TracingRawMetricValue>.counter(name: String): Long? = (this[name] as? TracingRawMetricValue.Counter)?.value
 
     private fun Map<String, TracingRawMetricValue>.intGauge(name: String): Long? = (this[name] as? TracingRawMetricValue.IntGauge)?.value
@@ -141,34 +247,7 @@ class TracingMetricDecoder {
     private fun Map<String, TracingRawMetricValue>.realLabel(name: String): Double? = label(name)?.toDoubleOrNull()
 
     companion object {
-        val DASHBOARD_REQUEST_NAMES =
-            listOf(
-                BLOCK_NUM,
-                SLOT_NUM,
-                SLOT_IN_EPOCH,
-                EPOCH,
-                DENSITY,
-                TIP_BLOCK,
-                FORGING_ENABLED,
-                FORGE_ABOUT_TO_LEAD,
-                FORGE_NODE_NOT_LEADER,
-                FORGE_NODE_IS_LEADER,
-                FORGED_SLOT_LAST,
-                FORGE_FORGED,
-                FORGE_ADOPTED,
-                OPERATIONAL_CERTIFICATE_START_KES_PERIOD,
-                OPERATIONAL_CERTIFICATE_EXPIRY_KES_PERIOD,
-                CURRENT_KES_PERIOD,
-                REMAINING_KES_PERIODS,
-                TXS_IN_MEMPOOL,
-                MEMPOOL_BYTES,
-                TXS_PROCESSED_NUM,
-                TXS_SYNC_DURATION,
-                TXS_SYNC_DURATION_TOTAL,
-                TXS_MEMPOOL_TIMEOUT_SOFT,
-                OUTBOUND_CONNS,
-                INBOUND_CONNS,
-            )
+        private const val METRICS_PREFIX = "cardano.node.metrics."
 
         const val BLOCK_NUM = "cardano.node.metrics.blockNum_int"
         const val SLOT_NUM = "cardano.node.metrics.slotNum_int"
@@ -198,6 +277,82 @@ class TracingMetricDecoder {
         const val TXS_MEMPOOL_TIMEOUT_SOFT = "cardano.node.metrics.txsMempoolTimeoutSoft_counter"
         const val OUTBOUND_CONNS = "cardano.node.metrics.connectionManager.outboundConns_int"
         const val INBOUND_CONNS = "cardano.node.metrics.connectionManager.inboundConns_int"
+
+        const val LEIOS_DB_VOLATILE_EBS = "leiosDbVolatileEbs"
+        const val LEIOS_DB_IMMUTABLE_EBS = "leiosDbImmutableEbs"
+        const val LEIOS_DB_COPIED_EBS = "leiosDbCopiedEbs"
+        const val LEIOS_DB_EVICTED_EBS = "leiosDbEvictedEbs"
+        const val LEIOS_DB_WAL_BYTES = "leiosDbWalBytes"
+        const val LEIOS_DB_COPY_ERRORS = "leiosDbCopyErrors"
+        const val LEIOS_DB_SWEEP_ERRORS = "leiosDbSweepErrors"
+        const val LEIOS_DB_FILLS_REJECTED = "leiosDbFillsRejected"
+        const val LEIOS_DB_WRITES_ABANDONED = "leiosDbWritesAbandoned"
+        const val LEIOS_FETCH_BODY_GOOD_BYTES = "leiosFetchBodyGoodBytes"
+        const val LEIOS_FETCH_BODY_EXTRA_BYTES = "leiosFetchBodyExtraBytes"
+        const val LEIOS_FETCH_BODY_INVALID_BYTES = "leiosFetchBodyInvalidBytes"
+        const val LEIOS_FETCH_BODY_EVICTED_BYTES = "leiosFetchBodyEvictedBytes"
+        const val LEIOS_FETCH_TXS_GOOD_BYTES = "leiosFetchTxsGoodBytes"
+        const val LEIOS_FETCH_TXS_EXTRA_BYTES = "leiosFetchTxsExtraBytes"
+        const val LEIOS_FETCH_TXS_INVALID_BYTES = "leiosFetchTxsInvalidBytes"
+        const val LEIOS_FETCH_TXS_EVICTED_BYTES = "leiosFetchTxsEvictedBytes"
+
+        val LEIOS_METRIC_BASES =
+            listOf(
+                LEIOS_DB_VOLATILE_EBS,
+                LEIOS_DB_IMMUTABLE_EBS,
+                LEIOS_DB_COPIED_EBS,
+                LEIOS_DB_EVICTED_EBS,
+                LEIOS_DB_WAL_BYTES,
+                LEIOS_DB_COPY_ERRORS,
+                LEIOS_DB_SWEEP_ERRORS,
+                LEIOS_DB_FILLS_REJECTED,
+                LEIOS_DB_WRITES_ABANDONED,
+                LEIOS_FETCH_BODY_GOOD_BYTES,
+                LEIOS_FETCH_BODY_EXTRA_BYTES,
+                LEIOS_FETCH_BODY_INVALID_BYTES,
+                LEIOS_FETCH_BODY_EVICTED_BYTES,
+                LEIOS_FETCH_TXS_GOOD_BYTES,
+                LEIOS_FETCH_TXS_EXTRA_BYTES,
+                LEIOS_FETCH_TXS_INVALID_BYTES,
+                LEIOS_FETCH_TXS_EVICTED_BYTES,
+            )
+
+        val LEIOS_REQUEST_NAMES =
+            LEIOS_METRIC_BASES.flatMap { base ->
+                listOf(
+                    "$METRICS_PREFIX${base}_int",
+                    "$METRICS_PREFIX${base}_counter",
+                )
+            }
+
+        val DASHBOARD_REQUEST_NAMES =
+            listOf(
+                BLOCK_NUM,
+                SLOT_NUM,
+                SLOT_IN_EPOCH,
+                EPOCH,
+                DENSITY,
+                TIP_BLOCK,
+                FORGING_ENABLED,
+                FORGE_ABOUT_TO_LEAD,
+                FORGE_NODE_NOT_LEADER,
+                FORGE_NODE_IS_LEADER,
+                FORGED_SLOT_LAST,
+                FORGE_FORGED,
+                FORGE_ADOPTED,
+                OPERATIONAL_CERTIFICATE_START_KES_PERIOD,
+                OPERATIONAL_CERTIFICATE_EXPIRY_KES_PERIOD,
+                CURRENT_KES_PERIOD,
+                REMAINING_KES_PERIODS,
+                TXS_IN_MEMPOOL,
+                MEMPOOL_BYTES,
+                TXS_PROCESSED_NUM,
+                TXS_SYNC_DURATION,
+                TXS_SYNC_DURATION_TOTAL,
+                TXS_MEMPOOL_TIMEOUT_SOFT,
+                OUTBOUND_CONNS,
+                INBOUND_CONNS,
+            ) + LEIOS_REQUEST_NAMES
     }
 }
 

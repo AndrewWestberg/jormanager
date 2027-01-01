@@ -14,4 +14,5 @@ data class NodeStats(
     val slotInEpoch: Long?,
     val txsProcessed: Long?,
     val epochLength: Long,
+    val leios: NodeLeiosStats? = null,
 )

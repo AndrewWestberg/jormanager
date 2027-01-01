@@ -50,6 +50,7 @@ data class TracingRawDataPointSnapshot(
 class TracingRawCaptureService(
     private val tracingBlockMessageSink: TracingBlockMessageSink,
     private val tracingRuntimeProfiler: TracingRuntimeProfiler,
+    private val leiosLiveTelemetryService: LeiosLiveTelemetryService? = null,
 ) : TraceForwardMessageSink {
     private val log = KotlinLogging.logger("TracingRawCaptureService")
     private val latestMetricSnapshots = ConcurrentHashMap<Long, TracingRawMetricSnapshot>()
@@ -171,6 +172,7 @@ class TracingRawCaptureService(
         dataPointSnapshotBuffer.remove(nodeId)
         traceObjectBatchBuffer.remove(nodeId)
         tracingRuntimeProfiler.clearNode(nodeId)
+        leiosLiveTelemetryService?.clearNode(nodeId)
     }
 
     internal fun recordMetricSnapshotForTest(

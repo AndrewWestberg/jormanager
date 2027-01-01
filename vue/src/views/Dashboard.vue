@@ -270,6 +270,170 @@
       </div>
     </div>
 
+    <!-- Leios Pipeline Health Strip (Dijkstra only) -->
+    <section
+      v-if="hasLeiosTelemetry"
+      class="jm-leios-strip"
+      aria-label="Leios Pipeline Telemetry"
+      data-testid="dashboard-leios-strip"
+    >
+      <div class="jm-card jm-kpi-card">
+        <div class="jm-kpi-top">
+          <span class="jm-kpi-label">LeiosDB Endorser Blocks</span>
+          <span
+            class="jm-kpi-icon jm-kpi-icon--cyan"
+            aria-hidden="true"
+          >
+            <font-awesome-icon :icon="['fas', 'cubes']" />
+          </span>
+        </div>
+        <div class="jm-kpi-value">
+          <template v-if="leiosDbReportingCount > 0">
+            <span class="jm-mono">{{ leiosDbImmutableMax.toLocaleString() }}</span>
+            <span class="jm-kpi-unit"> imm · </span>
+            <span class="jm-mono">{{ leiosDbVolatileMax.toLocaleString() }}</span>
+            <span class="jm-kpi-unit"> vol</span>
+          </template>
+          <span
+            v-else
+            class="jm-mono"
+          >—</span>
+        </div>
+        <div class="jm-kpi-foot">
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span
+              v-if="leiosDbErrorTotal > 0"
+              class="jm-pill jm-pill-rose"
+              data-testid="dashboard-leios-db-errors"
+            >
+              <span class="jm-mono">{{ leiosDbErrorTotal }}</span> DB errors
+            </span>
+            <span
+              v-else-if="leiosDbReportingCount > 0"
+              class="jm-text-emerald"
+            >
+              WAL <span class="jm-mono">{{ formatBytes(leiosDbWalMax) }}</span>
+            </span>
+            <span v-else>Awaiting LeiosDB metrics</span>
+          </div>
+          <span v-if="leiosDbReportingCount > 0">
+            <span class="jm-mono">{{ leiosDbReportingCount }}</span> reporting
+          </span>
+        </div>
+      </div>
+
+      <div class="jm-card jm-kpi-card">
+        <div class="jm-kpi-top">
+          <span class="jm-kpi-label">Epoch EB Certification</span>
+          <span
+            class="jm-kpi-icon jm-kpi-icon--emerald"
+            aria-hidden="true"
+          >
+            <font-awesome-icon :icon="['fas', 'clipboard-list']" />
+          </span>
+        </div>
+        <div class="jm-kpi-value">
+          <template v-if="leiosNetworkSummary && leiosNetworkSummary.announcedEbs > 0">
+            <span class="jm-mono">{{ leiosCertRate.toFixed(1) }}%</span>
+            <span class="jm-kpi-unit"> (<span class="jm-mono">{{ leiosNetworkSummary.certifiedEbs }}/{{ leiosNetworkSummary.announcedEbs }}</span>)</span>
+          </template>
+          <span
+            v-else
+            class="jm-mono"
+          >—</span>
+        </div>
+        <div class="jm-kpi-foot">
+          <router-link
+            to="/blocks?tab=endorsed"
+            class="text-decoration-none jm-text-cyan"
+            data-testid="dashboard-leios-blocks-link"
+          >
+            <template v-if="leiosMyPoolsSummary && leiosMyPoolsSummary.announcedEbs > 0">
+              My Pools: <span class="jm-mono">{{ leiosMyPoolsSummary.certifiedEbs }}/{{ leiosMyPoolsSummary.announcedEbs }}</span> EBs
+            </template>
+            <template v-else>
+              View endorsed blocks
+            </template>
+          </router-link>
+          <span v-if="leiosNetworkSummary">
+            <span class="jm-mono">{{ leiosNetworkSummary.endorsedTxs.toLocaleString() }}</span> endorsed txs
+          </span>
+        </div>
+      </div>
+
+      <div class="jm-card jm-kpi-card">
+        <div class="jm-kpi-top">
+          <span class="jm-kpi-label">Live BLS Voting</span>
+          <span
+            class="jm-kpi-icon jm-kpi-icon--indigo"
+            aria-hidden="true"
+          >
+            <font-awesome-icon :icon="['fas', 'key']" />
+          </span>
+        </div>
+        <div class="jm-kpi-value">
+          <template v-if="hasLiveVotingCounters">
+            <span class="jm-mono">{{ totalVotesCast.toLocaleString() }}</span>
+            <span class="jm-kpi-unit"> cast</span>
+          </template>
+          <span
+            v-else
+            class="jm-mono"
+          >—</span>
+        </div>
+        <div class="jm-kpi-foot">
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span
+              v-if="totalLeiosWarnings > 0"
+              class="jm-pill jm-pill-amber"
+              data-testid="dashboard-leios-warnings"
+            >
+              <span class="jm-mono">{{ totalLeiosWarnings }}</span> warnings
+            </span>
+            <span
+              v-else-if="hasLiveVotingCounters"
+              class="text-secondary"
+            >
+              <span class="jm-mono">{{ totalVotesSkipped.toLocaleString() }}</span> skipped · <span class="jm-mono">{{ totalEbsForged }}</span> forged
+            </span>
+            <span v-else>Enable kernel tracing for live votes</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="jm-card jm-kpi-card">
+        <div class="jm-kpi-top">
+          <span class="jm-kpi-label">LeiosFetch Payload</span>
+          <span
+            class="jm-kpi-icon jm-kpi-icon--amber"
+            aria-hidden="true"
+          >
+            <font-awesome-icon :icon="['fas', 'network-wired']" />
+          </span>
+        </div>
+        <div class="jm-kpi-value jm-mono">
+          {{ leiosFetchGoodTotal > 0 ? formatBytes(leiosFetchGoodTotal) : '—' }}
+        </div>
+        <div class="jm-kpi-foot">
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span
+              v-if="leiosFetchIssueTotal > 0"
+              class="jm-pill jm-pill-amber"
+            >
+              <span class="jm-mono">{{ formatBytes(leiosFetchIssueTotal) }}</span> invalid/evicted
+            </span>
+            <span
+              v-else-if="leiosFetchGoodTotal > 0"
+              class="jm-text-emerald"
+            >
+              Clean fetch stream
+            </span>
+            <span v-else>Awaiting LeiosFetch metrics</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Telemetry Charts Grid -->
     <div class="jm-charts-grid">
       <NodeChart
@@ -311,7 +475,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useJorManagerStore } from '@/stores/jormanager'
 import NodeChart from '@/components/NodeChart.vue'
@@ -332,8 +496,17 @@ const {
   epoch,
   slot,
   epochLength,
-  epochStale
+  epochStale,
+  leiosActivity,
+  leiosNodeMetrics,
+  leiosLiveTelemetryByNode
 } = storeToRefs(store)
+
+onMounted(() => {
+  if (!leiosActivity.value) {
+    store.requestLeiosActivity()
+  }
+})
 
 const ringCircumference = 2 * Math.PI * 76
 
@@ -546,6 +719,110 @@ const totalIncomingPeers = computed(() =>
 )
 
 const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.value)
+
+const leiosMetricEntries = computed(() => Object.values(leiosNodeMetrics.value))
+const leiosLiveEntries = computed(() => Object.values(leiosLiveTelemetryByNode.value))
+const leiosNetworkSummary = computed(() => leiosActivity.value?.summary?.network ?? null)
+const leiosMyPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
+
+const hasLeiosTelemetry = computed(() =>
+  leiosMetricEntries.value.length > 0 ||
+  leiosLiveEntries.value.length > 0 ||
+  leiosActivity.value?.era?.toLowerCase() === 'dijkstra' ||
+  (leiosActivity.value?.recent?.length ?? 0) > 0
+)
+
+const leiosDbReportingCount = computed(() =>
+  leiosMetricEntries.value.filter(m =>
+    m.dbVolatileEbs != null || m.dbImmutableEbs != null || m.dbWalBytes != null
+  ).length
+)
+
+const leiosDbImmutableMax = computed(() =>
+  leiosMetricEntries.value.reduce((max, m) => Math.max(max, m.dbImmutableEbs ?? 0), 0)
+)
+
+const leiosDbVolatileMax = computed(() =>
+  leiosMetricEntries.value.reduce((max, m) => Math.max(max, m.dbVolatileEbs ?? 0), 0)
+)
+
+const leiosDbWalMax = computed(() =>
+  leiosMetricEntries.value.reduce((max, m) => Math.max(max, m.dbWalBytes ?? 0), 0)
+)
+
+const leiosDbErrorTotal = computed(() =>
+  leiosMetricEntries.value.reduce(
+    (sum, m) =>
+      sum +
+      (m.dbCopyErrors ?? 0) +
+      (m.dbSweepErrors ?? 0) +
+      (m.dbFillsRejected ?? 0) +
+      (m.dbWritesAbandoned ?? 0),
+    0
+  )
+)
+
+const leiosCertRate = computed(() => {
+  const s = leiosNetworkSummary.value
+  if (!s || s.announcedEbs <= 0) return 0
+  return (s.certifiedEbs / s.announcedEbs) * 100
+})
+
+const totalVotesCast = computed(() => {
+  if (leiosLiveEntries.value.length > 0) {
+    return leiosLiveEntries.value.reduce((sum, t) => sum + t.votesCast, 0)
+  }
+  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.votesCast ?? 0), 0)
+})
+
+const totalVotesSkipped = computed(() => {
+  if (leiosLiveEntries.value.length > 0) {
+    return leiosLiveEntries.value.reduce((sum, t) => sum + t.votesSkipped, 0)
+  }
+  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.votesSkipped ?? 0), 0)
+})
+
+const totalEbsForged = computed(() => {
+  if (leiosLiveEntries.value.length > 0) {
+    return leiosLiveEntries.value.reduce((sum, t) => sum + t.ebsForged, 0)
+  }
+  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.ebsForged ?? 0), 0)
+})
+
+const totalLeiosWarnings = computed(() => {
+  if (leiosLiveEntries.value.length > 0) {
+    return leiosLiveEntries.value.reduce((sum, t) => sum + t.certRbWarnings + t.dbExceptions, 0)
+  }
+  return leiosMetricEntries.value.reduce((sum, m) => sum + (m.certRbWarnings ?? 0) + (m.dbExceptions ?? 0), 0)
+})
+
+const hasLiveVotingCounters = computed(() =>
+  leiosLiveEntries.value.length > 0 ||
+  leiosMetricEntries.value.some(m => m.votesCast != null || m.votesSkipped != null || m.ebsForged != null)
+)
+
+const leiosFetchGoodTotal = computed(() =>
+  leiosMetricEntries.value.reduce((sum, m) => sum + (m.fetchBodyGoodBytes ?? 0) + (m.fetchTxsGoodBytes ?? 0), 0)
+)
+
+const leiosFetchIssueTotal = computed(() =>
+  leiosMetricEntries.value.reduce(
+    (sum, m) =>
+      sum +
+      (m.fetchBodyInvalidBytes ?? 0) +
+      (m.fetchBodyEvictedBytes ?? 0) +
+      (m.fetchTxsInvalidBytes ?? 0) +
+      (m.fetchTxsEvictedBytes ?? 0),
+    0
+  )
+)
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
 </script>
 
 <style scoped>
@@ -688,8 +965,21 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
   gap: 1rem;
 }
 
+.jm-leios-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  margin-block-end: 1.5rem;
+}
+
 .jm-chart-span-full {
   grid-column: 1 / -1;
+}
+
+@media (max-width: 1200px) {
+  .jm-leios-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 1080px) {
@@ -700,7 +990,8 @@ const totalPeers = computed(() => totalOutgoingPeers.value + totalIncomingPeers.
 }
 
 @media (max-width: 640px) {
-  .jm-kpi-grid {
+  .jm-kpi-grid,
+  .jm-leios-strip {
     grid-template-columns: 1fr;
   }
 }

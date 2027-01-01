@@ -409,7 +409,8 @@ class LedgerProjectionAndThrottleTest {
                 }
                 normalized.contains("FROM output_occurrences", ignoreCase = true) ||
                     normalized.contains("FROM reversible_changes", ignoreCase = true) ||
-                    normalized.contains("FROM leios_announcements", ignoreCase = true) -> emptyList()
+                    normalized.contains("FROM leios_announcements", ignoreCase = true) ||
+                    normalized.contains("FROM leios_block_activity", ignoreCase = true) -> emptyList()
                 normalized.contains("INSERT INTO chain_inclusions", ignoreCase = true) -> {
                     val id = ++nextInclusionId
                     insertInclusion(id, params)
@@ -521,7 +522,10 @@ class LedgerProjectionAndThrottleTest {
                     }
                     updated
                 }
-                normalized.startsWith("DELETE FROM reversible_changes", ignoreCase = true) -> 0
+                normalized.startsWith("DELETE FROM reversible_changes", ignoreCase = true) ||
+                    normalized.startsWith("DELETE FROM leios_block_activity", ignoreCase = true) ||
+                    normalized.startsWith("UPDATE leios_block_activity", ignoreCase = true) ||
+                    normalized.startsWith("INSERT INTO leios_block_activity", ignoreCase = true) -> 0
                 else -> error("Unhandled mutation in FakeLedgerStore: $sql")
             }
         }
@@ -782,13 +786,13 @@ class LedgerProjectionAndThrottleTest {
             assertTrue(rollbackSelects.any { it.startsWith("SELECT chain_inclusions.id FROM chain_inclusions") && it.contains("chain_inclusions.slot = ?") }, rollbackSelects.toString())
             assertTrue(
                 rollbackSelects.any {
-                    it.startsWith("SELECT chain_inclusions.id, chain_inclusions.previous_hash FROM chain_inclusions WHERE chain_inclusions.id = ?")
+                    it.startsWith("SELECT chain_inclusions.id, chain_inclusions.previous_hash, chain_inclusions.header_hash, chain_inclusions.era FROM chain_inclusions WHERE chain_inclusions.id = ?")
                 },
                 rollbackSelects.toString(),
             )
             assertTrue(
                 rollbackSelects.any {
-                    it.startsWith("SELECT chain_inclusions.id, chain_inclusions.previous_hash FROM chain_inclusions WHERE (chain_inclusions.network_key = ?) AND (chain_inclusions.header_hash = ?)")
+                    it.startsWith("SELECT chain_inclusions.id, chain_inclusions.previous_hash, chain_inclusions.header_hash, chain_inclusions.era FROM chain_inclusions WHERE (chain_inclusions.network_key = ?) AND (chain_inclusions.header_hash = ?)")
                 },
                 rollbackSelects.toString(),
             )

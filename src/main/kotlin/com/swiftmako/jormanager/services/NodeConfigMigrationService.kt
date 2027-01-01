@@ -2572,7 +2572,9 @@ class NodeConfigMigrationService
                         )
                     return@forEach
                 }
-                val quietSeverity = NodeConfigCustomizer.DEFAULT_QUIET_TRACE_OPTIONS[ns]
+                val quietSeverity =
+                    NodeConfigCustomizer.DEFAULT_QUIET_TRACE_OPTIONS[ns]
+                        ?: NodeConfigCustomizer.DEFAULT_DIJKSTRA_CORE_TRACE_OPTIONS[ns]
                 if (quietSeverity != null) {
                     val curSeverity = node.get("severity")?.takeIf { it.isString }?.asString()
                     val hasOnlySeverity = node.size() == 1 && curSeverity != null

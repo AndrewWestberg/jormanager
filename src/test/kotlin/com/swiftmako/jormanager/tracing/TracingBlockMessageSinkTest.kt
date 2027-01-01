@@ -382,6 +382,44 @@ class TracingBlockMessageSinkTest {
             verify(exactly = 1) { blockRepository.save(any()) }
         }
 
+    @Test
+    fun sinkRoutesLeiosKernelTraceObjectsToLiveTelemetryService() =
+        runBlocking {
+            val node = coreNode()
+            val nodeId = requireNotNull(node.id)
+            val host = host()
+            val nodeRepository = mockk<NodeRepository>()
+            val hostRepository = mockk<HostRepository>()
+            val persistenceService = mockk<TracingBlockPersistenceService>(relaxed = true)
+            val liveTelemetry = LeiosLiveTelemetryService()
+
+            every { nodeRepository.findById(nodeId) } returns Optional.of(node)
+            every { hostRepository.findById(node.hostId) } returns Optional.of(host)
+
+            val sink =
+                TracingBlockMessageSink(
+                    nodeRepository = nodeRepository,
+                    hostRepository = hostRepository,
+                    tracingBlockPersistenceService = persistenceService,
+                    tracingRuntimeProfiler = tracingRuntimeProfiler,
+                    leiosLiveTelemetryService = liveTelemetry,
+                )
+
+            val reply =
+                TraceForwardMessage.TraceObjectsReply(
+                    cborArray {
+                        text(
+                            """{"ns":"Consensus.LeiosKernel.Voted","at":"2026-11-20T12:00:00Z","host":"core-a","data":{"slot":7403300,"weight":2}}""",
+                        )
+                    },
+                )
+            sink.onMessage(nodeId, reply)
+
+            val snapshot = requireNotNull(liveTelemetry.snapshot(nodeId))
+            assertThat(snapshot.votesCast).isEqualTo(1L)
+            assertThat(snapshot.lastVoteSlot).isEqualTo(7_403_300L)
+        }
+
     private fun adoptedBlockReply(): TraceForwardMessage.TraceObjectsReply =
         TraceForwardMessage.TraceObjectsReply(
             cborArray {

@@ -13,6 +13,7 @@ class TracingBlockMessageSink(
     private val tracingBlockPersistenceService: TracingBlockPersistenceService,
     private val tracingRuntimeProfiler: TracingRuntimeProfiler,
     private val protocol2Extractor: TraceForwardProtocol2Extractor = TraceForwardProtocol2Extractor(),
+    private val leiosLiveTelemetryService: LeiosLiveTelemetryService? = null,
 ) : TraceForwardMessageSink {
     private val log = LoggerFactory.getLogger("TracingBlockMessageSink")
 
@@ -41,6 +42,12 @@ class TracingBlockMessageSink(
 
         val decodeStartedAt = System.nanoTime()
         val decodedEvents = protocol2Extractor.decodeBlockEvents(batch)
+        val decodedLeiosEvents =
+            if (leiosLiveTelemetryService != null) {
+                protocol2Extractor.decodeLeiosEvents(batch)
+            } else {
+                emptyList()
+            }
         val decodeNanos = System.nanoTime() - decodeStartedAt
         val persistStartedAt = System.nanoTime()
         decodedEvents.forEach { event ->
@@ -48,6 +55,14 @@ class TracingBlockMessageSink(
                 tracingBlockPersistenceService.persistTracingCandidateBlock(node, host, event)
             }.onFailure { throwable ->
                 log.warn("Unable to persist tracing block event for node ${node.name}", throwable)
+            }
+        }
+        val telemetryService = leiosLiveTelemetryService
+        if (decodedLeiosEvents.isNotEmpty() && telemetryService != null) {
+            runCatching {
+                telemetryService.recordEvents(nodeId, node.name, decodedLeiosEvents)
+            }.onFailure { throwable ->
+                log.warn("Unable to record Leios tracing events for node ${node.name}", throwable)
             }
         }
         tracingRuntimeProfiler.recordBlockBatchProcessing(

@@ -1,5 +1,6 @@
 package com.swiftmako.jormanager.tracing
 
+import com.swiftmako.jormanager.model.NodeLeiosStats
 import com.swiftmako.jormanager.model.NodeStats
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -26,6 +27,7 @@ data class NodeStateMetrics(
     val slot: Long,
     val slotInEpoch: Long,
     val txsProcessed: Long,
+    val leios: NodeLeiosStats? = null,
 ) {
     fun toNodeStats(
         timestamp: Long,
@@ -48,6 +50,7 @@ data class NodeStateMetrics(
             slotInEpoch = slotInEpoch,
             txsProcessed = txsProcessed,
             epochLength = epochLength,
+            leios = leios,
         )
 }
 

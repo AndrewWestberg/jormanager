@@ -34,7 +34,10 @@ import type {
   TopologyUpdatePublicAliasResult,
   NodeConfigInspectResponse,
   NodeConfigValidateResponse,
-  NodeConfigApplyResponse
+  NodeConfigApplyResponse,
+  LeiosActivitySnapshot,
+  LeiosNodeLiveTelemetry,
+  NodeLeiosStats
 } from '@/types'
 
 const exactJson = JSONBIG({ storeAsString: true })
@@ -56,6 +59,7 @@ const READ_QUERY_ENDPOINTS = new Set([
   '/jormanager/chainstatus',
   '/jormanager/node/chainstatus',
   '/jormanager/leios/status',
+  '/jormanager/leios/activity',
   '/jormanager/calculatefee',
   '/jormanager/topology',
   '/jormanager/node/config/inspect',
@@ -306,6 +310,10 @@ interface JorManagerState {
   leiosStatusError: string | null
   leiosStatusRequest: { requestId: string; nodeId: number; hostId: number; networkKey: string | null; invalidated?: boolean } | null
   leiosResponses: Record<string, { data?: unknown; exception?: { message: string; requestId?: string } }>
+  leiosActivity: LeiosActivitySnapshot | null
+  leiosActivityLoading: boolean
+  leiosLiveTelemetryByNode: Record<number, LeiosNodeLiveTelemetry>
+  leiosNodeMetrics: Record<string, NodeLeiosStats>
   walletNetworkKey: string | null
   chainReadState: ChainReadState | null
   chainStatusRequestId: string | null
@@ -395,6 +403,10 @@ export const useJorManagerStore = defineStore('jormanager', {
     leiosStatusError: null,
     leiosStatusRequest: null,
     leiosResponses: {},
+    leiosActivity: null,
+    leiosActivityLoading: false,
+    leiosLiveTelemetryByNode: {},
+    leiosNodeMetrics: {},
     walletNetworkKey: null,
     chainReadState: null,
     chainStatusRequestId: null,
@@ -771,6 +783,7 @@ export const useJorManagerStore = defineStore('jormanager', {
       this.requestHostDefaults()
       this.requestNodes()
       this.requestBlocks()
+      this.requestLeiosActivity()
       this.requestFileOptions()
       this.fetchWalletItems()
     },
@@ -1096,11 +1109,34 @@ export const useJorManagerStore = defineStore('jormanager', {
             const current = data.target.networkKey ? this.networkReadStates[data.target.networkKey] : null
             const shouldMarkStale = pending.invalidated === true || !isChainReadStateHealthy(current)
             this.leiosStatus = shouldMarkStale ? staleLeios(data) : data
+            const liveTelemetry = (data as { liveTelemetry?: LeiosNodeLiveTelemetry | null }).liveTelemetry
+            if (liveTelemetry && typeof liveTelemetry.nodeId === 'number') {
+              this.leiosLiveTelemetryByNode = {
+                ...this.leiosLiveTelemetryByNode,
+                [liveTelemetry.nodeId]: liveTelemetry
+              }
+            }
             this.leiosStatusError = null
           } else {
             const previous = this.leiosStatus as LeiosStatusValue | null
             if (previous?.target?.nodeId === pending.nodeId && previous.readState) this.leiosStatus = staleLeios(previous)
             this.leiosStatusError = message.exception?.message || 'Leios status unavailable'
+          }
+          break
+        }
+        case 'leios_activity':
+          this.leiosActivityLoading = false
+          if (message.data && typeof message.data === 'object') {
+            this.leiosActivity = message.data as LeiosActivitySnapshot
+          }
+          break
+        case 'leios_live_telemetry': {
+          const telemetry = message.data as LeiosNodeLiveTelemetry | undefined
+          if (telemetry && typeof telemetry.nodeId === 'number') {
+            this.leiosLiveTelemetryByNode = {
+              ...this.leiosLiveTelemetryByNode,
+              [telemetry.nodeId]: telemetry
+            }
           }
           break
         }
@@ -1482,6 +1518,14 @@ export const useJorManagerStore = defineStore('jormanager', {
             normalizedTxs
           )
         }
+
+        // Leios live metrics (Dijkstra nodes only)
+        if (nodeStats.leios != null) {
+          this.leiosNodeMetrics = {
+            ...this.leiosNodeMetrics,
+            [nodeStats.nodeName]: nodeStats.leios
+          }
+        }
       }
     },
 
@@ -1803,6 +1847,17 @@ export const useJorManagerStore = defineStore('jormanager', {
         this.blocksLoading = true
       }
       this.sendMessage('/jormanager/blocks')
+    },
+
+    requestLeiosActivity(epoch?: number | null) {
+      if (this.stompClient?.connected && !this.leiosActivity) {
+        this.leiosActivityLoading = true
+      }
+      const payload: Record<string, unknown> = { requestId: generateUUID() }
+      if (epoch != null) {
+        payload.epoch = epoch
+      }
+      this.sendMessage('/jormanager/leios/activity', payload)
     },
 
     requestLeaderLogs(formLeaderLogs: unknown): Promise<string> {

@@ -316,6 +316,19 @@ class ChainCatchupIntegrationTest {
                 listOf(index.toString(), Blake2b.hash256(bytes).toHexString(), bytes.size.toString(), "endorsed", index.toString(), CatchupFixtures.blockHash(fixture.blocks.first()).toHexString())
             }
             assertEquals(expectedReferences, references)
+            val activityRows =
+                query(
+                    source,
+                    "SELECT announced_eb_status, announced_eb_tx_count::text, certified_eb_tx_count::text, endorsed_tx_count::text FROM leios_block_activity WHERE network_key=? ORDER BY slot ASC",
+                    fixture.network,
+                )
+            assertEquals(
+                listOf(
+                    listOf("certified", fixture.transactions.size.toString(), null, "0"),
+                    listOf(null, null, fixture.transactions.size.toString(), fixture.transactions.size.toString()),
+                ),
+                activityRows,
+            )
         }
     }
 

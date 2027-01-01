@@ -156,6 +156,28 @@ object LeiosContentReferencesTable : JmLongIdTable("leios_content_references") {
     val batch = long("batch_id").references(TransactionBatchesTable.id).nullable()
 }
 
+object LeiosBlockActivityTable : JmLongIdTable("leios_block_activity") {
+    val network = text("network_key")
+    val blockHash = binary("block_hash")
+    val previousHash = binary("previous_hash").nullable()
+    val slot = decimal("slot", 20, 0)
+    val height = decimal("height", 20, 0)
+    val poolId = text("pool_id")
+    val announcedEbHash = binary("announced_eb_hash").nullable()
+    val announcedEbSize = long("announced_eb_size").nullable()
+    val announcedEbStatus = text("announced_eb_status").nullable()
+    val announcedEbTxCount = integer("announced_eb_tx_count").nullable()
+    val announcedEbTxBytes = long("announced_eb_tx_bytes").nullable()
+    val certifiedByBlockHash = binary("certified_by_block_hash").nullable()
+    val certifiedAtSlot = decimal("certified_at_slot", 20, 0).nullable()
+    val certifiedEbHash = binary("certified_eb_hash").nullable()
+    val certifiedEbTxCount = integer("certified_eb_tx_count").nullable()
+    val certifiedEbTxBytes = long("certified_eb_tx_bytes").nullable()
+    val certifiedEbProducerPoolId = text("certified_eb_producer_pool_id").nullable()
+    val directTxCount = integer("direct_tx_count").default(0)
+    val endorsedTxCount = integer("endorsed_tx_count").default(0)
+}
+
 object NetworkGenesisTable : Table("network_genesis") {
     val network = text("network_key")
     val hash = binary("genesis_hash")
