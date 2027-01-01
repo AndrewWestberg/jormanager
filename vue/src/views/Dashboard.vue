@@ -730,12 +730,20 @@ const leiosSummaryEpoch = computed(() => leiosActivity.value?.summary?.epoch ?? 
 const leiosNetworkSummary = computed(() => leiosActivity.value?.summary?.network ?? null)
 const leiosMyPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
 
-const hasLeiosTelemetry = computed(() =>
-  leiosMetricEntries.value.length > 0 ||
-  leiosLiveEntries.value.length > 0 ||
-  leiosActivity.value?.era?.toLowerCase() === 'dijkstra' ||
-  (leiosActivity.value?.recent?.length ?? 0) > 0
-)
+const isKnownNonDijkstraEra = computed(() => {
+  const era = leiosActivity.value?.era?.trim().toLowerCase()
+  return Boolean(era) && era !== 'dijkstra'
+})
+
+const hasLeiosTelemetry = computed(() => {
+  if (isKnownNonDijkstraEra.value) return false
+  return (
+    leiosMetricEntries.value.length > 0 ||
+    leiosLiveEntries.value.length > 0 ||
+    leiosActivity.value?.era?.toLowerCase() === 'dijkstra' ||
+    (leiosActivity.value?.recent?.length ?? 0) > 0
+  )
+})
 
 const leiosDbReportingCount = computed(() =>
   leiosMetricEntries.value.filter(m =>
@@ -756,10 +764,7 @@ const leiosDbWalMax = computed(() =>
 )
 
 const leiosDbErrorTotal = computed(() =>
-  leiosMetricEntries.value.reduce(
-    (sum, m) => sum + (m.dbWritesAbandoned ?? 0) + (m.dbWarnings ?? 0),
-    0
-  )
+  leiosMetricEntries.value.reduce((sum, m) => sum + (m.dbWritesAbandoned ?? 0), 0)
 )
 
 const leiosCertRate = computed(() => {

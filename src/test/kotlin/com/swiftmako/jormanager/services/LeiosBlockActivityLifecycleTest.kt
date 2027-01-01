@@ -1230,6 +1230,107 @@ class LeiosBlockActivityLifecycleTest {
             verify(exactly = 4) { ws.convertAndSend("/topic/messages", any<SocketResponse.Success<*>>()) }
         }
 
+    @Test
+    fun startupBackfillRetriesLazilyAfterCooldownWhenInitialStartupHadNoDefaultNode() =
+        withStatefulStore { store, _ ->
+            val network = "retry-net"
+            val hash = ByteArray(32) { 0x42 }
+            store.inclusions[1L] =
+                InclusionRow(
+                    id = 1L,
+                    network = network,
+                    hash = hash,
+                    slot = BigDecimal.ONE,
+                    height = BigDecimal.ONE,
+                    previousHash = null,
+                    era = QueryTip.ERA_DIJKSTRA,
+                    header = ByteArray(0),
+                    body = ByteArray(0),
+                    adopted = true,
+                    complete = true,
+                )
+            store.announcements[1L] =
+                AnnouncementRow(
+                    id = 1L,
+                    inclusion = 1L,
+                    hash = ByteArray(32) { 0x99.toByte() },
+                    size = BigDecimal.valueOf(2048),
+                    raw = ByteArray(0),
+                )
+
+            val defaultNode =
+                Node(
+                    id = 1L,
+                    hostId = 1L,
+                    color = "#10b981",
+                    type = "core",
+                    processorThreads = 2,
+                    name = "TICKR",
+                    listen = "0.0.0.0",
+                    port = 3001,
+                    promPort = 12798,
+                    genesisByronFileId = 1L,
+                    genesisShelleyFileId = 2L,
+                    genesisAlonzoFileId = 3L,
+                    genesisConwayFileId = 4L,
+                    configFileId = 5L,
+                    isDefault = true,
+                    poolId = "aa".repeat(28),
+                )
+            var currentDefault: Node? = null
+            val nodeRepo = mockk<NodeRepository>()
+            every { nodeRepo.findDefault() } answers { currentDefault }
+            every { nodeRepo.findAll() } answers { listOfNotNull(currentDefault) }
+            val cardanoRepo = mockk<CardanoRepository>()
+            every { cardanoRepo.networkKey(any()) } returns network
+            every { cardanoRepo.evidence(any()) } returns
+                CardanoRepository.EraEvidence(
+                    networkKey = network,
+                    era = "dijkstra",
+                    freshness = "current",
+                    generation = 1L,
+                    source = "host:1/node:1",
+                )
+
+            val service =
+                LeiosActivityService(
+                    nodeRepository = nodeRepo,
+                    fileRepository = mockk(relaxed = true),
+                    blockRepository = mockk(relaxed = true),
+                    chainRepository = mockk(relaxed = true),
+                    cardanoRepository = cardanoRepo,
+                    blockUtils = mockk(relaxed = true),
+                    jsonMapper = jsonMapper,
+                    webSocketTemplate = mockk(relaxed = true),
+                )
+            val dispatched = mutableListOf<() -> Unit>()
+            var nowNs = 1_000_000_000L
+            service.clock = { nowNs }
+            service.broadcastDispatcher = { task -> dispatched += task }
+
+            // Initial ApplicationReadyEvent runs while no default node exists yet
+            service.backfillOnStartup()
+            assertThat(store.leiosActivity).isEmpty()
+
+            // Default node is now configured; within 60s cooldown, snapshot does not re-dispatch yet
+            currentDefault = defaultNode
+            nowNs += 10_000_000_000L
+            service.snapshot()
+            assertThat(dispatched).isEmpty()
+
+            // After 60s cooldown, snapshot lazily schedules async retry and backfills the missing row
+            nowNs += 60_000_000_000L
+            service.snapshot()
+            assertThat(dispatched).hasSize(1)
+            dispatched.removeFirst().invoke()
+            assertThat(store.leiosActivity).hasSize(1)
+
+            // Once completed, further snapshot calls do not schedule additional backfills
+            nowNs += 120_000_000_000L
+            service.snapshot()
+            assertThat(dispatched).isEmpty()
+        }
+
     private fun createActivityService(
         networkKey: String,
         myPoolHash: String,

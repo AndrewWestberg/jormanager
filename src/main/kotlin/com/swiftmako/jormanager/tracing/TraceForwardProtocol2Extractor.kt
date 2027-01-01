@@ -48,18 +48,20 @@ class TraceForwardProtocol2Extractor {
         val data = root.path(DATA_FIELD)
 
         return when (ns) {
-            FORGE_ENDORSER_BLOCK_NAMESPACE ->
+            FORGE_ENDORSER_BLOCK_NAMESPACE -> {
+                val ebNode = data.get("endorserBlock")
                 ForwardedLeiosEvent.EndorserBlockForged(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
                     slot = data.firstLong("slot", "atSlot"),
                     rbHash = data.firstText("rankingBlock", "rbHash"),
-                    ebHash = data.firstText("endorserBlock", "ebHash"),
-                    txCount = data.firstLong("references", "txCount"),
-                    ebSize = data.firstLong("size", "ebSize"),
+                    ebHash = ebNode?.get("hash")?.asStringOrNull() ?: data.firstText("endorserBlock", "ebHash"),
+                    txCount = ebNode?.get("references")?.asLongOrNull() ?: data.firstLong("references", "txCount"),
+                    ebSize = ebNode?.get("size")?.asLongOrNull() ?: data.firstLong("size", "ebSize"),
                     txReferencesSize = data.firstLong("txReferencesSize"),
                 )
+            }
 
             FORGE_CERTIFYING_NAMESPACE ->
                 ForwardedLeiosEvent.CertifyingBlock(
@@ -123,7 +125,7 @@ class TraceForwardProtocol2Extractor {
                     detail =
                         buildList {
                             data.firstText("rbHash")?.let { add("rb=${it.take(8)}…") }
-                            data.firstLong("weight")?.let { add("weight=$it") }
+                            data.firstNumberText("weight")?.let { add("weight=$it") }
                         }.joinToString(", ").takeIf { it.isNotEmpty() } ?: "QuorumMissed",
                 )
 
@@ -135,21 +137,19 @@ class TraceForwardProtocol2Extractor {
                     kind = "AggregationFailed",
                     slot = data.firstLong("slot", "atSlot"),
                     detail =
-                        data.firstText("reason", "error", "msg")
+                        data.firstText("error", "reason", "msg")
                             ?: data.firstText("rbHash")?.let { "rb=${it.take(8)}…" }
                             ?: "AggregationFailed",
                 )
 
-            LEIOS_DB_WRITER_QUEUE_FULL_NAMESPACE,
-            LEIOS_DB_WRITE_ABANDONED_NAMESPACE,
-            ->
+            LEIOS_DB_WRITE_ABANDONED_NAMESPACE ->
                 ForwardedLeiosEvent.WarningEvent(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
                     kind = "LeiosDbWarning",
                     slot = data.firstLong("slot", "atSlot"),
-                    detail = data.firstText("reason", "msg", "kind") ?: ns.substringAfterLast('.'),
+                    detail = data.firstText("job", "reason", "msg", "kind") ?: ns.substringAfterLast('.'),
                 )
 
             else -> null
@@ -415,7 +415,6 @@ class TraceForwardProtocol2Extractor {
         const val LEIOS_VOTE_STATE_CERTIFIED_NAMESPACE = "Leios.VoteState.Certified"
         const val LEIOS_VOTE_STATE_QUORUM_MISSED_NAMESPACE = "Leios.VoteState.QuorumMissed"
         const val LEIOS_VOTE_STATE_AGGREGATION_FAILED_NAMESPACE = "Leios.VoteState.AggregationFailed"
-        const val LEIOS_DB_WRITER_QUEUE_FULL_NAMESPACE = "LeiosDB.WriterQueueFull"
         const val LEIOS_DB_WRITE_ABANDONED_NAMESPACE = "LeiosDB.WriteAbandoned"
         val SUPPORTED_LEIOS_NAMESPACES =
             setOf(
@@ -426,7 +425,6 @@ class TraceForwardProtocol2Extractor {
                 LEIOS_VOTE_STATE_CERTIFIED_NAMESPACE,
                 LEIOS_VOTE_STATE_QUORUM_MISSED_NAMESPACE,
                 LEIOS_VOTE_STATE_AGGREGATION_FAILED_NAMESPACE,
-                LEIOS_DB_WRITER_QUEUE_FULL_NAMESPACE,
                 LEIOS_DB_WRITE_ABANDONED_NAMESPACE,
             ) + FORGED_BLOCK_NAMESPACES
     }
@@ -457,6 +455,23 @@ private fun JsonNode.firstLong(vararg keys: String): Long? {
         val value = get(key) ?: continue
         val number = value.asLongOrNull()
         if (number != null) return number
+    }
+    return null
+}
+
+private fun JsonNode.firstNumberText(vararg keys: String): String? {
+    if (!isObject) return null
+    for (key in keys) {
+        val value = get(key) ?: continue
+        when {
+            value.isNumber -> return value.decimalValue().stripTrailingZeros().toPlainString()
+            value.isString ->
+                value
+                    .asString()
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { return it }
+        }
     }
     return null
 }

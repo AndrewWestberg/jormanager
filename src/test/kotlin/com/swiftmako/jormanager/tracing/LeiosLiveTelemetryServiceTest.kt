@@ -195,7 +195,7 @@ class LeiosLiveTelemetryServiceTest {
                     tracingRuntimeProfiler = TracingRuntimeProfiler(),
                     leiosLiveTelemetryService = liveTelemetry,
                 )
-            val deletedNode =
+            val activeNodeWithTransientLookupFailure =
                 Node(
                     id = 42L,
                     hostId = 1L,
@@ -212,6 +212,15 @@ class LeiosLiveTelemetryServiceTest {
                     genesisConwayFileId = 4L,
                     configFileId = 5L,
                     isDefault = false,
+                    isDeleted = false,
+                    tracingPort = 3009,
+                )
+            // Transient genesis/host lookup failure returns target == null but must NOT wipe live telemetry
+            manager.refreshNode(activeNodeWithTransientLookupFailure)
+            assertThat(liveTelemetry.snapshot(42L)?.votesCast).isEqualTo(1L)
+
+            val deletedNode =
+                activeNodeWithTransientLookupFailure.copy(
                     isDeleted = true,
                     tracingPort = null,
                 )

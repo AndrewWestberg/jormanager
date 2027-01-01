@@ -18,9 +18,11 @@ class TraceForwardProtocol2ExtractorLeiosTest {
                 "kind": "TraceForgedEndorserBlock",
                 "slot": 555001,
                 "rankingBlock": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                "endorserBlock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "references": 14,
-                "size": 4096,
+                "endorserBlock": {
+                  "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "references": 14,
+                  "size": 4096
+                },
                 "txReferencesSize": 81920
               }
             }
@@ -169,16 +171,15 @@ class TraceForwardProtocol2ExtractorLeiosTest {
               "host": "bp-1",
               "data": {
                 "kind": "QuorumMissed",
-                "slot": 555025,
                 "rbHash": "1111111111111111111111111111111111111111111111111111111111111111",
-                "weight": 42
+                "weight": 0.42
               }
             }
             """.trimIndent()
         val quorumMissed = extractor.decodeLeiosEvent(quorumMissedJson) as ForwardedLeiosEvent.WarningEvent
         assertThat(quorumMissed.kind).isEqualTo("QuorumMissed")
-        assertThat(quorumMissed.slot).isEqualTo(555025L)
-        assertThat(quorumMissed.detail).contains("weight=42")
+        assertThat(quorumMissed.slot).isNull()
+        assertThat(quorumMissed.detail).contains("weight=0.42")
 
         val aggFailedJson =
             """
@@ -188,14 +189,14 @@ class TraceForwardProtocol2ExtractorLeiosTest {
               "host": "bp-1",
               "data": {
                 "kind": "AggregationFailed",
-                "slot": 555026,
-                "rbHash": "2222222222222222222222222222222222222222222222222222222222222222"
+                "rbHash": "2222222222222222222222222222222222222222222222222222222222222222",
+                "error": "quorumVerifyFailed"
               }
             }
             """.trimIndent()
         val aggFailed = extractor.decodeLeiosEvent(aggFailedJson) as ForwardedLeiosEvent.WarningEvent
         assertThat(aggFailed.kind).isEqualTo("AggregationFailed")
-        assertThat(aggFailed.slot).isEqualTo(555026L)
+        assertThat(aggFailed.detail).isEqualTo("quorumVerifyFailed")
 
         val dbAbandonedJson =
             """
@@ -204,14 +205,29 @@ class TraceForwardProtocol2ExtractorLeiosTest {
               "at": "2026-11-20T12:00:07Z",
               "host": "bp-1",
               "data": {
-                "ebHash": "3333333333333333333333333333333333333333333333333333333333333333",
-                "reason": "diskFull"
+                "kind": "LeiosDbWriteAbandoned",
+                "job": "flushVolatile"
               }
             }
             """.trimIndent()
         val dbWarn = extractor.decodeLeiosEvent(dbAbandonedJson) as ForwardedLeiosEvent.WarningEvent
         assertThat(dbWarn.kind).isEqualTo("LeiosDbWarning")
-        assertThat(dbWarn.detail).contains("diskFull")
+        assertThat(dbWarn.detail).isEqualTo("flushVolatile")
+
+        // Info-severity WriterQueueFull backpressure must not be counted as a DB error/warning
+        val writerQueueFullJson =
+            """
+            {
+              "ns": "LeiosDB.WriterQueueFull",
+              "at": "2026-11-20T12:00:08Z",
+              "host": "bp-1",
+              "data": {
+                "kind": "LeiosDbWriterQueueFull",
+                "job": "flushVolatile"
+              }
+            }
+            """.trimIndent()
+        assertThat(extractor.decodeLeiosEvent(writerQueueFullJson)).isNull()
 
         // Obsolete 11.2.0.164 prototype namespaces must not be matched
         val legacyJson = """{"ns":"Consensus.LeiosKernel.Voted","at":"2026-11-20T12:00:00Z","data":{"slot":555000}}"""

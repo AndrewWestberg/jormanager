@@ -214,7 +214,8 @@ class NodeConfigCustomizer {
         }
     }
 
-    private fun isDijkstraConfig(configuration: ObjectNode): Boolean {
+    internal fun isDijkstraConfig(rootOrConfiguration: ObjectNode): Boolean {
+        val configuration = (rootOrConfiguration.get("Configuration") as? ObjectNode) ?: rootOrConfiguration
         val protocol = configuration.get("Protocol") as? ObjectNode
         val testing = configuration.get("Testing") as? ObjectNode
         return protocol?.hasNonNull("DijkstraGenesisFile") == true ||

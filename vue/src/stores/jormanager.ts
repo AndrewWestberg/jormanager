@@ -314,6 +314,7 @@ interface JorManagerState {
   leiosActivityLoading: boolean
   leiosEpochActivity: LeiosActivitySnapshot | null
   leiosEpochActivityLoading: boolean
+  leiosEpochActivityError: string | null
   leiosEpochActivityRequestId: string | null
   leiosLiveTelemetryByNode: Record<number, LeiosNodeLiveTelemetry>
   leiosNodeMetrics: Record<string, NodeLeiosStats>
@@ -410,6 +411,7 @@ export const useJorManagerStore = defineStore('jormanager', {
     leiosActivityLoading: false,
     leiosEpochActivity: null,
     leiosEpochActivityLoading: false,
+    leiosEpochActivityError: null,
     leiosEpochActivityRequestId: null,
     leiosLiveTelemetryByNode: {},
     leiosNodeMetrics: {},
@@ -715,6 +717,7 @@ export const useJorManagerStore = defineStore('jormanager', {
         this.leiosActivityLoading = false
         this.leiosEpochActivity = null
         this.leiosEpochActivityLoading = false
+        this.leiosEpochActivityError = null
         this.leiosEpochActivityRequestId = null
         this.leiosLiveTelemetryByNode = {}
         this.leiosNodeMetrics = {}
@@ -767,6 +770,7 @@ export const useJorManagerStore = defineStore('jormanager', {
       this.leiosActivityLoading = false
       this.leiosEpochActivity = null
       this.leiosEpochActivityLoading = false
+      this.leiosEpochActivityError = null
       this.leiosEpochActivityRequestId = null
       this.leiosLiveTelemetryByNode = {}
       this.leiosNodeMetrics = {}
@@ -1142,6 +1146,9 @@ export const useJorManagerStore = defineStore('jormanager', {
               delete next[producerId]
               this.leiosLiveTelemetryByNode = next
             }
+            if (data.era?.toLowerCase() === 'dijkstra' && this.leiosActivity?.era?.toLowerCase() !== 'dijkstra') {
+              this.requestLeiosActivity(true)
+            }
             this.leiosStatusError = null
           } else {
             const previous = this.leiosStatus as LeiosStatusValue | null
@@ -1158,10 +1165,13 @@ export const useJorManagerStore = defineStore('jormanager', {
           if (snapshot?.requestedEpoch != null) {
             if (snapshot.requestId && snapshot.requestId === this.leiosEpochActivityRequestId) {
               this.leiosEpochActivityLoading = false
+              this.leiosEpochActivityError = null
               this.leiosEpochActivity = snapshot
             }
           } else if (message.exception?.requestId && message.exception.requestId === this.leiosEpochActivityRequestId) {
+            this.leiosEpochActivity = null
             this.leiosEpochActivityLoading = false
+            this.leiosEpochActivityError = message.exception.message || 'Unable to load endorsed blocks for the selected epoch.'
           } else {
             this.leiosActivityLoading = false
             if (snapshot) {
@@ -1358,7 +1368,7 @@ export const useJorManagerStore = defineStore('jormanager', {
     addBlock(block: Block) {
       const existing = this.blocks.find((candidate) => candidate.slot === block.slot)
       const incoming: Block =
-        block.leios == null && existing?.leios != null
+        block.leios == null && existing?.leios != null && Boolean(block.hash) && existing.hash === block.hash
           ? { ...block, leios: existing.leios }
           : block
       const seenSlots = new Set<number>()
@@ -1526,8 +1536,12 @@ export const useJorManagerStore = defineStore('jormanager', {
             this.epochNodeName = nodeStats.nodeName
             this.epochStale = false
             if (nodeStats.epoch != null && nodeStats.epoch !== this.epoch) {
+              const previousEpoch = this.epoch
               this.epoch = nodeStats.epoch
               this.slot = 0
+              if (previousEpoch > 0 && this.leiosActivity && this.leiosActivity.era?.toLowerCase() !== 'dijkstra') {
+                this.requestLeiosActivity(true)
+              }
             }
             if (nodeStats.slotInEpoch != null && nodeStats.slotInEpoch !== this.slot) {
               this.slot = nodeStats.slotInEpoch
@@ -1910,10 +1924,13 @@ export const useJorManagerStore = defineStore('jormanager', {
       if (epoch == null) {
         this.leiosEpochActivity = null
         this.leiosEpochActivityLoading = false
+        this.leiosEpochActivityError = null
         this.leiosEpochActivityRequestId = null
         return
       }
       const requestId = generateUUID()
+      this.leiosEpochActivity = null
+      this.leiosEpochActivityError = null
       this.leiosEpochActivityRequestId = requestId
       if (this.stompClient?.connected) {
         this.leiosEpochActivityLoading = true
