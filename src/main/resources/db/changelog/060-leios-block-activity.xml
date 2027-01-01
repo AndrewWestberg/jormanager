@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="060-leios-block-activity" author="jormanager">
+        <sql splitStatements="true"><![CDATA[
+CREATE TABLE IF NOT EXISTS leios_block_activity (
+    id bigint PRIMARY KEY DEFAULT nextval('hibernate_sequence'),
+    network_key text NOT NULL,
+    block_hash bytea NOT NULL CHECK (octet_length(block_hash) = 32),
+    previous_hash bytea CHECK (previous_hash IS NULL OR octet_length(previous_hash) = 32),
+    slot numeric(20,0) NOT NULL CHECK (slot >= 0),
+    height numeric(20,0) NOT NULL CHECK (height >= 0),
+    pool_id text NOT NULL,
+    announced_eb_hash bytea CHECK (announced_eb_hash IS NULL OR octet_length(announced_eb_hash) = 32),
+    announced_eb_size bigint CHECK (announced_eb_size IS NULL OR announced_eb_size >= 0),
+    announced_eb_status text CHECK (announced_eb_status IS NULL OR announced_eb_status IN ('pending', 'certified', 'uncertified')),
+    announced_eb_tx_count integer CHECK (announced_eb_tx_count IS NULL OR announced_eb_tx_count >= 0),
+    announced_eb_tx_bytes bigint CHECK (announced_eb_tx_bytes IS NULL OR announced_eb_tx_bytes >= 0),
+    certified_by_block_hash bytea CHECK (certified_by_block_hash IS NULL OR octet_length(certified_by_block_hash) = 32),
+    certified_at_slot numeric(20,0) CHECK (certified_at_slot IS NULL OR certified_at_slot >= 0),
+    certified_eb_hash bytea CHECK (certified_eb_hash IS NULL OR octet_length(certified_eb_hash) = 32),
+    certified_eb_tx_count integer CHECK (certified_eb_tx_count IS NULL OR certified_eb_tx_count >= 0),
+    certified_eb_tx_bytes bigint CHECK (certified_eb_tx_bytes IS NULL OR certified_eb_tx_bytes >= 0),
+    certified_eb_producer_pool_id text,
+    direct_tx_count integer NOT NULL DEFAULT 0 CHECK (direct_tx_count >= 0),
+    endorsed_tx_count integer NOT NULL DEFAULT 0 CHECK (endorsed_tx_count >= 0),
+    CONSTRAINT uq_leios_block_activity_net_hash UNIQUE (network_key, block_hash)
+);
+
+CREATE INDEX IF NOT EXISTS ix_leios_block_activity_net_slot
+    ON leios_block_activity (network_key, slot DESC);
+
+CREATE INDEX IF NOT EXISTS ix_leios_block_activity_net_pool_slot
+    ON leios_block_activity (network_key, pool_id, slot DESC);
+
+CREATE INDEX IF NOT EXISTS ix_leios_block_activity_net_prev
+    ON leios_block_activity (network_key, previous_hash);
+
+CREATE INDEX IF NOT EXISTS ix_leios_block_activity_net_eb
+    ON leios_block_activity (network_key, announced_eb_hash)
+    WHERE announced_eb_hash IS NOT NULL;
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

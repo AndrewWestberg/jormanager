@@ -470,4 +470,68 @@ describe('StackedBarChart.vue', () => {
     expect(wrapper.find('[data-testid="dashboard-leios-incomplete-pill"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Pending Restart')
   })
+
+  it('hides the Leios Pipeline strip on Conway and renders live Leios metrics and alerts on Dijkstra', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.nodes = [
+      { id: 1, hostId: 1, name: 'bp-1', type: 'core', color: '#10b981' }
+    ]
+
+    const wrapper = mount(Dashboard, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          'font-awesome-icon': true,
+          'router-link': { template: '<a><slot /></a>' },
+          apexchart: ApexChartStub
+        }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="dashboard-leios-strip"]').exists()).toBe(false)
+
+    store.saveNodeStats([
+      makeStatEvent({
+        nodeName: 'bp-1',
+        timestamp: 2000,
+        blockHeight: 500,
+        leios: {
+          dbVolatileEbs: 3,
+          dbImmutableEbs: 120,
+          dbWalBytes: 32768,
+          dbCopyErrors: 1,
+          fetchBodyGoodBytes: 65536,
+          fetchTxsGoodBytes: 131072,
+          votesCast: 15,
+          votesSkipped: 2,
+          ebsForged: 1,
+          certRbWarnings: 1
+        }
+      })
+    ])
+    store.leiosActivity = {
+      networkKey: '164:2026:abc',
+      era: 'dijkstra',
+      summary: {
+        epoch: 12,
+        myPools: { announcedEbs: 2, certifiedEbs: 2, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 1, endorsedTxs: 90, directTxs: 5, endorsedBytes: 40960 },
+        network: { announcedEbs: 20, certifiedEbs: 19, uncertifiedEbs: 1, pendingEbs: 0, certRbs: 19, endorsedTxs: 1200, directTxs: 80, endorsedBytes: 512000 }
+      },
+      recent: []
+    }
+    await flushPromises()
+
+    const strip = wrapper.get('[data-testid="dashboard-leios-strip"]')
+    expect(strip.text()).toContain('120')
+    expect(strip.text()).toContain('95.0%')
+    expect(strip.text()).toContain('My Pools: 2/2 EBs')
+    expect(strip.text()).toContain('15')
+    expect(strip.get('[data-testid="dashboard-leios-db-errors"]').text()).toContain('1 DB errors')
+    expect(strip.get('[data-testid="dashboard-leios-warnings"]').text()).toContain('1 warnings')
+  })
 })

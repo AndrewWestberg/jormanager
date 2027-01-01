@@ -9,6 +9,7 @@ import com.swiftmako.jormanager.entities.Block
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.ktx.hexToByteArray
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.model.BlockView
 import com.swiftmako.jormanager.model.GenesisByron
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.model.JorManagerVersion
@@ -31,6 +32,7 @@ import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.services.LeaderLogCalculator
+import com.swiftmako.jormanager.services.LeiosActivityService
 import com.swiftmako.jormanager.services.PoolStateParser
 import java.io.IOException
 import java.math.BigDecimal
@@ -79,6 +81,7 @@ class BlockController
         @param:Value("\${jormanager.blocks.pastEpochs:2}") private val pastEpochsToShow: Long,
         private val nodeController: NodeController,
         private val cardanoRepository: CardanoRepository,
+        private val leiosActivityService: LeiosActivityService? = null,
     ) : CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("BlockController") }
         private val leaderLogPersistenceMutex = Mutex()
@@ -161,7 +164,7 @@ class BlockController
 
         @MessageMapping("/blocks")
         @SendTo("/topic/messages")
-        fun getBlocks(): SocketResponse<List<Block>> {
+        fun getBlocks(): SocketResponse<List<BlockView>> {
             blockRepository.findAllEpochless().forEach { block ->
                 // block needs to be updated with epoch/slot in epoch
                 nodeRepository.findDefault()?.let { node ->
@@ -187,7 +190,8 @@ class BlockController
             }
 
             val blocks = blockRepository.findLatestBlocks(pastEpochsToShow)
-            return SocketResponse.Success(type = "blocks", data = blocks)
+            val enriched = leiosActivityService?.enrichBlocks(blocks) ?: blocks.map { BlockView.from(it) }
+            return SocketResponse.Success(type = "blocks", data = enriched)
         }
 
         @MessageMapping("/leaderlogs")
@@ -487,9 +491,10 @@ class BlockController
 
                                     log.info("Total Slots this epoch: $leadershipCount")
                                     val blocks = blockRepository.findLatestBlocks(pastEpochsToShow)
+                                    val enriched = leiosActivityService?.enrichBlocks(blocks) ?: blocks.map { BlockView.from(it) }
                                     webSocketTemplate.convertAndSend(
                                         "/topic/messages",
-                                        SocketResponse.Success("blocks", data = blocks)
+                                        SocketResponse.Success("blocks", data = enriched)
                                     )
                                 } ?: throw IOException("Host not found for default node!")
                             } ?: throw IOException("Genesis Byron file for default node not found!")

@@ -127,6 +127,122 @@ export interface DisplayNode {
   scheduledRetirementEpoch?: number | null
 }
 
+export interface BlockLeiosMetadata {
+  announcedEbHash?: string | null
+  announcedEbSize?: number | null
+  announcedEbStatus?: 'pending' | 'certified' | 'uncertified' | string | null
+  announcedEbTxCount?: number | null
+  announcedEbTxBytes?: number | null
+  certifiedByBlockHash?: string | null
+  certifiedAtSlot?: number | null
+  certifiedEbHash?: string | null
+  certifiedEbTxCount?: number | null
+  certifiedEbTxBytes?: number | null
+  certifiedEbProducerPoolId?: string | null
+  directTxCount?: number
+  endorsedTxCount?: number
+}
+
+export interface LeiosActivityScopeSummary {
+  announcedEbs: number
+  certifiedEbs: number
+  uncertifiedEbs: number
+  pendingEbs: number
+  certRbs: number
+  endorsedTxs: number
+  directTxs: number
+  endorsedBytes: number
+}
+
+export interface LeiosActivitySummary {
+  epoch: number | null
+  myPools: LeiosActivityScopeSummary
+  network: LeiosActivityScopeSummary
+}
+
+export interface LeiosActivityEntry {
+  slot: number
+  epoch: number
+  slotInEpoch: number
+  at: string
+  height: number
+  blockHash: string
+  poolId: string
+  poolName: string | null
+  isMine: boolean
+  leios: BlockLeiosMetadata
+}
+
+export interface LeiosActivitySnapshot {
+  requestId?: string | null
+  networkKey?: string | null
+  era?: string | null
+  summary: LeiosActivitySummary
+  recent: LeiosActivityEntry[]
+}
+
+export interface NodeLeiosStats {
+  dbVolatileEbs?: number | null
+  dbImmutableEbs?: number | null
+  dbCopiedEbs?: number | null
+  dbEvictedEbs?: number | null
+  dbWalBytes?: number | null
+  dbCopyErrors?: number | null
+  dbSweepErrors?: number | null
+  dbFillsRejected?: number | null
+  dbWritesAbandoned?: number | null
+  fetchBodyGoodBytes?: number | null
+  fetchBodyExtraBytes?: number | null
+  fetchBodyInvalidBytes?: number | null
+  fetchBodyEvictedBytes?: number | null
+  fetchTxsGoodBytes?: number | null
+  fetchTxsExtraBytes?: number | null
+  fetchTxsInvalidBytes?: number | null
+  fetchTxsEvictedBytes?: number | null
+  ebsForged?: number | null
+  ebsAnnounced?: number | null
+  ebsCertified?: number | null
+  votesCast?: number | null
+  votesSkipped?: number | null
+  lastVoteAt?: string | null
+  certRbWarnings?: number | null
+  dbExceptions?: number | null
+}
+
+export interface LeiosLiveEventView {
+  type: string
+  namespace: string
+  timestamp: string
+  slot?: number | null
+  ebHash?: string | null
+  rbHash?: string | null
+  detail?: string | null
+}
+
+export interface LeiosNodeLiveTelemetry {
+  nodeId: number
+  nodeName?: string | null
+  ebsForged: number
+  ebsAnnounced: number
+  ebsCertified: number
+  votesCast: number
+  votesSkipped: number
+  votesSkippedByReason: Record<string, number>
+  certRbWarnings: number
+  dbExceptions: number
+  lastEbForgedAt?: string | null
+  lastEbForgedSlot?: number | null
+  lastEbForgedHash?: string | null
+  lastVoteAt?: string | null
+  lastVoteSlot?: number | null
+  lastNotVotedAt?: string | null
+  lastNotVotedReason?: string | null
+  lastWarningAt?: string | null
+  lastWarningDetail?: string | null
+  recentEvents: LeiosLiveEventView[]
+  scopedToProducer?: boolean
+}
+
 export interface Block {
   id?: number | null
   at?: string
@@ -138,6 +254,7 @@ export interface Block {
   hash?: string
   blockHash?: string
   status?: string
+  leios?: BlockLeiosMetadata | null
   [key: string]: unknown
 }
 
@@ -241,6 +358,7 @@ export interface NodeStatEvent {
   color: string
   default?: boolean
   isDefault?: boolean
+  leios?: NodeLeiosStats | null
 }
 
 export interface Toast {

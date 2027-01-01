@@ -7,11 +7,13 @@ import com.swiftmako.jormanager.model.ChainPoint
 import com.swiftmako.jormanager.model.ChainReadState
 import com.swiftmako.jormanager.model.DecodedLedgerBlock
 import com.swiftmako.jormanager.model.DecodedTransactionBatch
+import com.swiftmako.jormanager.model.QueryTip
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.DecodedGenesisOutput
 import com.swiftmako.jormanager.nodeclient.protocols.blockfetch.LeiosContentResolver
 import com.swiftmako.jormanager.repositories.LedgerRepository
 import com.swiftmako.jormanager.repositories.LedgerDao
 import com.swiftmako.jormanager.tables.*
+import com.swiftmako.jormanager.utils.Blake2b
 import com.swiftmako.jormanager.utils.hash256
 import com.swiftmako.jormanager.utils.rawBytes
 import org.jetbrains.exposed.v1.core.*
@@ -45,6 +47,7 @@ class ChainIngestionCoordinator(
     private val inactivityMinutes: Long = LedgerPruningService.DEFAULT_INACTIVITY_MINUTES,
     @param:Value("\${jormanager.ledger.catchup.fast-mode-enabled:true}")
     private val fastCatchupEnabled: Boolean = true,
+    private val leiosActivityListener: LeiosActivityChangeListener? = null,
 ) {
     companion object {
         // Extra slot safety buffer beyond retention cutoffs so fast-catchup never approaches tip or k-finality.
@@ -280,6 +283,7 @@ class ChainIngestionCoordinator(
                 "Block predecessor is not the last complete point"
             }
         }
+        val touchedLeiosHashes = LinkedHashSet<String>()
         val (caughtUp, unreadySyncing) = transaction {
             val state = lock(networkKey)
             if (state[SyncStatesTable.generation] != generation) {
@@ -388,6 +392,7 @@ class ChainIngestionCoordinator(
                         currentStatus = finalStatus,
                         observedHash = observedHash,
                         observedSlot = observedSlot,
+                        touchedLeiosHashes = touchedLeiosHashes,
                     )
                 if (outcome.shortCircuitDuplicate) {
                     return@transaction false to (finalStatus == "syncing" && !isWalletReady(networkKey, generation, finalStatus, finalHasComplete))
@@ -415,6 +420,9 @@ class ChainIngestionCoordinator(
         }
         walletLedger.confirmed(networkKey, validated.last().slot, confirmedTxIds)
         publish(networkKey, refresh = true, unreadySyncing = unreadySyncing)
+        if (touchedLeiosHashes.isNotEmpty()) {
+            leiosActivityListener?.onActivityChanged(networkKey, touchedLeiosHashes.toList(), caughtUp)
+        }
     }
 
     private data class FullAdoptionOutcome(
@@ -432,6 +440,7 @@ class ChainIngestionCoordinator(
         currentStatus: String,
         observedHash: ByteArray?,
         observedSlot: BigDecimal?,
+        touchedLeiosHashes: MutableSet<String>,
     ): FullAdoptionOutcome {
         val decoded = block.decoded
         val bytes = block.bytes
@@ -535,6 +544,20 @@ class ChainIngestionCoordinator(
         }
         decoded.transactions.forEachIndexed { position, batch -> projector.apply(context, batch, position, "direct", ordinal++) }
         projector.flushHistory(context)
+        if (block.era == QueryTip.ERA_DIJKSTRA && header != null) {
+            recordLeiosBlockActivity(
+                networkKey = networkKey,
+                hash = hash,
+                previous = previous,
+                slot = slot,
+                height = height,
+                poolId = Blake2b.hash224(header.issuerVkey).toHexString(),
+                announcement = header.announcement,
+                resolvedLeios = resolvedLeios,
+                directTxCount = decoded.transactions.size,
+                touchedLeiosHashes = touchedLeiosHashes,
+            )
+        }
         ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) { it[complete] = true }
         val caughtUp = observedHash?.contentEquals(hash) == true && observedSlot == slot.toBigDecimal()
         val nextStatus = if (caughtUp) "complete" else "syncing"
@@ -557,6 +580,7 @@ class ChainIngestionCoordinator(
         point: ChainPoint?,
         expectedGeneration: Long
     ): Long {
+        val rolledBackLeiosHashes = LinkedHashSet<String>()
         val outcome =
             try {
                 transaction {
@@ -585,13 +609,20 @@ class ChainIngestionCoordinator(
                     }
                     var current = state[SyncStatesTable.completeInclusion]?.let { id ->
                         ChainInclusionsTable
-                            .select(ChainInclusionsTable.id, ChainInclusionsTable.previousHash)
-                            .where { ChainInclusionsTable.id eq id }
+                            .select(
+                                ChainInclusionsTable.id,
+                                ChainInclusionsTable.previousHash,
+                                ChainInclusionsTable.hash,
+                                ChainInclusionsTable.era,
+                            ).where { ChainInclusionsTable.id eq id }
                             .single()
                     }
                     val targetId = target?.get(ChainInclusionsTable.id)?.value
                     while (current != null && current[ChainInclusionsTable.id].value != targetId) {
                         val id = current[ChainInclusionsTable.id].value
+                        val rolledBackHash = current[ChainInclusionsTable.hash]
+                        val rolledBackEra = current[ChainInclusionsTable.era]
+                        val previous = current[ChainInclusionsTable.previousHash]
                         LedgerRepository.rollbackProjection(networkKey, id)
                         ReversibleChangesTable.selectAll().where { ReversibleChangesTable.inclusion eq id }.orderBy(ReversibleChangesTable.sequence, SortOrder.DESC).forEach { change ->
                             val family = change[ReversibleChangesTable.family]
@@ -608,15 +639,21 @@ class ChainIngestionCoordinator(
                                 }
                             }
                         }
+                        if (rolledBackEra == QueryTip.ERA_DIJKSTRA) {
+                            rollbackLeiosBlockActivity(networkKey, rolledBackHash, previous, rolledBackLeiosHashes)
+                        }
                         ChainInclusionsTable.update({ ChainInclusionsTable.id eq id }) {
                             it[complete] = false
                             it[adopted] = false
                         }
-                        val previous = current[ChainInclusionsTable.previousHash]
                         current = previous?.let { hash ->
                             ChainInclusionsTable
-                                .select(ChainInclusionsTable.id, ChainInclusionsTable.previousHash)
-                                .where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) and ChainInclusionsTable.adopted }
+                                .select(
+                                    ChainInclusionsTable.id,
+                                    ChainInclusionsTable.previousHash,
+                                    ChainInclusionsTable.hash,
+                                    ChainInclusionsTable.era,
+                                ).where { (ChainInclusionsTable.network eq networkKey) and (ChainInclusionsTable.hash eq hash) and ChainInclusionsTable.adopted }
                                 .singleOrNull()
                         }
                     }
@@ -649,6 +686,9 @@ class ChainIngestionCoordinator(
             refreshWallet()
         }
         publish(networkKey, force = true)
+        if (rolledBackLeiosHashes.isNotEmpty()) {
+            leiosActivityListener?.onActivityChanged(networkKey, rolledBackLeiosHashes.toList(), caughtUp = true)
+        }
         if (outcome.second) throw ReplayRequiredException()
         walletLedger.rollback(networkKey, point?.slot?.toBigInteger())
         return outcome.first
@@ -819,6 +859,144 @@ class ChainIngestionCoordinator(
             if (!complete[ChainInclusionsTable.complete] || !complete[ChainInclusionsTable.adopted]) return@transaction false
             liveWalletGenerations.put(network, generation) != generation
         }
+
+    private fun recordLeiosBlockActivity(
+        networkKey: String,
+        hash: ByteArray,
+        previous: ByteArray?,
+        slot: BigInteger,
+        height: BigInteger,
+        poolId: String,
+        announcement: com.swiftmako.jormanager.model.DecodedEbAnnouncement?,
+        resolvedLeios: LeiosContentResolver.Closure?,
+        directTxCount: Int,
+        touchedLeiosHashes: MutableSet<String>,
+    ) {
+        val certTxCount = resolvedLeios?.entries?.size
+        val certTxBytes = resolvedLeios?.entries?.sumOf { it.size }
+        var certifiedProducerPoolId: String? = null
+
+        if (previous != null) {
+            val prevRow =
+                LeiosBlockActivityTable
+                    .select(
+                        LeiosBlockActivityTable.id,
+                        LeiosBlockActivityTable.poolId,
+                        LeiosBlockActivityTable.announcedEbHash,
+                    ).where {
+                        (LeiosBlockActivityTable.network eq networkKey) and
+                            (LeiosBlockActivityTable.blockHash eq previous) and
+                            LeiosBlockActivityTable.announcedEbHash.isNotNull()
+                    }.singleOrNull()
+            if (prevRow != null) {
+                val prevId = prevRow[LeiosBlockActivityTable.id].value
+                val prevEbHash = prevRow[LeiosBlockActivityTable.announcedEbHash]
+                if (resolvedLeios != null && prevEbHash != null && prevEbHash.contentEquals(resolvedLeios.ebHash)) {
+                    certifiedProducerPoolId = prevRow[LeiosBlockActivityTable.poolId]
+                    LeiosBlockActivityTable.update({ LeiosBlockActivityTable.id eq prevId }) {
+                        it[announcedEbStatus] = "certified"
+                        it[announcedEbTxCount] = certTxCount
+                        it[announcedEbTxBytes] = certTxBytes
+                        it[certifiedByBlockHash] = hash
+                        it[certifiedAtSlot] = slot.toBigDecimal()
+                    }
+                    touchedLeiosHashes.add(previous.toHexString())
+                } else if (resolvedLeios == null) {
+                    LeiosBlockActivityTable.update({ LeiosBlockActivityTable.id eq prevId }) {
+                        it[announcedEbStatus] = "uncertified"
+                        it[announcedEbTxCount] = null
+                        it[announcedEbTxBytes] = null
+                        it[certifiedByBlockHash] = null
+                        it[certifiedAtSlot] = null
+                    }
+                    touchedLeiosHashes.add(previous.toHexString())
+                }
+            }
+        }
+
+        if (announcement == null && resolvedLeios == null) return
+
+        val existingRow =
+            LeiosBlockActivityTable
+                .select(LeiosBlockActivityTable.id)
+                .where {
+                    (LeiosBlockActivityTable.network eq networkKey) and
+                        (LeiosBlockActivityTable.blockHash eq hash)
+                }.singleOrNull()
+        if (existingRow != null) {
+            val rowId = existingRow[LeiosBlockActivityTable.id].value
+            LeiosBlockActivityTable.update({ LeiosBlockActivityTable.id eq rowId }) {
+                it[previousHash] = previous
+                it[LeiosBlockActivityTable.slot] = slot.toBigDecimal()
+                it[LeiosBlockActivityTable.height] = height.toBigDecimal()
+                it[LeiosBlockActivityTable.poolId] = poolId
+                it[announcedEbHash] = announcement?.hash
+                it[announcedEbSize] = announcement?.size?.longValueExact()
+                it[announcedEbStatus] = if (announcement != null) "pending" else null
+                it[announcedEbTxCount] = null
+                it[announcedEbTxBytes] = null
+                it[certifiedByBlockHash] = null
+                it[certifiedAtSlot] = null
+                it[certifiedEbHash] = resolvedLeios?.ebHash
+                it[certifiedEbTxCount] = certTxCount
+                it[certifiedEbTxBytes] = certTxBytes
+                it[certifiedEbProducerPoolId] = certifiedProducerPoolId
+                it[LeiosBlockActivityTable.directTxCount] = directTxCount
+                it[endorsedTxCount] = certTxCount ?: 0
+            }
+        } else {
+            LeiosBlockActivityTable.insert {
+                it[network] = networkKey
+                it[blockHash] = hash
+                it[previousHash] = previous
+                it[LeiosBlockActivityTable.slot] = slot.toBigDecimal()
+                it[LeiosBlockActivityTable.height] = height.toBigDecimal()
+                it[LeiosBlockActivityTable.poolId] = poolId
+                it[announcedEbHash] = announcement?.hash
+                it[announcedEbSize] = announcement?.size?.longValueExact()
+                it[announcedEbStatus] = if (announcement != null) "pending" else null
+                it[certifiedEbHash] = resolvedLeios?.ebHash
+                it[certifiedEbTxCount] = certTxCount
+                it[certifiedEbTxBytes] = certTxBytes
+                it[certifiedEbProducerPoolId] = certifiedProducerPoolId
+                it[LeiosBlockActivityTable.directTxCount] = directTxCount
+                it[endorsedTxCount] = certTxCount ?: 0
+            }
+        }
+        touchedLeiosHashes.add(hash.toHexString())
+    }
+
+    private fun rollbackLeiosBlockActivity(
+        networkKey: String,
+        rolledBackHash: ByteArray,
+        previous: ByteArray?,
+        rolledBackLeiosHashes: MutableSet<String>,
+    ) {
+        val deleted =
+            LeiosBlockActivityTable.deleteWhere {
+                (network eq networkKey) and (blockHash eq rolledBackHash)
+            }
+        if (deleted > 0) {
+            rolledBackLeiosHashes.add(rolledBackHash.toHexString())
+        }
+        if (previous != null) {
+            val reverted =
+                LeiosBlockActivityTable.update({
+                    (LeiosBlockActivityTable.network eq networkKey) and
+                        (LeiosBlockActivityTable.blockHash eq previous) and
+                        LeiosBlockActivityTable.announcedEbHash.isNotNull()
+                }) {
+                    it[announcedEbStatus] = "pending"
+                    it[announcedEbTxCount] = null
+                    it[announcedEbTxBytes] = null
+                    it[certifiedByBlockHash] = null
+                    it[certifiedAtSlot] = null
+                }
+            if (reverted > 0) {
+                rolledBackLeiosHashes.add(previous.toHexString())
+            }
+        }
+    }
 
     private fun inclusion(id: Long): ResultRow =
         ChainInclusionsTable

@@ -600,6 +600,89 @@
           </p>
         </div>
 
+        <!-- Live Leios Kernel Participation (Dijkstra only) -->
+        <div
+          v-if="isDijkstraEra"
+          class="jm-sub-panel mb-3"
+          data-testid="leios-live-participation"
+        >
+          <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+            <h2 class="jm-sub-panel-title mb-0">
+              Live participation
+            </h2>
+            <span
+              v-if="liveTelemetry?.scopedToProducer"
+              class="small text-secondary"
+              data-testid="leios-producer-scope-note"
+            >
+              Reported by producer <span class="jm-mono text-light">{{ producerName }}</span>
+            </span>
+          </div>
+
+          <div
+            v-if="status?.leiosTracingConfigured === false && !hasLiveTelemetryEvents"
+            class="alert alert-info py-2 small mb-2"
+            role="status"
+            data-testid="leios-tracing-hint"
+          >
+            Enable Leios kernel tracing in Node Config (<span class="jm-mono">Consensus.LeiosKernel.*</span> at <span class="jm-mono">Info</span>) and restart <strong class="jm-mono">{{ producerName }}</strong> to see live BLS votes and EB forging here. On-chain EB history still updates automatically in Blocks.
+          </div>
+
+          <dl class="jm-dl-grid mb-0">
+            <div>
+              <dt>BLS votes cast</dt>
+              <dd class="jm-mono">
+                <span :class="(liveTelemetry?.votesCast ?? 0) > 0 ? 'jm-text-emerald fw-semibold' : 'text-secondary'">
+                  {{ liveTelemetry?.votesCast ?? 0 }}
+                </span>
+                <span
+                  v-if="liveTelemetry?.lastVoteSlot != null"
+                  class="text-secondary small ms-1"
+                >(slot {{ liveTelemetry.lastVoteSlot.toLocaleString() }})</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Votes skipped</dt>
+              <dd class="jm-mono">
+                <span>{{ liveTelemetry?.votesSkipped ?? 0 }}</span>
+                <span
+                  v-if="liveNotVotedSummary"
+                  class="text-secondary small ms-1"
+                >({{ liveNotVotedSummary }})</span>
+              </dd>
+            </div>
+            <div>
+              <dt>EBs forged / announced</dt>
+              <dd class="jm-mono">
+                <span :class="(liveTelemetry?.ebsForged ?? 0) > 0 ? 'jm-text-cyan fw-semibold' : ''">
+                  {{ liveTelemetry?.ebsForged ?? 0 }}
+                </span>
+                <span class="text-secondary"> / {{ liveTelemetry?.ebsAnnounced ?? 0 }}</span>
+                <span
+                  v-if="liveTelemetry?.lastEbForgedSlot != null"
+                  class="text-secondary small ms-1"
+                >(slot {{ liveTelemetry.lastEbForgedSlot.toLocaleString() }})</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Leios warnings</dt>
+              <dd class="jm-mono">
+                <span
+                  v-if="liveWarningCount > 0"
+                  class="jm-pill"
+                  :class="(liveTelemetry?.dbExceptions ?? 0) > 0 ? 'jm-pill-rose' : 'jm-pill-amber'"
+                >
+                  {{ liveWarningCount }}<template v-if="liveTelemetry?.lastWarningDetail"> · {{ liveTelemetry.lastWarningDetail }}</template>
+                </span>
+                <span
+                  v-else
+                  class="text-secondary"
+                >0</span>
+              </dd>
+            </div>
+          </dl>
+        </div>
+
         <!-- Collapsible Observation Diagnostics -->
         <div
           v-if="status"
@@ -683,7 +766,7 @@ import {
 } from '@/stores/spendingPasswordModal'
 import { generateUUID } from '@/utils/filters'
 import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
-import type { PoolRegistrationResult } from '@/types'
+import type { LeiosNodeLiveTelemetry, PoolRegistrationResult } from '@/types'
 
 const props = defineProps<{ nodeId: number }>()
 const store = useJorManagerStore()
@@ -715,6 +798,8 @@ type Status = {
   producerNodeName?: string | null
   usesBulkCredentials?: boolean | null
   pendingRestart?: boolean
+  liveTelemetry?: LeiosNodeLiveTelemetry | null
+  leiosTracingConfigured?: boolean | null
 }
 const status = computed(() => {
   const result = store.leiosStatus as Status | null
@@ -745,6 +830,39 @@ const isPendingRestart = computed(() =>
   node.value?.leiosPendingRestart === true ||
   (producerNodeId.value != null && store.nodes.find(n => n.id === producerNodeId.value)?.leiosPendingRestart === true)
 )
+
+const liveTelemetry = computed<LeiosNodeLiveTelemetry | null>(() => {
+  const fromStore = producerNodeId.value != null ? store.leiosLiveTelemetryByNode[producerNodeId.value] : undefined
+  const fromStatus = status.value?.liveTelemetry ?? null
+  if (fromStore) {
+    return {
+      ...fromStore,
+      scopedToProducer: fromStore.scopedToProducer || fromStatus?.scopedToProducer || node.value?.type === 'pool'
+    }
+  }
+  return fromStatus
+})
+
+const hasLiveTelemetryEvents = computed(() => {
+  const t = liveTelemetry.value
+  if (!t) return false
+  return (t.votesCast + t.votesSkipped + t.ebsForged + t.ebsAnnounced + t.ebsCertified + t.certRbWarnings + t.dbExceptions) > 0
+})
+
+const liveWarningCount = computed(() =>
+  (liveTelemetry.value?.certRbWarnings ?? 0) + (liveTelemetry.value?.dbExceptions ?? 0)
+)
+
+const liveNotVotedSummary = computed(() => {
+  const reasons = liveTelemetry.value?.votesSkippedByReason
+  if (!reasons) return ''
+  return Object.entries(reasons)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([reason, count]) => `${reason}: ${count}`)
+    .join(', ')
+})
 
 const validatedKeys = computed(() => (status.value?.keys ?? []).filter(item => item.keyId != null && item.proofValidated))
 const hasCurrentOnChainKey = computed(() => (status.value?.keys ?? []).some(k => k.registration?.current === true))

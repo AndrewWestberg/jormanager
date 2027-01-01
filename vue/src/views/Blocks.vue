@@ -55,237 +55,530 @@
     </div>
 
     <template v-else>
-      <!-- Borderless Inline URL-Synced Filter Toolbar -->
-      <div class="jm-blocks-toolbar">
-        <div class="jm-blocks-selects">
-          <div class="jm-inline-field">
-            <label
-              for="blocks-epoch-select"
-              class="jm-inline-label"
-            >Epoch</label>
-            <BFormSelect
-              id="blocks-epoch-select"
-              v-model="selectedEpoch"
-              size="sm"
-              class="jm-inline-select"
-              :options="epochOptions"
-            >
-              <template #first>
-                <BFormSelectOption :value="null">
-                  Current
-                </BFormSelectOption>
-              </template>
-            </BFormSelect>
-          </div>
-          <div class="jm-inline-field">
-            <label
-              for="blocks-pool-select"
-              class="jm-inline-label"
-            >Stake Pool</label>
-            <BFormSelect
-              id="blocks-pool-select"
-              v-model="selectedPool"
-              size="sm"
-              class="jm-inline-select"
-              :options="coreNodeOptions"
-            >
-              <template #first>
-                <BFormSelectOption :value="null">
-                  All
-                </BFormSelectOption>
-              </template>
-            </BFormSelect>
-          </div>
-        </div>
-
-        <div
-          class="jm-chip-group"
-          role="group"
-          aria-label="Filter blocks by status"
-        >
-          <button
-            v-for="tab in statusTabs"
-            :key="tab.key"
-            type="button"
-            class="jm-chip-btn"
-            :class="{ active: statusFilter === tab.key }"
-            @click="statusFilter = tab.key"
-          >
-            {{ tab.label }}
-            <span
-              class="jm-mono small ms-1"
-              :class="tab.count > 0 ? tab.countClass : 'opacity-50'"
-            >{{ tab.count }}</span>
-          </button>
-        </div>
-
-        <div
-          v-if="totalRows > 0"
-          class="jm-blocks-summary"
-        >
-          <span
-            v-if="finalizedRows > 0"
-            class="small jm-text-emerald"
-          >
-            <span class="jm-mono fw-semibold">{{ successRate.toFixed(1) }}%</span>
-            (<span class="jm-mono">{{ forgedRows + completedRows }}/{{ finalizedRows }}</span>)
-          </span>
-          <span
-            v-else
-            class="small text-secondary"
-          >
-            <span class="jm-mono">{{ pendingRows }}</span> pending
-          </span>
-          <div
-            class="jm-dist-bar"
-            aria-hidden="true"
-          >
-            <div
-              v-if="forgedRows"
-              :style="{ width: pct(forgedRows), background: 'var(--jm-emerald)' }"
-            />
-            <div
-              v-if="completedRows"
-              :style="{ width: pct(completedRows), background: 'var(--jm-cyan)' }"
-            />
-            <div
-              v-if="pendingRows"
-              :style="{ width: pct(pendingRows), background: 'var(--jm-text-muted)' }"
-            />
-            <div
-              v-if="orphanedRows"
-              :style="{ width: pct(orphanedRows), background: 'var(--jm-amber)' }"
-            />
-            <div
-              v-if="missedRows"
-              :style="{ width: pct(missedRows), background: 'var(--jm-rose)' }"
-            />
-          </div>
-        </div>
-      </div>
-
-      <!-- Dominant Focal Point: Block History Table -->
+      <!-- Dijkstra/Leios View Switch (only shown when Leios data is present) -->
       <div
-        v-if="displayedBlocks.length > 0"
-        class="jm-table-wrapper"
-        tabindex="0"
-        role="region"
-        aria-label="Block Production Schedule"
+        v-if="hasLeiosData"
+        class="jm-leios-tablist"
+        role="tablist"
+        aria-label="Block views"
+        data-testid="blocks-leios-tablist"
+        @keydown="onTabKeydown"
       >
-        <BTable
-          small
-          hover
-          striped
-          :items="displayedBlocks"
-          :fields="fields"
+        <button
+          id="blocks-tab-schedule"
+          ref="scheduleTabRef"
+          type="button"
+          role="tab"
+          class="jm-leios-tab"
+          :aria-selected="activeTab === 'schedule'"
+          :tabindex="activeTab === 'schedule' ? 0 : -1"
+          data-testid="blocks-tab-schedule"
+          @click="selectTab('schedule')"
         >
-          <template #cell(num)="{ index }">
-            <span class="jm-mono text-secondary">{{ displayedBlocks.length - index }}</span>
-          </template>
-          <template #cell(status)="{ value }">
-            <span
-              v-if="isStatusException(String(value))"
-              class="jm-pill"
-              :class="blockExceptionPillClass(String(value))"
-            >
-              <font-awesome-icon
-                :icon="blockIcon(String(value))"
-                aria-hidden="true"
-              />
-              {{ startCase(String(value)) }}
-            </span>
-            <span
-              v-else
-              class="jm-block-status-inline"
-              :class="blockStatusTextClass(String(value))"
-            >
-              <font-awesome-icon
-                :icon="blockIcon(String(value))"
-                aria-hidden="true"
-              />
-              {{ startCase(String(value)) }}
-            </span>
-          </template>
-          <template #cell(at)="{ value }">
-            <span class="jm-mono small">{{ value }}</span>
-          </template>
-          <template #cell(epoch)="{ value }">
-            <span class="jm-mono">{{ value }}</span>
-          </template>
-          <template #cell(slotInEpoch)="{ value }">
-            <span class="jm-mono">{{ Number(value).toLocaleString() }}</span>
-          </template>
-          <template #cell(slot)="{ value }">
-            <span class="jm-mono text-secondary">{{ Number(value).toLocaleString() }}</span>
-          </template>
-          <template #cell(pool)="{ value }">
-            <span class="jm-mono fw-semibold">{{ value }}</span>
-          </template>
-          <template #cell(hash)="{ value }">
-            <a
-              v-if="value && String(value) !== '' && blockExplorerUrl(String(value))"
-              class="jm-addr-chip jm-mono text-decoration-none"
-              :href="blockExplorerUrl(String(value))!"
-              target="_explorer"
-              rel="noopener noreferrer"
-            >
-              <span>{{ String(value).substring(0, 8) }}…</span>
-              <font-awesome-icon
-                :icon="['fas', 'arrow-up-right-from-square']"
-                class="small jm-text-cyan"
-                aria-hidden="true"
-              />
-            </a>
-            <span
-              v-else-if="value && String(value) !== ''"
-              class="jm-addr-chip jm-mono"
-              :title="String(value)"
-            >
-              {{ String(value).substring(0, 8) }}…
-            </span>
-            <span
-              v-else
-              class="text-secondary"
-            >—</span>
-          </template>
-        </BTable>
+          Block Schedule
+          <span class="jm-mono small ms-1 opacity-75">{{ totalRows }}</span>
+        </button>
+        <button
+          id="blocks-tab-endorsed"
+          ref="endorsedTabRef"
+          type="button"
+          role="tab"
+          class="jm-leios-tab"
+          :aria-selected="activeTab === 'endorsed'"
+          :tabindex="activeTab === 'endorsed' ? 0 : -1"
+          data-testid="blocks-tab-endorsed"
+          @click="selectTab('endorsed')"
+        >
+          Endorsed Blocks
+          <span class="jm-mono small ms-1 jm-text-cyan">{{ endorsedTabCount }}</span>
+        </button>
       </div>
 
+      <div
+        v-if="!hasLeiosData || activeTab === 'schedule'"
+        :role="hasLeiosData ? 'tabpanel' : undefined"
+        :aria-labelledby="hasLeiosData ? 'blocks-tab-schedule' : undefined"
+      >
+        <!-- Borderless Inline URL-Synced Filter Toolbar -->
+        <div class="jm-blocks-toolbar">
+          <div class="jm-blocks-selects">
+            <div class="jm-inline-field">
+              <label
+                for="blocks-epoch-select"
+                class="jm-inline-label"
+              >Epoch</label>
+              <BFormSelect
+                id="blocks-epoch-select"
+                v-model="selectedEpoch"
+                size="sm"
+                class="jm-inline-select"
+                :options="epochOptions"
+              >
+                <template #first>
+                  <BFormSelectOption :value="null">
+                    Current
+                  </BFormSelectOption>
+                </template>
+              </BFormSelect>
+            </div>
+            <div class="jm-inline-field">
+              <label
+                for="blocks-pool-select"
+                class="jm-inline-label"
+              >Stake Pool</label>
+              <BFormSelect
+                id="blocks-pool-select"
+                v-model="selectedPool"
+                size="sm"
+                class="jm-inline-select"
+                :options="coreNodeOptions"
+              >
+                <template #first>
+                  <BFormSelectOption :value="null">
+                    All
+                  </BFormSelectOption>
+                </template>
+              </BFormSelect>
+            </div>
+          </div>
+
+          <div
+            class="jm-chip-group"
+            role="group"
+            aria-label="Filter blocks by status"
+          >
+            <button
+              v-for="tab in statusTabs"
+              :key="tab.key"
+              type="button"
+              class="jm-chip-btn"
+              :class="{ active: statusFilter === tab.key }"
+              @click="statusFilter = tab.key"
+            >
+              {{ tab.label }}
+              <span
+                class="jm-mono small ms-1"
+                :class="tab.count > 0 ? tab.countClass : 'opacity-50'"
+              >{{ tab.count }}</span>
+            </button>
+          </div>
+
+          <div
+            v-if="totalRows > 0"
+            class="jm-blocks-summary"
+          >
+            <span
+              v-if="hasLeiosData && myPoolsSummary && myPoolsSummary.announcedEbs > 0"
+              class="small jm-text-cyan"
+              data-testid="blocks-eb-inline-summary"
+            >
+              <span class="jm-mono fw-semibold">{{ myPoolsSummary.certifiedEbs }}/{{ myPoolsSummary.announcedEbs }}</span> EBs certified
+            </span>
+            <span
+              v-if="finalizedRows > 0"
+              class="small jm-text-emerald"
+            >
+              <span class="jm-mono fw-semibold">{{ successRate.toFixed(1) }}%</span>
+              (<span class="jm-mono">{{ forgedRows + completedRows }}/{{ finalizedRows }}</span>)
+            </span>
+            <span
+              v-else
+              class="small text-secondary"
+            >
+              <span class="jm-mono">{{ pendingRows }}</span> pending
+            </span>
+            <div
+              class="jm-dist-bar"
+              aria-hidden="true"
+            >
+              <div
+                v-if="forgedRows"
+                :style="{ width: pct(forgedRows), background: 'var(--jm-emerald)' }"
+              />
+              <div
+                v-if="completedRows"
+                :style="{ width: pct(completedRows), background: 'var(--jm-cyan)' }"
+              />
+              <div
+                v-if="pendingRows"
+                :style="{ width: pct(pendingRows), background: 'var(--jm-text-muted)' }"
+              />
+              <div
+                v-if="orphanedRows"
+                :style="{ width: pct(orphanedRows), background: 'var(--jm-amber)' }"
+              />
+              <div
+                v-if="missedRows"
+                :style="{ width: pct(missedRows), background: 'var(--jm-rose)' }"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- Dominant Focal Point: Block History Table -->
+        <div
+          v-if="displayedBlocks.length > 0"
+          class="jm-table-wrapper"
+          tabindex="0"
+          role="region"
+          aria-label="Block Production Schedule"
+        >
+          <BTable
+            small
+            hover
+            striped
+            :items="displayedBlocks"
+            :fields="fields"
+          >
+            <template #cell(num)="{ index }">
+              <span class="jm-mono text-secondary">{{ displayedBlocks.length - index }}</span>
+            </template>
+            <template #cell(status)="{ value }">
+              <span
+                v-if="isStatusException(String(value))"
+                class="jm-pill"
+                :class="blockExceptionPillClass(String(value))"
+              >
+                <font-awesome-icon
+                  :icon="blockIcon(String(value))"
+                  aria-hidden="true"
+                />
+                {{ startCase(String(value)) }}
+              </span>
+              <span
+                v-else
+                class="jm-block-status-inline"
+                :class="blockStatusTextClass(String(value))"
+              >
+                <font-awesome-icon
+                  :icon="blockIcon(String(value))"
+                  aria-hidden="true"
+                />
+                {{ startCase(String(value)) }}
+              </span>
+            </template>
+            <template #cell(at)="{ value }">
+              <span class="jm-mono small">{{ value }}</span>
+            </template>
+            <template #cell(epoch)="{ value }">
+              <span class="jm-mono">{{ value }}</span>
+            </template>
+            <template #cell(slotInEpoch)="{ value }">
+              <span class="jm-mono">{{ Number(value).toLocaleString() }}</span>
+            </template>
+            <template #cell(slot)="{ value }">
+              <span class="jm-mono text-secondary">{{ Number(value).toLocaleString() }}</span>
+            </template>
+            <template #cell(pool)="{ value }">
+              <span class="jm-mono fw-semibold">{{ value }}</span>
+            </template>
+            <template #cell(leios)="{ item }">
+              <div
+                v-if="item.leios && (item.leios.announcedEbHash || item.leios.certifiedEbHash)"
+                class="jm-leios-cell"
+              >
+                <span
+                  v-if="item.leios.announcedEbHash"
+                  :class="ebStatusBadgeClass(item.leios.announcedEbStatus)"
+                  :title="`Announced EB ${item.leios.announcedEbHash}`"
+                >
+                  {{ ebStatusLabel(item.leios.announcedEbStatus) }}
+                  <span
+                    v-if="item.leios.announcedEbStatus === 'certified' && item.leios.announcedEbTxCount != null"
+                    class="jm-mono small ms-1"
+                  >({{ item.leios.announcedEbTxCount }} txs<template v-if="item.leios.announcedEbTxBytes"> · {{ formatBytes(item.leios.announcedEbTxBytes) }}</template>)</span>
+                  <span
+                    v-else-if="item.leios.announcedEbSize != null"
+                    class="jm-mono small ms-1 opacity-75"
+                  >({{ formatBytes(item.leios.announcedEbSize) }})</span>
+                </span>
+                <span
+                  v-if="item.leios.certifiedEbHash"
+                  class="jm-block-status-inline jm-text-cyan"
+                  :title="`Certified predecessor EB ${item.leios.certifiedEbHash}`"
+                >
+                  CertRB
+                  <span
+                    v-if="item.leios.certifiedEbTxCount != null"
+                    class="jm-mono small"
+                  >(+{{ item.leios.certifiedEbTxCount }} txs)</span>
+                </span>
+              </div>
+              <span
+                v-else
+                class="text-secondary"
+              >—</span>
+            </template>
+            <template #cell(hash)="{ value }">
+              <a
+                v-if="value && String(value) !== '' && blockExplorerUrl(String(value))"
+                class="jm-addr-chip jm-mono text-decoration-none"
+                :href="blockExplorerUrl(String(value))!"
+                target="_explorer"
+                rel="noopener noreferrer"
+              >
+                <span>{{ String(value).substring(0, 8) }}…</span>
+                <font-awesome-icon
+                  :icon="['fas', 'arrow-up-right-from-square']"
+                  class="small jm-text-cyan"
+                  aria-hidden="true"
+                />
+              </a>
+              <span
+                v-else-if="value && String(value) !== ''"
+                class="jm-addr-chip jm-mono"
+                :title="String(value)"
+              >
+                {{ String(value).substring(0, 8) }}…
+              </span>
+              <span
+                v-else
+                class="text-secondary"
+              >—</span>
+            </template>
+          </BTable>
+        </div>
+
+        <div
+          v-else
+          class="jm-card jm-empty-state"
+        >
+          <div class="jm-empty-icon">
+            <font-awesome-icon
+              :icon="['fas', 'cubes']"
+              aria-hidden="true"
+            />
+          </div>
+          <h2 class="h6 mb-1">
+            No blocks to display
+          </h2>
+          <p class="small mb-3">
+            {{ blocks.length === 0 ? 'Calculate the block schedule to populate upcoming slots for your Stake Pools.' : 'No blocks match the current epoch, Stake Pool, and status filters.' }}
+          </p>
+          <BButton
+            v-if="statusFilter !== 'all'"
+            variant="secondary"
+            size="sm"
+            @click="statusFilter = 'all'"
+          >
+            Show all statuses
+          </BButton>
+          <BButton
+            v-else-if="blocks.length === 0"
+            variant="primary"
+            @click="showLeaderLogsModal"
+          >
+            <font-awesome-icon
+              :icon="['fas', 'clipboard-list']"
+              aria-hidden="true"
+            />
+            Calculate block schedule
+          </BButton>
+        </div>
+      </div>
+
+      <!-- Endorsed Blocks Activity Tab Panel (Dijkstra / Leios) -->
       <div
         v-else
-        class="jm-card jm-empty-state"
+        role="tabpanel"
+        aria-labelledby="blocks-tab-endorsed"
+        data-testid="blocks-endorsed-panel"
       >
-        <div class="jm-empty-icon">
-          <font-awesome-icon
-            :icon="['fas', 'cubes']"
-            aria-hidden="true"
-          />
+        <div class="jm-blocks-toolbar">
+          <div
+            class="jm-chip-group"
+            role="group"
+            aria-label="Filter endorsed blocks by ownership"
+          >
+            <button
+              type="button"
+              class="jm-chip-btn"
+              :class="{ active: endorsedScope === 'mine' }"
+              data-testid="endorsed-scope-mine"
+              @click="endorsedScope = 'mine'"
+            >
+              My Pools
+              <span class="jm-mono small ms-1 jm-text-emerald">{{ myEndorsedEntriesCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="jm-chip-btn"
+              :class="{ active: endorsedScope === 'all' }"
+              data-testid="endorsed-scope-all"
+              @click="endorsedScope = 'all'"
+            >
+              All Network
+              <span class="jm-mono small ms-1 jm-text-cyan">{{ allEndorsedEntriesCount }}</span>
+            </button>
+          </div>
+
+          <div
+            v-if="activeEndorsedSummary"
+            class="jm-leios-summary-strip"
+            data-testid="endorsed-summary-strip"
+          >
+            <span class="small text-secondary">
+              Epoch <strong class="jm-mono text-light">{{ leiosActivity?.summary?.epoch ?? '—' }}</strong>:
+            </span>
+            <span class="small jm-text-emerald">
+              <span class="jm-mono fw-semibold">{{ activeEndorsedSummary.certifiedEbs }}</span> certified
+            </span>
+            <span class="small text-secondary">
+              / <span class="jm-mono">{{ activeEndorsedSummary.announcedEbs }}</span> announced
+              <template v-if="activeEndorsedSummary.announcedEbs > 0">
+                (<span class="jm-mono">{{ ((activeEndorsedSummary.certifiedEbs / activeEndorsedSummary.announcedEbs) * 100).toFixed(1) }}%</span>)
+              </template>
+            </span>
+            <span
+              v-if="activeEndorsedSummary.uncertifiedEbs > 0"
+              class="small jm-text-amber"
+            >
+              <span class="jm-mono">{{ activeEndorsedSummary.uncertifiedEbs }}</span> uncertified
+            </span>
+            <span class="small jm-text-cyan">
+              <span class="jm-mono">{{ activeEndorsedSummary.certRbs }}</span> CertRBs
+            </span>
+            <span class="small text-secondary">
+              <span class="jm-mono text-light">{{ activeEndorsedSummary.endorsedTxs.toLocaleString() }}</span> endorsed txs
+              ({{ formatBytes(activeEndorsedSummary.endorsedBytes) }})
+            </span>
+          </div>
         </div>
-        <h2 class="h6 mb-1">
-          No blocks to display
-        </h2>
-        <p class="small mb-3">
-          {{ blocks.length === 0 ? 'Calculate the block schedule to populate upcoming slots for your Stake Pools.' : 'No blocks match the current epoch, Stake Pool, and status filters.' }}
-        </p>
-        <BButton
-          v-if="statusFilter !== 'all'"
-          variant="secondary"
-          size="sm"
-          @click="statusFilter = 'all'"
+
+        <div
+          v-if="displayedEndorsedEntries.length > 0"
+          class="jm-table-wrapper"
+          tabindex="0"
+          role="region"
+          aria-label="Endorsed Blocks Activity"
         >
-          Show all statuses
-        </BButton>
-        <BButton
-          v-else-if="blocks.length === 0"
-          variant="primary"
-          @click="showLeaderLogsModal"
+          <BTable
+            small
+            hover
+            striped
+            :items="displayedEndorsedEntries"
+            :fields="endorsedFields"
+          >
+            <template #cell(at)="{ value }">
+              <span class="jm-mono small">{{ value || '—' }}</span>
+            </template>
+            <template #cell(epoch)="{ value }">
+              <span class="jm-mono">{{ Number(value) >= 0 ? value : '—' }}</span>
+            </template>
+            <template #cell(slot)="{ value }">
+              <span class="jm-mono text-secondary">{{ Number(value).toLocaleString() }}</span>
+            </template>
+            <template #cell(pool)="{ item }">
+              <span
+                v-if="item.poolName"
+                class="jm-mono fw-semibold jm-text-emerald"
+              >{{ item.poolName }}</span>
+              <span
+                v-else
+                class="jm-mono small text-secondary"
+                :title="item.poolId"
+              >{{ item.poolId ? `${item.poolId.substring(0, 10)}…` : '—' }}</span>
+            </template>
+            <template #cell(outcome)="{ item }">
+              <div class="jm-leios-cell">
+                <span
+                  v-if="item.leios.announcedEbHash"
+                  :class="ebStatusBadgeClass(item.leios.announcedEbStatus)"
+                  :title="`Announced EB ${item.leios.announcedEbHash}`"
+                >
+                  {{ ebStatusLabel(item.leios.announcedEbStatus) }}
+                </span>
+                <span
+                  v-if="item.leios.certifiedEbHash"
+                  class="jm-block-status-inline jm-text-cyan"
+                  :title="`Certified predecessor EB ${item.leios.certifiedEbHash}`"
+                >
+                  CertRB
+                </span>
+              </div>
+            </template>
+            <template #cell(payload)="{ item }">
+              <span class="jm-mono small">
+                <template v-if="item.leios.announcedEbStatus === 'certified' && item.leios.announcedEbTxCount != null">
+                  {{ item.leios.announcedEbTxCount }} txs · {{ formatBytes(item.leios.announcedEbTxBytes ?? 0) }}
+                </template>
+                <template v-else-if="item.leios.certifiedEbTxCount != null">
+                  +{{ item.leios.certifiedEbTxCount }} txs · {{ formatBytes(item.leios.certifiedEbTxBytes ?? 0) }}
+                </template>
+                <template v-else-if="item.leios.announcedEbSize != null">
+                  {{ formatBytes(item.leios.announcedEbSize) }}
+                </template>
+                <template v-else>—</template>
+              </span>
+            </template>
+            <template #cell(ebHash)="{ item }">
+              <span
+                v-if="item.leios.announcedEbHash || item.leios.certifiedEbHash"
+                class="jm-addr-chip jm-mono"
+                :title="item.leios.announcedEbHash ?? item.leios.certifiedEbHash ?? undefined"
+              >
+                {{ (item.leios.announcedEbHash ?? item.leios.certifiedEbHash ?? '').substring(0, 8) }}…
+              </span>
+              <span
+                v-else
+                class="text-secondary"
+              >—</span>
+            </template>
+            <template #cell(blockHash)="{ value }">
+              <a
+                v-if="value && blockExplorerUrl(String(value))"
+                class="jm-addr-chip jm-mono text-decoration-none"
+                :href="blockExplorerUrl(String(value))!"
+                target="_explorer"
+                rel="noopener noreferrer"
+              >
+                <span>{{ String(value).substring(0, 8) }}…</span>
+                <font-awesome-icon
+                  :icon="['fas', 'arrow-up-right-from-square']"
+                  class="small jm-text-cyan"
+                  aria-hidden="true"
+                />
+              </a>
+              <span
+                v-else-if="value"
+                class="jm-addr-chip jm-mono"
+                :title="String(value)"
+              >
+                {{ String(value).substring(0, 8) }}…
+              </span>
+              <span
+                v-else
+                class="text-secondary"
+              >—</span>
+            </template>
+          </BTable>
+        </div>
+
+        <div
+          v-else
+          class="jm-card jm-empty-state"
         >
-          <font-awesome-icon
-            :icon="['fas', 'clipboard-list']"
-            aria-hidden="true"
-          />
-          Calculate block schedule
-        </BButton>
+          <div class="jm-empty-icon">
+            <font-awesome-icon
+              :icon="['fas', 'cubes']"
+              aria-hidden="true"
+            />
+          </div>
+          <h2 class="h6 mb-1">
+            No endorsed blocks recorded{{ endorsedScope === 'mine' ? ' for your pools' : '' }}
+          </h2>
+          <p class="small mb-3">
+            {{ endorsedScope === 'mine' ? 'None of your managed stake pools have announced or certified a Leios Endorser Block in the retained history yet.' : 'No Leios Endorser Block announcements or certifications have been observed yet.' }}
+          </p>
+          <BButton
+            v-if="endorsedScope === 'mine' && allEndorsedEntriesCount > 0"
+            variant="secondary"
+            size="sm"
+            @click="endorsedScope = 'all'"
+          >
+            View all network endorsed blocks
+          </BButton>
+        </div>
       </div>
     </template>
 
@@ -371,12 +664,22 @@ import {
 import { useQueryState } from '@/composables/useQueryState'
 import { startCase } from '@/utils/filters'
 import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
-import type { Block } from '@/types'
+import type { Block, LeiosActivityEntry } from '@/types'
 
 type BlockStatusFilter = 'all' | 'pending' | 'completed' | 'forged' | 'orphaned' | 'missed'
+type BlocksViewTab = 'schedule' | 'endorsed'
+type EndorsedScope = 'mine' | 'all'
 
 const store = useJorManagerStore()
-const { blocks, blocksLoading, liveEpoch } = storeToRefs(store)
+const { blocks, blocksLoading, liveEpoch, leiosActivity } = storeToRefs(store)
+
+const activeTab = useQueryState<BlocksViewTab>('tab', {
+  defaultValue: 'schedule',
+  parse: (raw) => (raw === 'endorsed' ? 'endorsed' : 'schedule')
+})
+const endorsedScope = ref<EndorsedScope>('mine')
+const scheduleTabRef = ref<HTMLButtonElement | null>(null)
+const endorsedTabRef = ref<HTMLButtonElement | null>(null)
 
 const selectedEpoch = useQueryState<number | null>('epoch', {
   defaultValue: null,
@@ -410,20 +713,108 @@ const formLeaderLogs = ref({
   requestType: 'currentEpoch'
 })
 
-const fields: TableFieldRaw<Block>[] = [
-  { key: 'num', label: '#', thClass: 'text-end', tdClass: 'text-end' },
-  { key: 'status', label: 'Status' },
-  { key: 'at', label: 'Timestamp' },
-  { key: 'epoch', label: 'Epoch', thClass: 'text-end', tdClass: 'text-end' },
-  { key: 'slotInEpoch', label: 'Slot', thClass: 'text-end', tdClass: 'text-end' },
-  { key: 'slot', label: 'Full Slot', thClass: 'text-end', tdClass: 'text-end' },
-  { key: 'pool', label: 'Stake Pool' },
-  {
+const hasLeiosData = computed(() =>
+  blocks.value.some((block: Block) => block.leios != null) ||
+  leiosActivity.value?.era?.toLowerCase() === 'dijkstra' ||
+  (leiosActivity.value?.recent?.length ?? 0) > 0
+)
+
+const myPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
+const allEndorsedEntriesCount = computed(() => leiosActivity.value?.recent?.length ?? 0)
+const myEndorsedEntriesCount = computed(() =>
+  (leiosActivity.value?.recent ?? []).filter((entry: LeiosActivityEntry) => entry.isMine).length
+)
+const endorsedTabCount = computed(() =>
+  myEndorsedEntriesCount.value > 0 ? myEndorsedEntriesCount.value : allEndorsedEntriesCount.value
+)
+
+const activeEndorsedSummary = computed(() => {
+  const summary = leiosActivity.value?.summary
+  if (!summary) return null
+  return endorsedScope.value === 'mine' ? summary.myPools : summary.network
+})
+
+const displayedEndorsedEntries = computed(() => {
+  const entries = leiosActivity.value?.recent ?? []
+  return endorsedScope.value === 'mine' ? entries.filter((e: LeiosActivityEntry) => e.isMine) : entries
+})
+
+const fields = computed<TableFieldRaw<Block>[]>(() => {
+  const cols: TableFieldRaw<Block>[] = [
+    { key: 'num', label: '#', thClass: 'text-end', tdClass: 'text-end' },
+    { key: 'status', label: 'Status' },
+    { key: 'at', label: 'Timestamp' },
+    { key: 'epoch', label: 'Epoch', thClass: 'text-end', tdClass: 'text-end' },
+    { key: 'slotInEpoch', label: 'Slot', thClass: 'text-end', tdClass: 'text-end' },
+    { key: 'slot', label: 'Full Slot', thClass: 'text-end', tdClass: 'text-end' },
+    { key: 'pool', label: 'Stake Pool' }
+  ]
+  if (hasLeiosData.value) {
+    cols.push({ key: 'leios', label: 'Leios' })
+  }
+  cols.push({
     key: 'hash',
     label: 'Block Hash',
     formatter: ({ value }) => (value ? String(value).replace(/"/g, '') : '')
-  }
+  })
+  return cols
+})
+
+const endorsedFields: TableFieldRaw<LeiosActivityEntry>[] = [
+  { key: 'at', label: 'Timestamp' },
+  { key: 'epoch', label: 'Epoch', thClass: 'text-end', tdClass: 'text-end' },
+  { key: 'slot', label: 'Slot', thClass: 'text-end', tdClass: 'text-end' },
+  { key: 'pool', label: 'Pool' },
+  { key: 'outcome', label: 'Leios Role' },
+  { key: 'payload', label: 'Endorsed Payload', thClass: 'text-end', tdClass: 'text-end' },
+  { key: 'ebHash', label: 'EB Hash' },
+  { key: 'blockHash', label: 'RB Hash' }
 ]
+
+function selectTab(tab: BlocksViewTab) {
+  activeTab.value = tab
+  if (tab === 'endorsed') {
+    store.requestLeiosActivity(selectedEpoch.value)
+  }
+}
+
+function onTabKeydown(event: KeyboardEvent) {
+  const order: BlocksViewTab[] = ['schedule', 'endorsed']
+  const currentIdx = order.indexOf(activeTab.value)
+  let nextIdx = -1
+  if (event.key === 'ArrowRight') nextIdx = (currentIdx + 1) % order.length
+  else if (event.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + order.length) % order.length
+  else if (event.key === 'Home') nextIdx = 0
+  else if (event.key === 'End') nextIdx = order.length - 1
+  if (nextIdx >= 0) {
+    event.preventDefault()
+    const targetRef = nextIdx === 0 ? scheduleTabRef.value : endorsedTabRef.value
+    targetRef?.focus()
+  }
+}
+
+function ebStatusLabel(status?: string | null): string {
+  switch (status) {
+    case 'certified': return 'EB Certified'
+    case 'uncertified': return 'EB Uncertified'
+    default: return 'EB Pending'
+  }
+}
+
+function ebStatusBadgeClass(status?: string | null): string {
+  switch (status) {
+    case 'certified': return 'jm-block-status-inline jm-text-emerald'
+    case 'uncertified': return 'jm-pill jm-pill-amber'
+    default: return 'jm-block-status-inline text-secondary'
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
 
 const epochOptions = computed(() => store.epochSelectOptions)
 const coreNodeOptions = computed(() => store.coreNodeSelectOptions)
@@ -606,6 +997,7 @@ function blockIcon(value: string): [string, string] {
 onMounted(() => {
   store.requestBlocks()
   store.requestNodes()
+  store.requestLeiosActivity()
 })
 
 onUnmounted(() => {
@@ -672,5 +1064,55 @@ onUnmounted(() => {
   font-size: 0.84rem;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.jm-leios-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--jm-border-subtle);
+  margin-block-end: 1rem;
+  overflow-x: auto;
+}
+
+.jm-leios-tab {
+  position: relative;
+  flex: none;
+  background: transparent;
+  border: 0;
+  padding: 0.55rem 0.9rem;
+  color: var(--jm-text-secondary);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.jm-leios-tab:hover {
+  color: var(--jm-text-primary);
+}
+
+.jm-leios-tab[aria-selected="true"] {
+  color: var(--jm-text-primary);
+}
+
+.jm-leios-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--jm-cyan);
+}
+
+.jm-leios-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.jm-leios-summary-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
 }
 </style>

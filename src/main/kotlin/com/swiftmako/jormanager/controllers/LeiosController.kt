@@ -1,21 +1,30 @@
 package com.swiftmako.jormanager.controllers
 
 import com.swiftmako.jormanager.controllers.utils.InvalidSpendingPasswordException
+import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.model.LeiosActivityRequest
+import com.swiftmako.jormanager.model.LeiosActivityScopeSummary
+import com.swiftmako.jormanager.model.LeiosActivitySnapshot
+import com.swiftmako.jormanager.model.LeiosActivitySummary
 import com.swiftmako.jormanager.model.LeiosInstallRequest
 import com.swiftmako.jormanager.model.LeiosKeyRequest
+import com.swiftmako.jormanager.model.LeiosNodeLiveTelemetry
 import com.swiftmako.jormanager.repositories.CardanoRepository
+import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.KeyInstallationRepository
 import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
+import com.swiftmako.jormanager.services.LeiosActivityService
 import com.swiftmako.jormanager.services.LeiosInstallationService
 import com.swiftmako.jormanager.services.LeiosKeyService
 import com.swiftmako.jormanager.services.LeiosObservationService
 import com.swiftmako.jormanager.services.LeiosObserverResolver
+import com.swiftmako.jormanager.tracing.LeiosLiveTelemetryService
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.concurrent.ConcurrentHashMap
 import org.springframework.beans.factory.annotation.Qualifier
@@ -24,6 +33,8 @@ import org.springframework.messaging.handler.annotation.MessageMapping
 import org.springframework.messaging.handler.annotation.SendTo
 import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.stereotype.Controller
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
 
 @Controller
 class LeiosController(
@@ -41,6 +52,10 @@ class LeiosController(
     private val leiosPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
     private val nodeController: NodeController? = null,
     private val messages: SimpMessagingTemplate? = null,
+    private val leiosActivityService: LeiosActivityService? = null,
+    private val leiosLiveTelemetryService: LeiosLiveTelemetryService? = null,
+    private val files: FileRepository? = null,
+    private val jsonMapper: JsonMapper? = null,
 ) {
     private val log = KotlinLogging.logger("LeiosController")
 
@@ -117,6 +132,8 @@ class LeiosController(
         val producerNodeName: String? = null,
         val usesBulkCredentials: Boolean? = null,
         val pendingRestart: Boolean = false,
+        val liveTelemetry: LeiosNodeLiveTelemetry? = null,
+        val leiosTracingConfigured: Boolean? = null,
     )
 
     data class KeyResult(
@@ -368,6 +385,23 @@ class LeiosController(
             val pendingRestart =
                 (node.id != null && node.id in leiosPendingRestartNodeIds) ||
                     (producerNode.id != null && producerNode.id in leiosPendingRestartNodeIds)
+            val liveTelemetry =
+                leiosLiveTelemetryService?.let { telemetryService ->
+                    producerNode.id?.let { id ->
+                        val scopedToProducer =
+                            node.type == "pool" ||
+                                runCatching {
+                                    nodes.findAll().any { !it.isDeleted && it.type == "pool" && it.parentId == id }
+                                }.getOrDefault(false)
+                        telemetryService.snapshot(id, producerNode.name, scopedToProducer)
+                    }
+                }
+            val leiosTracingConfigured =
+                if (era.equals("dijkstra", true)) {
+                    isLeiosKernelTracingConfigured(producerNode)
+                } else {
+                    null
+                }
             SocketResponse.Success(
                 "leios_status",
                 Status(
@@ -380,6 +414,8 @@ class LeiosController(
                     producerNodeName = producerNode.name,
                     usesBulkCredentials = usesBulkCredentials,
                     pendingRestart = pendingRestart,
+                    liveTelemetry = liveTelemetry,
+                    leiosTracingConfigured = leiosTracingConfigured,
                 ),
             )
         } catch (e: Exception) {
@@ -388,4 +424,66 @@ class LeiosController(
             }
             failure("leios_status", request.requestId, "Leios target or observations unavailable")
         }
+
+    @MessageMapping("/leios/activity")
+    @SendTo("/topic/messages")
+    fun activity(request: LeiosActivityRequest?): SocketResponse<LeiosActivitySnapshot> =
+        try {
+            val snapshot =
+                leiosActivityService?.snapshot(
+                    requestId = request?.requestId,
+                    requestedEpoch = request?.epoch,
+                ) ?: LeiosActivitySnapshot(
+                    requestId = request?.requestId,
+                    networkKey = null,
+                    era = null,
+                    summary =
+                        LeiosActivitySummary(
+                            epoch = request?.epoch,
+                            myPools = LeiosActivityScopeSummary(),
+                            network = LeiosActivityScopeSummary(),
+                        ),
+                    recent = emptyList(),
+                )
+            SocketResponse.Success("leios_activity", snapshot)
+        } catch (e: Exception) {
+            log.warn(e) { "Leios activity query failed for requestId=${request?.requestId}" }
+            failure("leios_activity", request?.requestId.orEmpty(), "Leios activity unavailable")
+        }
+
+    private fun isLeiosKernelTracingConfigured(producerNode: Node): Boolean? {
+        val fileRepo = files ?: return null
+        val mapper = jsonMapper ?: return null
+        val configFile = fileRepo.findByIdOrNull(producerNode.configFileId) ?: return null
+        return runCatching {
+            val root = mapper.readTree(configFile.content)
+            val traceOptions =
+                root
+                    .path("Configuration")
+                    .path("HermodTracing")
+                    .path("TraceOptions")
+                    .takeIf { it.isObject }
+                    ?: root.path("TraceOptions").takeIf { it.isObject }
+                    ?: return@runCatching false
+
+            fun severityAllowsInfo(node: JsonNode?): Boolean {
+                val sev = node
+                    ?.path("severity")
+                    ?.takeIf { it.isString }
+                    ?.asString()
+                    ?.trim() ?: return false
+                return sev.equals("Info", ignoreCase = true) || sev.equals("Debug", ignoreCase = true)
+            }
+
+            val rootAllowsInfo = severityAllowsInfo(traceOptions.get(""))
+            val kernelAllowsInfo = severityAllowsInfo(traceOptions.get("Consensus.LeiosKernel"))
+            val forgedConfigured =
+                severityAllowsInfo(traceOptions.get("Consensus.LeiosKernel.BlockForged")) ||
+                    (traceOptions.get("Consensus.LeiosKernel.BlockForged") == null && (kernelAllowsInfo || rootAllowsInfo))
+            val votedConfigured =
+                severityAllowsInfo(traceOptions.get("Consensus.LeiosKernel.Voted")) ||
+                    (traceOptions.get("Consensus.LeiosKernel.Voted") == null && (kernelAllowsInfo || rootAllowsInfo))
+            forgedConfigured && votedConfigured
+        }.getOrNull()
+    }
 }

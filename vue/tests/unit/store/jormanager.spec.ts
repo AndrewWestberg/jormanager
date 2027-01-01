@@ -1209,6 +1209,7 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
       '/jormanager/host/defaults',
       '/jormanager/nodes',
       '/jormanager/blocks',
+      '/jormanager/leios/activity',
       '/jormanager/file_options',
       '/jormanager/wallet'
     ])
@@ -1261,6 +1262,7 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
       '/jormanager/host/defaults',
       '/jormanager/nodes',
       '/jormanager/blocks',
+      '/jormanager/leios/activity',
       '/jormanager/file_options',
       '/jormanager/wallet'
     ])
@@ -1419,5 +1421,68 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     expect(store.walletItems[0].paymentAddrLovelace).toBe('30000000')
     expect(store.walletItems[1].paymentAddrLovelace).toBe('10000000')
     expect(store.walletCliFetchedIds).toEqual([])
+  })
+
+  it('tracks leios_activity, leios_live_telemetry, and nodestats leios metrics cleanly', () => {
+    setActivePinia(createPinia())
+    const store = useJorManagerStore()
+
+    store.handleMessage({
+      type: 'leios_activity',
+      data: {
+        networkKey: '164:2026:abc',
+        era: 'dijkstra',
+        summary: {
+          epoch: 12,
+          myPools: { announcedEbs: 2, certifiedEbs: 1, uncertifiedEbs: 1, pendingEbs: 0, certRbs: 1, endorsedTxs: 80, directTxs: 10, endorsedBytes: 40960 },
+          network: { announcedEbs: 20, certifiedEbs: 18, uncertifiedEbs: 2, pendingEbs: 0, certRbs: 18, endorsedTxs: 1500, directTxs: 120, endorsedBytes: 819200 }
+        },
+        recent: []
+      }
+    })
+    expect(store.leiosActivity?.era).toBe('dijkstra')
+    expect(store.leiosActivity?.summary.myPools.certifiedEbs).toBe(1)
+
+    store.handleMessage({
+      type: 'leios_live_telemetry',
+      data: {
+        nodeId: 7,
+        nodeName: 'bp-leios',
+        ebsForged: 2,
+        ebsAnnounced: 2,
+        ebsCertified: 1,
+        votesCast: 14,
+        votesSkipped: 3,
+        votesSkippedByReason: { notOnCommittee: 2, tooLate: 1 },
+        certRbWarnings: 0,
+        dbExceptions: 0,
+        recentEvents: []
+      }
+    })
+    expect(store.leiosLiveTelemetryByNode[7]?.votesCast).toBe(14)
+
+    store.saveNodeStats([
+      {
+        nodeName: 'bp-leios',
+        timestamp: 1000,
+        blockHeight: 1234,
+        peers: 6,
+        incomingPeers: 4,
+        remainingKESPeriods: 40,
+        epoch: 12,
+        slotInEpoch: 500,
+        epochLength: 432000,
+        txsProcessed: 25,
+        color: '#38bdf8',
+        leios: {
+          dbVolatileEbs: 4,
+          dbImmutableEbs: 210,
+          dbWalBytes: 65536,
+          fetchBodyGoodBytes: 131072
+        }
+      }
+    ])
+    expect(store.leiosNodeMetrics['bp-leios']?.dbImmutableEbs).toBe(210)
+    expect(store.leiosNodeMetrics['bp-leios']?.fetchBodyGoodBytes).toBe(131072)
   })
 })

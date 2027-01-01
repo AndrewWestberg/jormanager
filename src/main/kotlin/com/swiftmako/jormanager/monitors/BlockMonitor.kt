@@ -2,9 +2,11 @@ package com.swiftmako.jormanager.monitors
 
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
+import com.swiftmako.jormanager.model.BlockView
 import com.swiftmako.jormanager.repositories.BlockRepository
 import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
+import com.swiftmako.jormanager.services.LeiosActivityService
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -32,6 +34,7 @@ class BlockMonitor
         private val nodeRepository: NodeRepository,
         private val webSocketTemplate: SimpMessagingTemplate,
         @param:Qualifier("nodesChannel") private val nodesChannel: MutableSharedFlow<Node>,
+        private val leiosActivityService: LeiosActivityService? = null,
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("BlockMonitor") }
@@ -88,7 +91,7 @@ class BlockMonitor
                                     log.error("Missed Block: $it")
                                     webSocketTemplate.convertAndSend(
                                         "/topic/messages",
-                                        SocketResponse.Success(type = "block", data = it),
+                                        SocketResponse.Success(type = "block", data = leiosActivityService?.enrichBlock(it) ?: BlockView.from(it)),
                                     )
                                 }
                             } else if (chainBlock?.hash?.startsWith(hash) == true) {
@@ -103,7 +106,7 @@ class BlockMonitor
                                         log.info("Forged Block: $it")
                                         webSocketTemplate.convertAndSend(
                                             "/topic/messages",
-                                            SocketResponse.Success(type = "block", data = it),
+                                            SocketResponse.Success(type = "block", data = leiosActivityService?.enrichBlock(it) ?: BlockView.from(it)),
                                         )
                                     }
                             } else {
@@ -111,7 +114,7 @@ class BlockMonitor
                                     log.error("Orphaned Block: $it")
                                     webSocketTemplate.convertAndSend(
                                         "/topic/messages",
-                                        SocketResponse.Success(type = "block", data = it),
+                                        SocketResponse.Success(type = "block", data = leiosActivityService?.enrichBlock(it) ?: BlockView.from(it)),
                                     )
                                 }
                             }

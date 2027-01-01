@@ -165,6 +165,54 @@ class TracingMetricDecoderTest {
         assertThat(snapshot.toNodeStateMetrics(peers = 0, incomingPeers = 0)?.incomingPeers).isEqualTo(22)
     }
 
+    @Test
+    fun decodeExtractsLeiosDbAndFetchMetricsAcrossIntAndCounterVariantsAndOmitsOnConway() {
+        val conwaySnapshot = decoder.decode(fullMetricMap())
+        assertThat(conwaySnapshot.leios).isNull()
+        assertThat(conwaySnapshot.toNodeStateMetrics(peers = 0, incomingPeers = 0)?.leios).isNull()
+
+        val dijkstraMetrics =
+            fullMetricMap() +
+                mapOf(
+                    "cardano.node.metrics.leiosDbVolatileEbs_int" to TracingRawMetricValue.IntGauge(4L),
+                    "cardano.node.metrics.leiosDbImmutableEbs_int" to TracingRawMetricValue.IntGauge(215L),
+                    "cardano.node.metrics.leiosDbCopiedEbs_counter" to TracingRawMetricValue.Counter(212L),
+                    "cardano.node.metrics.leiosDbEvictedEbs_counter" to TracingRawMetricValue.Counter(3L),
+                    "cardano.node.metrics.leiosDbWalBytes_int" to TracingRawMetricValue.IntGauge(65_536L),
+                    "cardano.node.metrics.leiosDbCopyErrors_counter" to TracingRawMetricValue.Counter(1L),
+                    "cardano.node.metrics.leiosDbSweepErrors_int" to TracingRawMetricValue.IntGauge(2L),
+                    "cardano.node.metrics.leiosDbFillsRejected_counter" to TracingRawMetricValue.Counter(0L),
+                    "cardano.node.metrics.leiosDbWritesAbandoned_counter" to TracingRawMetricValue.Counter(0L),
+                    "cardano.node.metrics.leiosFetchBodyGoodBytes_counter" to TracingRawMetricValue.Counter(128_000L),
+                    "cardano.node.metrics.leiosFetchBodyExtraBytes_counter" to TracingRawMetricValue.Counter(1_024L),
+                    "cardano.node.metrics.leiosFetchBodyInvalidBytes_counter" to TracingRawMetricValue.Counter(0L),
+                    "cardano.node.metrics.leiosFetchBodyEvictedBytes_counter" to TracingRawMetricValue.Counter(512L),
+                    "cardano.node.metrics.leiosFetchTxsGoodBytes_counter" to TracingRawMetricValue.Counter(512_000L),
+                    "cardano.node.metrics.leiosFetchTxsExtraBytes_counter" to TracingRawMetricValue.Counter(2_048L),
+                    "cardano.node.metrics.leiosFetchTxsInvalidBytes_counter" to TracingRawMetricValue.Counter(0L),
+                    "cardano.node.metrics.leiosFetchTxsEvictedBytes_counter" to TracingRawMetricValue.Counter(256L),
+                )
+
+        val snapshot = decoder.decode(dijkstraMetrics)
+        assertThat(snapshot.leios).isNotNull()
+        assertThat(snapshot.leios?.dbVolatileEbs).isEqualTo(4L)
+        assertThat(snapshot.leios?.dbImmutableEbs).isEqualTo(215L)
+        assertThat(snapshot.leios?.dbCopiedEbs).isEqualTo(212L)
+        assertThat(snapshot.leios?.dbEvictedEbs).isEqualTo(3L)
+        assertThat(snapshot.leios?.dbWalBytes).isEqualTo(65_536L)
+        assertThat(snapshot.leios?.dbCopyErrors).isEqualTo(1L)
+        assertThat(snapshot.leios?.dbSweepErrors).isEqualTo(2L)
+        assertThat(snapshot.leios?.fetchBodyGoodBytes).isEqualTo(128_000L)
+        assertThat(snapshot.leios?.fetchTxsGoodBytes).isEqualTo(512_000L)
+
+        val nodeLeios = snapshot.toNodeStateMetrics(peers = 0, incomingPeers = 0)?.leios
+        assertThat(nodeLeios).isNotNull()
+        assertThat(nodeLeios?.dbImmutableEbs).isEqualTo(215L)
+        assertThat(nodeLeios?.fetchTxsEvictedBytes).isEqualTo(256L)
+        assertThat(TracingMetricDecoder.DASHBOARD_REQUEST_NAMES).contains("cardano.node.metrics.leiosDbVolatileEbs_int")
+        assertThat(TracingMetricDecoder.DASHBOARD_REQUEST_NAMES).contains("cardano.node.metrics.leiosFetchTxsGoodBytes_counter")
+    }
+
     private fun fullMetricMap(): Map<String, TracingRawMetricValue> =
         mapOf(
             TracingMetricDecoder.BLOCK_NUM to TracingRawMetricValue.IntGauge(7_403_221L),

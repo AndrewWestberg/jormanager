@@ -16,6 +16,7 @@ import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.services.LeiosNodeSummaryResolver
 import com.swiftmako.jormanager.services.PoolStateParser
+import com.swiftmako.jormanager.tracing.LeiosLiveTelemetryService
 import com.swiftmako.jormanager.tracing.TracingDashboardSignalService
 import java.io.IOException
 import java.math.BigDecimal
@@ -77,6 +78,7 @@ class NodeMonitor
         private val keyInstallationRepository: KeyInstallationRepository? = null,
         private val poolKeyObservationRepository: PoolKeyObservationRepository? = null,
         @param:Qualifier("configPendingRestartNodeIds") private val configPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        private val leiosLiveTelemetryService: LeiosLiveTelemetryService? = null,
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("NodeMonitor") }
@@ -350,14 +352,20 @@ class NodeMonitor
                 log.info("Tracing debug: loadNodeStats node=${node.name} metrics=$metrics epochLength=$epochLength")
             }
             return if (metrics != null && metrics.blockHeight > 0L) {
+                val mergedLeios =
+                    node.id?.let { id ->
+                        leiosLiveTelemetryService?.mergeIntoNodeLeiosStats(id, metrics.leios)
+                    } ?: metrics.leios
                 val stats =
-                    metrics.toNodeStats(
-                        timestamp = timestamp,
-                        nodeName = node.name,
-                        color = node.color,
-                        isDefault = node.isDefault,
-                        epochLength = epochLength,
-                    )
+                    metrics
+                        .copy(leios = mergedLeios)
+                        .toNodeStats(
+                            timestamp = timestamp,
+                            nodeName = node.name,
+                            color = node.color,
+                            isDefault = node.isDefault,
+                            epochLength = epochLength,
+                        )
                 if (node.type == "relay") {
                     stats.copy(remainingKESPeriods = null)
                 } else {

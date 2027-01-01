@@ -27,6 +27,11 @@ interface BlockRepository : JpaRepository<Block, Long> {
         @Param("slot") slot: Long
     ): Block?
 
+    @Query("SELECT b FROM Block b WHERE LOWER(b.hash) IN :hashes")
+    fun findByHashIn(
+        @Param("hashes") hashes: Collection<String>
+    ): List<Block>
+
     /**
      * Only select blocks in pending or completed status to validate. Other states have already been validated
      */

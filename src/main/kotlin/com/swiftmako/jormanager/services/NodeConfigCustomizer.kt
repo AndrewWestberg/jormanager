@@ -183,6 +183,12 @@ class NodeConfigCustomizer {
             traceOptions.putObject(namespace).put("severity", severity)
         }
 
+        if (isDijkstraConfig(configuration) && options.nodeType == "core") {
+            DEFAULT_DIJKSTRA_CORE_TRACE_OPTIONS.forEach { (namespace, severity) ->
+                traceOptions.putObject(namespace).put("severity", severity)
+            }
+        }
+
         options.traceOptionOverrides.forEach { (namespace, value) ->
             if (namespace.isNotEmpty() && value.isObject) {
                 traceOptions.set(namespace, value.deepCopy())
@@ -206,6 +212,13 @@ class NodeConfigCustomizer {
         if (!tracing.has("TraceOptionResourceFrequency")) {
             tracing.put("TraceOptionResourceFrequency", DEFAULT_RESOURCE_FREQUENCY)
         }
+    }
+
+    private fun isDijkstraConfig(configuration: ObjectNode): Boolean {
+        val protocol = configuration.get("Protocol") as? ObjectNode
+        val testing = configuration.get("Testing") as? ObjectNode
+        return protocol?.hasNonNull("DijkstraGenesisFile") == true ||
+            testing?.hasNonNull("DijkstraGenesisFile") == true
     }
 
     companion object {
@@ -255,6 +268,16 @@ class NodeConfigCustomizer {
                 "Resources" to "Silence",
                 "Mempool.AddedTx" to "Silence",
                 "Mempool.RemoveTxs" to "Silence",
+            )
+
+        val DEFAULT_DIJKSTRA_CORE_TRACE_OPTIONS: Map<String, String> =
+            linkedMapOf(
+                "Consensus.LeiosKernel.BlockForged" to "Info",
+                "Consensus.LeiosKernel.BlockAnnounced" to "Info",
+                "Consensus.LeiosKernel.Voted" to "Info",
+                "Consensus.LeiosKernel.NotVoted" to "Info",
+                "Consensus.LeiosKernel.BlockCertified" to "Info",
+                "Consensus.LeiosKernel.CertifiedAndAnnounced" to "Info",
             )
     }
 }

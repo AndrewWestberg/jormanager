@@ -361,4 +361,56 @@ describe('direct key actions & workflow UX', () => {
     expect(networkSpan.text()).toBe(`${fullNetworkKey.slice(0, 28)}…${fullNetworkKey.slice(-10)}`)
     expect(wrapper.text()).not.toContain(fullNetworkKey)
   })
+
+  it('displays live participation counters, NotVoted reasons, producer scope note, and tracing hint', async () => {
+    const { store, wrapper } = mountPanel()
+    store.leiosStatus = {
+      target: { nodeId: 1, hostId: 2, networkKey: 'test' },
+      era: 'dijkstra',
+      readState: { status: 'complete' },
+      keys: [{ keyId: 9, publicKeyHex: 'key', proofValidated: true }],
+      producerNodeId: 1,
+      producerNodeName: 'pool',
+      usesBulkCredentials: true,
+      pendingRestart: false,
+      leiosTracingConfigured: false,
+      liveTelemetry: null
+    }
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="leios-live-participation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="leios-tracing-hint"]').exists()).toBe(true)
+
+    // Live telemetry broadcast updates panel and dismisses missing-tracing hint
+    store.handleMessage({
+      type: 'leios_live_telemetry',
+      data: {
+        nodeId: 1,
+        nodeName: 'pool',
+        ebsForged: 3,
+        ebsAnnounced: 3,
+        ebsCertified: 2,
+        votesCast: 19,
+        votesSkipped: 4,
+        votesSkippedByReason: { notOnCommittee: 3, tooLate: 1 },
+        certRbWarnings: 1,
+        dbExceptions: 0,
+        lastVoteSlot: 987654,
+        lastEbForgedSlot: 987600,
+        lastWarningDetail: 'blockSlot=987655',
+        scopedToProducer: true,
+        recentEvents: []
+      }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="leios-tracing-hint"]').exists()).toBe(false)
+    const section = wrapper.get('[data-testid="leios-live-participation"]')
+    expect(section.text()).toContain('19')
+    expect(section.text()).toContain('987,654')
+    expect(section.text()).toContain('notOnCommittee: 3, tooLate: 1')
+    expect(section.text()).toContain('3 / 3')
+    expect(section.text()).toContain('blockSlot=987655')
+    expect(wrapper.get('[data-testid="leios-producer-scope-note"]').text()).toContain('Reported by producer pool')
+  })
 })
