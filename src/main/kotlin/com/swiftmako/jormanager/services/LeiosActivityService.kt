@@ -26,18 +26,28 @@ import com.swiftmako.jormanager.tables.LeiosAnnouncementsTable
 import com.swiftmako.jormanager.tables.LeiosBlockActivityTable
 import com.swiftmako.jormanager.tables.LeiosCertificationsTable
 import com.swiftmako.jormanager.tables.LeiosContentReferencesTable
+import com.swiftmako.jormanager.tables.SyncStatesTable
 import com.swiftmako.jormanager.tables.TransactionBatchesTable
 import com.swiftmako.jormanager.utils.Blake2b
+import java.math.BigDecimal
+import java.sql.Connection
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -45,6 +55,7 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.DisposableBean
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.event.EventListener
 import org.springframework.data.repository.findByIdOrNull
@@ -70,18 +81,37 @@ class LeiosActivityService(
     private val blockUtils: BlockUtils,
     private val jsonMapper: JsonMapper,
     private val webSocketTemplate: SimpMessagingTemplate,
-) : LeiosActivityChangeListener {
+) : LeiosActivityChangeListener,
+    DisposableBean {
     private val log = LoggerFactory.getLogger("LeiosActivityService")
     private val lastBroadcastNanos = ConcurrentHashMap<String, Long>()
-    private val backfillAttempted = AtomicBoolean(false)
+    private val backfillCompleted = AtomicBoolean(false)
+
+    private val broadcastJob = SupervisorJob()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val broadcastScope = CoroutineScope(broadcastJob + Dispatchers.IO.limitedParallelism(1))
+    private val pendingHashesByNetwork = ConcurrentHashMap<String, MutableSet<String>>()
+    private val pendingCaughtUpByNetwork = ConcurrentHashMap<String, Boolean>()
+    private val scheduledNetworks = ConcurrentHashMap.newKeySet<String>()
+
+    internal var clock: () -> Long = System::nanoTime
+    internal var broadcastDispatcher: (() -> Unit) -> Unit = { task ->
+        broadcastScope.launch { task() }
+    }
+
+    override fun destroy() {
+        broadcastJob.cancel()
+    }
 
     @EventListener(ApplicationReadyEvent::class)
     fun backfillOnStartup() {
-        if (!backfillAttempted.compareAndSet(false, true)) return
+        if (backfillCompleted.get()) return
         runCatching {
             val defaultNode = nodeRepository.findDefault() ?: return
             val networkKey = cardanoRepository.networkKey(defaultNode)
             val inserted = backfillFromRetainedInclusions(networkKey)
+            backfillCompleted.set(true)
             if (inserted > 0) {
                 log.info("Backfilled {} leios_block_activity row(s) for network {}", inserted, networkKey)
             }
@@ -92,146 +122,202 @@ class LeiosActivityService(
 
     fun backfillFromRetainedInclusions(networkKey: String): Int {
         if (!hasExposedDatabase()) return 0
-        return transaction {
-            val existingCount =
-                LeiosBlockActivityTable
-                    .select(LeiosBlockActivityTable.id)
-                    .where { LeiosBlockActivityTable.network eq networkKey }
-                    .limit(1)
-                    .count()
-            if (existingCount > 0L) return@transaction 0
 
-            val dijkstraInclusions =
-                ChainInclusionsTable
-                    .selectAll()
-                    .where {
-                        (ChainInclusionsTable.network eq networkKey) and
-                            (ChainInclusionsTable.era eq QueryTip.ERA_DIJKSTRA) and
-                            ChainInclusionsTable.adopted and
-                            ChainInclusionsTable.complete
-                    }.orderBy(ChainInclusionsTable.slot to SortOrder.ASC, ChainInclusionsTable.id to SortOrder.ASC)
-                    .toList()
-            if (dijkstraInclusions.isEmpty()) return@transaction 0
+        var lastSlot: BigDecimal? = null
+        var lastId: Long? = null
+        var totalInserted = 0
 
-            val inclusionIds = dijkstraInclusions.map { it[ChainInclusionsTable.id].value }
-            val announcementsByInclusion =
-                LeiosAnnouncementsTable
-                    .selectAll()
-                    .where { LeiosAnnouncementsTable.inclusion inList inclusionIds }
-                    .associateBy { it[LeiosAnnouncementsTable.inclusion] }
-            val certificationsByInclusion =
-                LeiosCertificationsTable
-                    .selectAll()
-                    .where { LeiosCertificationsTable.inclusion inList inclusionIds }
-                    .associateBy { it[LeiosCertificationsTable.inclusion] }
-            if (announcementsByInclusion.isEmpty() && certificationsByInclusion.isEmpty()) return@transaction 0
+        while (true) {
+            var chunkLastSlot: BigDecimal? = null
+            var chunkLastId: Long? = null
+            var chunkEmpty = false
 
-            val certIds = certificationsByInclusion.values.map { it[LeiosCertificationsTable.id].value }
-            val refsByCert =
-                if (certIds.isEmpty()) {
-                    emptyMap()
-                } else {
-                    LeiosContentReferencesTable
-                        .select(
-                            LeiosContentReferencesTable.certification,
-                            LeiosContentReferencesTable.size,
-                        ).where { LeiosContentReferencesTable.certification inList certIds }
-                        .groupBy { it[LeiosContentReferencesTable.certification] }
-                }
-            val directCountsByInclusion =
-                TransactionBatchesTable
-                    .select(TransactionBatchesTable.inclusion)
-                    .where {
-                        (TransactionBatchesTable.inclusion inList inclusionIds) and
-                            (TransactionBatchesTable.sourceKind eq "direct")
-                    }.groupingBy { it[TransactionBatchesTable.inclusion] }
-                    .eachCount()
+            val chunkInserted =
+                transaction {
+                    // Serialize with ChainIngestionCoordinator on the per-network sync-state row when present.
+                    SyncStatesTable
+                        .selectAll()
+                        .where { SyncStatesTable.network eq networkKey }
+                        .forUpdate()
+                        .forEach { _ -> }
 
-            var inserted = 0
-            for (row in dijkstraInclusions) {
-                val inclusionId = row[ChainInclusionsTable.id].value
-                val blockHash = row[ChainInclusionsTable.hash]
-                val previousHash = row[ChainInclusionsTable.previousHash]
-                val slot = row[ChainInclusionsTable.slot]
-                val height = row[ChainInclusionsTable.height]
-                val announcement = announcementsByInclusion[inclusionId]
-                val certification = certificationsByInclusion[inclusionId]
-                val certRefs = certification?.let { refsByCert[it[LeiosCertificationsTable.id].value].orEmpty() }.orEmpty()
-                val certTxCount = if (certification != null) certRefs.size else null
-                val certTxBytes = if (certification != null) certRefs.sumOf { it[LeiosContentReferencesTable.size].longValueExact() } else null
+                    val prevSlot = lastSlot
+                    val prevId = lastId
+                    val dijkstraInclusions =
+                        ChainInclusionsTable
+                            .selectAll()
+                            .where {
+                                val base =
+                                    (ChainInclusionsTable.network eq networkKey) and
+                                        (ChainInclusionsTable.era eq QueryTip.ERA_DIJKSTRA) and
+                                        ChainInclusionsTable.adopted and
+                                        ChainInclusionsTable.complete
+                                if (prevSlot != null && prevId != null) {
+                                    base and (
+                                        (ChainInclusionsTable.slot greater prevSlot) or
+                                            ((ChainInclusionsTable.slot eq prevSlot) and (ChainInclusionsTable.id greater prevId))
+                                    )
+                                } else {
+                                    base
+                                }
+                            }.orderBy(ChainInclusionsTable.slot to SortOrder.ASC, ChainInclusionsTable.id to SortOrder.ASC)
+                            .limit(BACKFILL_CHUNK_SIZE)
+                            .toList()
 
-                var certifiedProducerPoolId: String? = null
-                if (previousHash != null) {
-                    val prevRow =
+                    if (dijkstraInclusions.isEmpty()) {
+                        chunkEmpty = true
+                        return@transaction 0
+                    }
+
+                    val lastRow = dijkstraInclusions.last()
+                    chunkLastSlot = lastRow[ChainInclusionsTable.slot]
+                    chunkLastId = lastRow[ChainInclusionsTable.id].value
+
+                    val inclusionIds = dijkstraInclusions.map { it[ChainInclusionsTable.id].value }
+                    val announcementsByInclusion =
+                        LeiosAnnouncementsTable
+                            .selectAll()
+                            .where { LeiosAnnouncementsTable.inclusion inList inclusionIds }
+                            .associateBy { it[LeiosAnnouncementsTable.inclusion] }
+                    val certificationsByInclusion =
+                        LeiosCertificationsTable
+                            .selectAll()
+                            .where { LeiosCertificationsTable.inclusion inList inclusionIds }
+                            .associateBy { it[LeiosCertificationsTable.inclusion] }
+
+                    val certIds = certificationsByInclusion.values.map { it[LeiosCertificationsTable.id].value }
+                    val refsByCert =
+                        if (certIds.isEmpty()) {
+                            emptyMap()
+                        } else {
+                            LeiosContentReferencesTable
+                                .select(
+                                    LeiosContentReferencesTable.certification,
+                                    LeiosContentReferencesTable.size,
+                                ).where { LeiosContentReferencesTable.certification inList certIds }
+                                .groupBy { it[LeiosContentReferencesTable.certification] }
+                        }
+                    val directCountsByInclusion =
+                        TransactionBatchesTable
+                            .select(TransactionBatchesTable.inclusion)
+                            .where {
+                                (TransactionBatchesTable.inclusion inList inclusionIds) and
+                                    (TransactionBatchesTable.sourceKind eq "direct")
+                            }.groupingBy { it[TransactionBatchesTable.inclusion] }
+                            .eachCount()
+
+                    val chunkBlockHashes = dijkstraInclusions.map { it[ChainInclusionsTable.hash] }
+                    val existingHashes =
                         LeiosBlockActivityTable
-                            .select(
-                                LeiosBlockActivityTable.id,
-                                LeiosBlockActivityTable.poolId,
-                                LeiosBlockActivityTable.announcedEbHash,
-                            ).where {
+                            .select(LeiosBlockActivityTable.blockHash)
+                            .where {
                                 (LeiosBlockActivityTable.network eq networkKey) and
-                                    (LeiosBlockActivityTable.blockHash eq previousHash) and
-                                    LeiosBlockActivityTable.announcedEbHash.isNotNull()
-                            }.singleOrNull()
-                    if (prevRow != null) {
-                        val prevId = prevRow[LeiosBlockActivityTable.id].value
-                        val prevEbHash = prevRow[LeiosBlockActivityTable.announcedEbHash]
-                        if (certification != null && prevEbHash != null && prevEbHash.contentEquals(certification[LeiosCertificationsTable.announcementHash])) {
-                            certifiedProducerPoolId = prevRow[LeiosBlockActivityTable.poolId]
-                            LeiosBlockActivityTable.update({ LeiosBlockActivityTable.id eq prevId }) {
-                                it[announcedEbStatus] = "certified"
-                                it[announcedEbTxCount] = certTxCount
-                                it[announcedEbTxBytes] = certTxBytes
-                                it[certifiedByBlockHash] = blockHash
-                                it[certifiedAtSlot] = slot
-                            }
-                        } else if (certification == null) {
-                            LeiosBlockActivityTable.update({ LeiosBlockActivityTable.id eq prevId }) {
-                                it[announcedEbStatus] = "uncertified"
-                                it[announcedEbTxCount] = null
-                                it[announcedEbTxBytes] = null
-                                it[certifiedByBlockHash] = null
-                                it[certifiedAtSlot] = null
+                                    (LeiosBlockActivityTable.blockHash inList chunkBlockHashes)
+                            }.mapTo(mutableSetOf()) { it[LeiosBlockActivityTable.blockHash].toHexString() }
+
+                    var inserted = 0
+                    for (row in dijkstraInclusions) {
+                        val inclusionId = row[ChainInclusionsTable.id].value
+                        val blockHash = row[ChainInclusionsTable.hash]
+                        val blockHashHex = blockHash.toHexString()
+                        val previousHash = row[ChainInclusionsTable.previousHash]
+                        val slot = row[ChainInclusionsTable.slot]
+                        val height = row[ChainInclusionsTable.height]
+                        val announcement = announcementsByInclusion[inclusionId]
+                        val certification = certificationsByInclusion[inclusionId]
+                        val certRefs = certification?.let { refsByCert[it[LeiosCertificationsTable.id].value].orEmpty() }.orEmpty()
+                        val certTxCount = if (certification != null) certRefs.size else null
+                        val certTxBytes = if (certification != null) certRefs.sumOf { it[LeiosContentReferencesTable.size].longValueExact() } else null
+
+                        var certifiedProducerPoolId: String? = null
+                        if (previousHash != null) {
+                            val prevRow =
+                                LeiosBlockActivityTable
+                                    .select(
+                                        LeiosBlockActivityTable.id,
+                                        LeiosBlockActivityTable.poolId,
+                                        LeiosBlockActivityTable.announcedEbHash,
+                                        LeiosBlockActivityTable.announcedEbStatus,
+                                    ).where {
+                                        (LeiosBlockActivityTable.network eq networkKey) and
+                                            (LeiosBlockActivityTable.blockHash eq previousHash) and
+                                            LeiosBlockActivityTable.announcedEbHash.isNotNull()
+                                    }.singleOrNull()
+                            if (prevRow != null) {
+                                val prevId = prevRow[LeiosBlockActivityTable.id].value
+                                val prevEbHash = prevRow[LeiosBlockActivityTable.announcedEbHash]
+                                val prevStatus = prevRow[LeiosBlockActivityTable.announcedEbStatus]
+                                val matchesCert =
+                                    certification != null &&
+                                        prevEbHash != null &&
+                                        prevEbHash.contentEquals(certification[LeiosCertificationsTable.announcementHash])
+                                if (matchesCert) {
+                                    certifiedProducerPoolId = prevRow[LeiosBlockActivityTable.poolId]
+                                    if (prevStatus == "pending") {
+                                        LeiosBlockActivityTable.update({ LeiosBlockActivityTable.id eq prevId }) {
+                                            it[announcedEbStatus] = "certified"
+                                            it[announcedEbTxCount] = certTxCount
+                                            it[announcedEbTxBytes] = certTxBytes
+                                            it[certifiedByBlockHash] = blockHash
+                                            it[certifiedAtSlot] = slot
+                                        }
+                                    }
+                                } else if (certification == null && prevStatus == "pending") {
+                                    LeiosBlockActivityTable.update({ LeiosBlockActivityTable.id eq prevId }) {
+                                        it[announcedEbStatus] = "uncertified"
+                                        it[announcedEbTxCount] = null
+                                        it[announcedEbTxBytes] = null
+                                        it[certifiedByBlockHash] = null
+                                        it[certifiedAtSlot] = null
+                                    }
+                                }
                             }
                         }
+
+                        if ((announcement != null || certification != null) && blockHashHex !in existingHashes) {
+                            val rawHeader = row[ChainInclusionsTable.header]
+                            val poolId =
+                                if (rawHeader.isNotEmpty()) {
+                                    runCatching {
+                                        Blake2b.hash224(DijkstraBlockDecoder.decodeHeader(rawHeader).issuerVkey).toHexString()
+                                    }.getOrNull()
+                                } else {
+                                    null
+                                } ?: runCatching {
+                                    chainRepository.findBySlot(slot.longValueExact())?.poolId
+                                }.getOrNull().orEmpty()
+
+                            LeiosBlockActivityTable.insert {
+                                it[network] = networkKey
+                                it[LeiosBlockActivityTable.blockHash] = blockHash
+                                it[LeiosBlockActivityTable.previousHash] = previousHash
+                                it[LeiosBlockActivityTable.slot] = slot
+                                it[LeiosBlockActivityTable.height] = height
+                                it[LeiosBlockActivityTable.poolId] = poolId
+                                it[announcedEbHash] = announcement?.get(LeiosAnnouncementsTable.hash)
+                                it[announcedEbSize] = announcement?.get(LeiosAnnouncementsTable.size)?.longValueExact()
+                                it[announcedEbStatus] = if (announcement != null) "pending" else null
+                                it[certifiedEbHash] = certification?.get(LeiosCertificationsTable.announcementHash)
+                                it[certifiedEbTxCount] = certTxCount
+                                it[certifiedEbTxBytes] = certTxBytes
+                                it[certifiedEbProducerPoolId] = certifiedProducerPoolId
+                                it[directTxCount] = directCountsByInclusion[inclusionId] ?: 0
+                                it[endorsedTxCount] = certTxCount ?: 0
+                            }
+                            existingHashes.add(blockHashHex)
+                            inserted++
+                        }
                     }
+                    inserted
                 }
 
-                if (announcement != null || certification != null) {
-                    val rawHeader = row[ChainInclusionsTable.header]
-                    val poolId =
-                        if (rawHeader.isNotEmpty()) {
-                            runCatching {
-                                Blake2b.hash224(DijkstraBlockDecoder.decodeHeader(rawHeader).issuerVkey).toHexString()
-                            }.getOrNull()
-                        } else {
-                            null
-                        } ?: runCatching {
-                            chainRepository.findBySlot(slot.longValueExact())?.poolId
-                        }.getOrNull().orEmpty()
-
-                    LeiosBlockActivityTable.insert {
-                        it[network] = networkKey
-                        it[LeiosBlockActivityTable.blockHash] = blockHash
-                        it[LeiosBlockActivityTable.previousHash] = previousHash
-                        it[LeiosBlockActivityTable.slot] = slot
-                        it[LeiosBlockActivityTable.height] = height
-                        it[LeiosBlockActivityTable.poolId] = poolId
-                        it[announcedEbHash] = announcement?.get(LeiosAnnouncementsTable.hash)
-                        it[announcedEbSize] = announcement?.get(LeiosAnnouncementsTable.size)?.longValueExact()
-                        it[announcedEbStatus] = if (announcement != null) "pending" else null
-                        it[certifiedEbHash] = certification?.get(LeiosCertificationsTable.announcementHash)
-                        it[certifiedEbTxCount] = certTxCount
-                        it[certifiedEbTxBytes] = certTxBytes
-                        it[certifiedEbProducerPoolId] = certifiedProducerPoolId
-                        it[directTxCount] = directCountsByInclusion[inclusionId] ?: 0
-                        it[endorsedTxCount] = certTxCount ?: 0
-                    }
-                    inserted++
-                }
-            }
-            inserted
+            totalInserted += chunkInserted
+            if (chunkEmpty) break
+            lastSlot = chunkLastSlot
+            lastId = chunkLastId
         }
+
+        return totalInserted
     }
 
     override fun onActivityChanged(
@@ -240,43 +326,82 @@ class LeiosActivityService(
         caughtUp: Boolean,
     ) {
         if (touchedBlockHashes.isEmpty()) return
-        val defaultNode = runCatching { nodeRepository.findDefault() }.getOrNull() ?: return
-        val defaultNetworkKey = runCatching { cardanoRepository.networkKey(defaultNode) }.getOrNull() ?: return
-        if (defaultNetworkKey != networkKey) return
 
-        // Re-emit any updated pool blocks so Blocks.vue updates EB status (e.g. pending -> certified) live.
-        runCatching {
-            val metadataByHash = loadMetadataByHashes(networkKey, touchedBlockHashes)
-            if (metadataByHash.isNotEmpty()) {
-                val matchingBlocks = blockRepository.findByHashIn(touchedBlockHashes)
-                matchingBlocks.forEach { block ->
-                    val meta = metadataByHash[block.hash.lowercase()]
-                    if (meta != null) {
-                        webSocketTemplate.convertAndSend(
-                            "/topic/messages",
-                            SocketResponse.Success(type = "block", data = BlockView.from(block, meta)),
-                        )
-                    }
-                }
+        val pendingHashes = pendingHashesByNetwork.computeIfAbsent(networkKey) { ConcurrentHashMap.newKeySet() }
+        if (pendingHashes.size < MAX_PENDING_TOUCHED_HASHES) {
+            for (hash in touchedBlockHashes) {
+                if (pendingHashes.size >= MAX_PENDING_TOUCHED_HASHES) break
+                pendingHashes.add(hash)
             }
-        }.onFailure { e ->
-            log.debug("Skipping live block enrichment push", e)
+        }
+        if (caughtUp) {
+            pendingCaughtUpByNetwork[networkKey] = true
         }
 
-        val now = System.nanoTime()
+        val now = clock()
         val last = lastBroadcastNanos[networkKey]
         if (!caughtUp && last != null && now - last < BROADCAST_THROTTLE_NANOS) {
             return
         }
-        lastBroadcastNanos[networkKey] = now
-        runCatching {
-            val snapshot = snapshot()
-            webSocketTemplate.convertAndSend(
-                "/topic/messages",
-                SocketResponse.Success(type = "leios_activity", data = snapshot),
-            )
-        }.onFailure { e ->
-            log.debug("Skipping live leios_activity broadcast", e)
+
+        if (scheduledNetworks.add(networkKey)) {
+            broadcastDispatcher {
+                drainAndBroadcast(networkKey)
+            }
+        }
+    }
+
+    private fun drainAndBroadcast(networkKey: String) {
+        try {
+            val drainedHashes = pendingHashesByNetwork.remove(networkKey)?.toList().orEmpty()
+            val wasCaughtUp = pendingCaughtUpByNetwork.remove(networkKey) == true
+            scheduledNetworks.remove(networkKey)
+
+            if (drainedHashes.isEmpty() && !wasCaughtUp) return
+
+            val defaultNode = runCatching { nodeRepository.findDefault() }.getOrNull() ?: return
+            val defaultNetworkKey = runCatching { cardanoRepository.networkKey(defaultNode) }.getOrNull() ?: return
+            if (defaultNetworkKey != networkKey) return
+
+            if (drainedHashes.isNotEmpty()) {
+                // Re-emit any updated pool blocks so Blocks.vue updates EB status (e.g. pending -> certified) live.
+                runCatching {
+                    val metadataByHash = loadMetadataByHashes(networkKey, drainedHashes)
+                    if (metadataByHash.isNotEmpty()) {
+                        val matchingBlocks = blockRepository.findByHashIn(drainedHashes)
+                        matchingBlocks.forEach { block ->
+                            val meta = metadataByHash[block.hash.lowercase()]
+                            if (meta != null) {
+                                webSocketTemplate.convertAndSend(
+                                    "/topic/messages",
+                                    SocketResponse.Success(type = "block", data = BlockView.from(block, meta)),
+                                )
+                            }
+                        }
+                    }
+                }.onFailure { e ->
+                    log.debug("Skipping live block enrichment push", e)
+                }
+            }
+
+            lastBroadcastNanos[networkKey] = clock()
+            runCatching {
+                val snapshot = snapshot()
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "leios_activity", data = snapshot),
+                )
+            }.onFailure { e ->
+                log.debug("Skipping live leios_activity broadcast", e)
+            }
+        } finally {
+            scheduledNetworks.remove(networkKey)
+            // If a caught-up update arrived while we were draining, flush once more so tip state is never dropped.
+            if (pendingCaughtUpByNetwork[networkKey] == true && scheduledNetworks.add(networkKey)) {
+                broadcastDispatcher {
+                    drainAndBroadcast(networkKey)
+                }
+            }
         }
     }
 
@@ -322,11 +447,51 @@ class LeiosActivityService(
 
         val genesisPair = resolveGenesisPair(defaultNode)
         val poolNamesByHash = managedPoolNamesByHash(networkKey)
+        val myPoolIds = poolNamesByHash.keys
 
-        val rows =
-            transaction {
-                if (requestedEpoch != null && genesisPair != null) {
-                    val (startSlot, endSlot) = epochSlotBounds(genesisPair.first, genesisPair.second, requestedEpoch)
+        return transaction {
+            val (minSlot, maxSlot) = querySlotBounds(networkKey)
+            val availableEpochs =
+                if (genesisPair != null && minSlot != null && maxSlot != null) {
+                    val minEpoch = blockUtils.getEpochAndSlot(genesisPair.first, genesisPair.second, minSlot).first
+                    val maxEpoch = blockUtils.getEpochAndSlot(genesisPair.first, genesisPair.second, maxSlot).first
+                    if (minEpoch >= 0L && maxEpoch >= minEpoch) {
+                        (maxEpoch downTo minEpoch).take(MAX_AVAILABLE_EPOCHS)
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+
+            val summaryEpoch =
+                requestedEpoch
+                    ?: availableEpochs.firstOrNull()
+                    ?: genesisPair?.let { (byron, shelley) -> runCatching { blockUtils.getEpoch(byron, shelley) }.getOrNull() }
+
+            val summaryBounds =
+                if (summaryEpoch != null && genesisPair != null) {
+                    epochSlotBounds(genesisPair.first, genesisPair.second, summaryEpoch)
+                } else {
+                    null to null
+                }
+
+            val (myPoolsSummary, networkSummary) =
+                if (summaryEpoch != null && genesisPair != null && (summaryBounds.first == null || summaryBounds.second == null)) {
+                    LeiosActivityScopeSummary() to LeiosActivityScopeSummary()
+                } else {
+                    queryEpochAggregates(
+                        networkKey = networkKey,
+                        startSlot = summaryBounds.first,
+                        endSlot = summaryBounds.second,
+                        myPoolIds = myPoolIds,
+                    )
+                }
+
+            val recentRows =
+                if (requestedEpoch != null) {
+                    val startSlot = summaryBounds.first
+                    val endSlot = summaryBounds.second
                     if (startSlot != null && endSlot != null) {
                         LeiosBlockActivityTable
                             .selectAll()
@@ -335,7 +500,7 @@ class LeiosActivityService(
                                     (LeiosBlockActivityTable.slot greaterEq startSlot.toBigDecimal()) and
                                     (LeiosBlockActivityTable.slot less endSlot.toBigDecimal())
                             }.orderBy(LeiosBlockActivityTable.slot to SortOrder.DESC, LeiosBlockActivityTable.id to SortOrder.DESC)
-                            .limit(MAX_SUMMARY_ROWS)
+                            .limit(MAX_RECENT_ENTRIES)
                             .toList()
                     } else {
                         emptyList()
@@ -345,62 +510,182 @@ class LeiosActivityService(
                         .selectAll()
                         .where { LeiosBlockActivityTable.network eq networkKey }
                         .orderBy(LeiosBlockActivityTable.slot to SortOrder.DESC, LeiosBlockActivityTable.id to SortOrder.DESC)
-                        .limit(MAX_SUMMARY_ROWS)
+                        .limit(MAX_RECENT_ENTRIES)
                         .toList()
                 }
-            }
 
-        val entries =
-            rows.map { row ->
-                val slot = row[LeiosBlockActivityTable.slot].longValueExact()
-                val (epoch, slotInEpoch) =
-                    genesisPair?.let { (byron, shelley) ->
-                        blockUtils.getEpochAndSlot(byron, shelley, slot)
-                    } ?: (-1L to -1L)
-                val timestamp =
-                    genesisPair
-                        ?.let { (byron, shelley) ->
-                            blockUtils.slotToTimestamp(byron, shelley, slot)
-                        }.orEmpty()
-                val normalizedPool = row[LeiosBlockActivityTable.poolId].lowercase()
-                val poolName = poolNamesByHash[normalizedPool]
-                LeiosActivityEntry(
-                    slot = slot,
-                    epoch = epoch,
-                    slotInEpoch = slotInEpoch,
-                    at = timestamp,
-                    height = row[LeiosBlockActivityTable.height].longValueExact(),
-                    blockHash = row[LeiosBlockActivityTable.blockHash].toHexString(),
-                    poolId = normalizedPool,
-                    poolName = poolName,
-                    isMine = poolName != null,
-                    leios = row.toBlockLeiosMetadata(),
+            val recentEntries =
+                recentRows.map { row ->
+                    val slot = row[LeiosBlockActivityTable.slot].longValueExact()
+                    val (epoch, slotInEpoch) =
+                        genesisPair?.let { (byron, shelley) ->
+                            blockUtils.getEpochAndSlot(byron, shelley, slot)
+                        } ?: (-1L to -1L)
+                    val timestamp =
+                        genesisPair
+                            ?.let { (byron, shelley) ->
+                                blockUtils.slotToTimestamp(byron, shelley, slot)
+                            }.orEmpty()
+                    val normalizedPool = row[LeiosBlockActivityTable.poolId].lowercase()
+                    val poolName = poolNamesByHash[normalizedPool]
+                    LeiosActivityEntry(
+                        slot = slot,
+                        epoch = epoch,
+                        slotInEpoch = slotInEpoch,
+                        at = timestamp,
+                        height = row[LeiosBlockActivityTable.height].longValueExact(),
+                        blockHash = row[LeiosBlockActivityTable.blockHash].toHexString(),
+                        poolId = normalizedPool,
+                        poolName = poolName,
+                        isMine = poolName != null,
+                        leios = row.toBlockLeiosMetadata(),
+                    )
+                }
+
+            LeiosActivitySnapshot(
+                requestId = requestId,
+                requestedEpoch = requestedEpoch,
+                networkKey = networkKey,
+                era = era,
+                availableEpochs = availableEpochs,
+                summary =
+                    LeiosActivitySummary(
+                        epoch = summaryEpoch,
+                        myPools = myPoolsSummary,
+                        network = networkSummary,
+                    ),
+                recent = recentEntries,
+            )
+        }
+    }
+
+    private fun querySlotBounds(networkKey: String): Pair<Long?, Long?> {
+        val connection = TransactionManager.current().connection.connection as Connection
+        val sql = "SELECT MIN(slot), MAX(slot) FROM leios_block_activity WHERE network_key = ?"
+        connection.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, networkKey)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) return null to null
+                val minVal = rs.getBigDecimal(1)?.longValueExact()
+                val maxVal = rs.getBigDecimal(2)?.longValueExact()
+                return minVal to maxVal
+            }
+        }
+    }
+
+    private fun queryEpochAggregates(
+        networkKey: String,
+        startSlot: Long?,
+        endSlot: Long?,
+        myPoolIds: Set<String>,
+    ): Pair<LeiosActivityScopeSummary, LeiosActivityScopeSummary> {
+        val connection = TransactionManager.current().connection.connection as Connection
+        val sql =
+            buildString {
+                append(
+                    """
+                    SELECT
+                        pool_id,
+                        SUM(CASE WHEN announced_eb_hash IS NOT NULL THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN announced_eb_hash IS NOT NULL AND announced_eb_status = 'certified' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN announced_eb_hash IS NOT NULL AND announced_eb_status = 'uncertified' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN announced_eb_hash IS NOT NULL AND (announced_eb_status IS NULL OR announced_eb_status NOT IN ('certified', 'uncertified')) THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN certified_eb_hash IS NOT NULL THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN certified_eb_hash IS NOT NULL THEN COALESCE(certified_eb_tx_count, endorsed_tx_count, 0) ELSE 0 END),
+                        SUM(COALESCE(direct_tx_count, 0)),
+                        SUM(CASE WHEN certified_eb_hash IS NOT NULL THEN COALESCE(certified_eb_tx_bytes, 0) ELSE 0 END)
+                    FROM leios_block_activity
+                    WHERE network_key = ?
+                    """.trimIndent(),
                 )
+                if (startSlot != null && endSlot != null) {
+                    append(" AND slot >= ? AND slot < ?")
+                }
+                append(" GROUP BY pool_id")
             }
 
-        val summaryEpoch =
-            requestedEpoch
-                ?: entries.firstOrNull { it.epoch >= 0L }?.epoch
-                ?: genesisPair?.let { (byron, shelley) -> runCatching { blockUtils.getEpoch(byron, shelley) }.getOrNull() }
-        val epochEntries =
-            if (summaryEpoch != null && summaryEpoch >= 0L) {
-                entries.filter { it.epoch == summaryEpoch }
-            } else {
-                entries
-            }
+        var netAnnounced = 0
+        var netCertified = 0
+        var netUncertified = 0
+        var netPending = 0
+        var netCertRbs = 0
+        var netEndorsedTxs = 0L
+        var netDirectTxs = 0L
+        var netEndorsedBytes = 0L
 
-        return LeiosActivitySnapshot(
-            requestId = requestId,
-            networkKey = networkKey,
-            era = era,
-            summary =
-                LeiosActivitySummary(
-                    epoch = summaryEpoch,
-                    myPools = summarize(epochEntries.filter { it.isMine }),
-                    network = summarize(epochEntries),
-                ),
-            recent = entries.take(MAX_RECENT_ENTRIES),
-        )
+        var myAnnounced = 0
+        var myCertified = 0
+        var myUncertified = 0
+        var myPending = 0
+        var myCertRbs = 0
+        var myEndorsedTxs = 0L
+        var myDirectTxs = 0L
+        var myEndorsedBytes = 0L
+
+        connection.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, networkKey)
+            if (startSlot != null && endSlot != null) {
+                stmt.setBigDecimal(2, BigDecimal.valueOf(startSlot))
+                stmt.setBigDecimal(3, BigDecimal.valueOf(endSlot))
+            }
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val poolId = rs.getString(1)?.lowercase().orEmpty()
+                    val announced = rs.getInt(2)
+                    val certified = rs.getInt(3)
+                    val uncertified = rs.getInt(4)
+                    val pending = rs.getInt(5)
+                    val certRbs = rs.getInt(6)
+                    val endorsedTxs = rs.getLong(7)
+                    val directTxs = rs.getLong(8)
+                    val endorsedBytes = rs.getLong(9)
+
+                    netAnnounced += announced
+                    netCertified += certified
+                    netUncertified += uncertified
+                    netPending += pending
+                    netCertRbs += certRbs
+                    netEndorsedTxs += endorsedTxs
+                    netDirectTxs += directTxs
+                    netEndorsedBytes += endorsedBytes
+
+                    if (poolId in myPoolIds) {
+                        myAnnounced += announced
+                        myCertified += certified
+                        myUncertified += uncertified
+                        myPending += pending
+                        myCertRbs += certRbs
+                        myEndorsedTxs += endorsedTxs
+                        myDirectTxs += directTxs
+                        myEndorsedBytes += endorsedBytes
+                    }
+                }
+            }
+        }
+
+        val mySummary =
+            LeiosActivityScopeSummary(
+                announcedEbs = myAnnounced,
+                certifiedEbs = myCertified,
+                uncertifiedEbs = myUncertified,
+                pendingEbs = myPending,
+                certRbs = myCertRbs,
+                endorsedTxs = myEndorsedTxs,
+                directTxs = myDirectTxs,
+                endorsedBytes = myEndorsedBytes,
+            )
+        val networkSummary =
+            LeiosActivityScopeSummary(
+                announcedEbs = netAnnounced,
+                certifiedEbs = netCertified,
+                uncertifiedEbs = netUncertified,
+                pendingEbs = netPending,
+                certRbs = netCertRbs,
+                endorsedTxs = netEndorsedTxs,
+                directTxs = netDirectTxs,
+                endorsedBytes = netEndorsedBytes,
+            )
+        return mySummary to networkSummary
     }
 
     private fun loadMetadataByHashes(
@@ -463,46 +748,6 @@ class LeiosActivityService(
         return startSlot to (startSlot + shelley.epochLength)
     }
 
-    private fun summarize(entries: List<LeiosActivityEntry>): LeiosActivityScopeSummary {
-        var announced = 0
-        var certified = 0
-        var uncertified = 0
-        var pending = 0
-        var certRbs = 0
-        var endorsedTxs = 0L
-        var directTxs = 0L
-        var endorsedBytes = 0L
-
-        for (entry in entries) {
-            val l = entry.leios
-            if (l.announcedEbHash != null) {
-                announced++
-                when (l.announcedEbStatus) {
-                    "certified" -> certified++
-                    "uncertified" -> uncertified++
-                    else -> pending++
-                }
-            }
-            if (l.certifiedEbHash != null) {
-                certRbs++
-                endorsedTxs += (l.certifiedEbTxCount ?: l.endorsedTxCount).toLong()
-                endorsedBytes += l.certifiedEbTxBytes ?: 0L
-            }
-            directTxs += l.directTxCount.toLong()
-        }
-
-        return LeiosActivityScopeSummary(
-            announcedEbs = announced,
-            certifiedEbs = certified,
-            uncertifiedEbs = uncertified,
-            pendingEbs = pending,
-            certRbs = certRbs,
-            endorsedTxs = endorsedTxs,
-            directTxs = directTxs,
-            endorsedBytes = endorsedBytes,
-        )
-    }
-
     private fun emptySnapshot(
         requestId: String?,
         networkKey: String?,
@@ -511,8 +756,10 @@ class LeiosActivityService(
     ): LeiosActivitySnapshot =
         LeiosActivitySnapshot(
             requestId = requestId,
+            requestedEpoch = epoch,
             networkKey = networkKey,
             era = era,
+            availableEpochs = emptyList(),
             summary =
                 LeiosActivitySummary(
                     epoch = epoch,
@@ -522,7 +769,10 @@ class LeiosActivityService(
             recent = emptyList(),
         )
 
-    private fun hasExposedDatabase(): Boolean = runCatching { TransactionManager.defaultDatabase != null }.getOrDefault(false)
+    private fun hasExposedDatabase(): Boolean =
+        runCatching {
+            TransactionManager.primaryDatabase != null || TransactionManager.defaultDatabase != null
+        }.getOrDefault(false)
 
     private fun ResultRow.toBlockLeiosMetadata(): BlockLeiosMetadata =
         BlockLeiosMetadata(
@@ -543,7 +793,9 @@ class LeiosActivityService(
 
     companion object {
         private const val MAX_RECENT_ENTRIES = 200
-        private const val MAX_SUMMARY_ROWS = 2_000
+        private const val MAX_AVAILABLE_EPOCHS = 64
+        private const val BACKFILL_CHUNK_SIZE = 500
+        private const val MAX_PENDING_TOUCHED_HASHES = 512
         private const val BROADCAST_THROTTLE_NANOS = 2_000_000_000L
         private val HEX_64_REGEX = Regex("[0-9a-f]{64}")
     }

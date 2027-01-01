@@ -8,6 +8,7 @@ import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.PoolKeyObservation
 import com.swiftmako.jormanager.entities.SocketResponse
+import com.swiftmako.jormanager.model.CardanoNodeConfig
 import com.swiftmako.jormanager.model.LeiosActivityRequest
 import com.swiftmako.jormanager.model.LeiosActivityScopeSummary
 import com.swiftmako.jormanager.model.LeiosActivitySnapshot
@@ -28,13 +29,15 @@ import java.time.Instant
 import java.util.Optional
 import org.junit.jupiter.api.Test
 import tools.jackson.databind.json.JsonMapper
+import tools.jackson.databind.node.ObjectNode
 
 class LeiosObservabilityBackendTest {
     private val jsonMapper = JsonMapper.builder().build()
     private val customizer = NodeConfigCustomizer()
+    private val migrationService = NodeConfigMigrationService()
 
     @Test
-    fun customizerEnablesLeiosKernelInfoTraceOptionsOnlyOnDijkstraCoreNodes() {
+    fun customizerEnables1201LeiosTraceOptionsOnlyOnDijkstraCoreNodes() {
         val dijkstraTemplate =
             """
             {
@@ -49,7 +52,8 @@ class LeiosObservabilityBackendTest {
                 },
                 "HermodTracing": {
                   "TraceOptions": {
-                    "": { "severity": "Notice" }
+                    "": { "severity": "Notice" },
+                    "Forge.Loop": { "severity": "Silence" }
                   }
                 }
               }
@@ -83,9 +87,13 @@ class LeiosObservabilityBackendTest {
                 ),
             )
         val dijkstraCoreTraces = dijkstraCore.path("Configuration").path("HermodTracing").path("TraceOptions")
-        assertThat(dijkstraCoreTraces.path("Consensus.LeiosKernel.BlockForged").path("severity").asString()).isEqualTo("Info")
-        assertThat(dijkstraCoreTraces.path("Consensus.LeiosKernel.Voted").path("severity").asString()).isEqualTo("Info")
-        assertThat(dijkstraCoreTraces.path("Consensus.LeiosKernel.NotVoted").path("severity").asString()).isEqualTo("Info")
+        assertThat(dijkstraCoreTraces.path("Forge.Loop.ForgedEndorserBlock").path("severity").asString()).isEqualTo("Info")
+        assertThat(dijkstraCoreTraces.path("Forge.Loop.Certifying").path("severity").asString()).isEqualTo("Info")
+        assertThat(dijkstraCoreTraces.path("Leios.Voting.Voted").path("severity").asString()).isEqualTo("Info")
+        assertThat(dijkstraCoreTraces.path("Leios.Voting.NotVoted").path("severity").asString()).isEqualTo("Info")
+        assertThat(dijkstraCoreTraces.path("Leios.VoteState.Certified").path("severity").asString()).isEqualTo("Info")
+        assertThat(dijkstraCoreTraces.path("Leios.VoteState.QuorumMissed").path("severity").asString()).isEqualTo("Info")
+        assertThat(dijkstraCoreTraces.has("Consensus.LeiosKernel.Voted")).isFalse()
 
         val dijkstraRelay =
             jsonMapper.readTree(
@@ -95,7 +103,8 @@ class LeiosObservabilityBackendTest {
                 ),
             )
         val dijkstraRelayTraces = dijkstraRelay.path("Configuration").path("HermodTracing").path("TraceOptions")
-        assertThat(dijkstraRelayTraces.has("Consensus.LeiosKernel.Voted")).isFalse()
+        assertThat(dijkstraRelayTraces.has("Leios.Voting.Voted")).isFalse()
+        assertThat(dijkstraRelayTraces.has("Forge.Loop.ForgedEndorserBlock")).isFalse()
 
         val conwayCore =
             jsonMapper.readTree(
@@ -105,11 +114,98 @@ class LeiosObservabilityBackendTest {
                 ),
             )
         val conwayCoreTraces = conwayCore.path("Configuration").path("HermodTracing").path("TraceOptions")
-        assertThat(conwayCoreTraces.has("Consensus.LeiosKernel.Voted")).isFalse()
+        assertThat(conwayCoreTraces.has("Leios.Voting.Voted")).isFalse()
+        assertThat(conwayCoreTraces.has("Forge.Loop.ForgedEndorserBlock")).isFalse()
     }
 
     @Test
-    fun leiosControllerIncludesLiveTelemetryTracingConfigHintAndServesActivityEndpoint() {
+    fun migrationPreservesOperatorSetLeiosTraceOptionsOnRelayNodes() {
+        val relayCurrentConfig =
+            """
+            {
+              "SchemaVersion": 5,
+              "Configuration": {
+                "Protocol": {
+                  "ByronGenesisFile": "byron.json",
+                  "ShelleyGenesisFile": "shelley.json",
+                  "AlonzoGenesisFile": "alonzo.json",
+                  "ConwayGenesisFile": "conway.json",
+                  "DijkstraGenesisFile": "dijkstra.json"
+                },
+                "HermodTracing": {
+                  "TraceOptions": {
+                    "": { "severity": "Notice" },
+                    "Leios.Voting.Voted": { "severity": "Info" }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        val targetTemplate =
+            """
+            {
+              "SchemaVersion": 5,
+              "Configuration": {
+                "Protocol": {
+                  "ByronGenesisFile": "byron.json",
+                  "ShelleyGenesisFile": "shelley.json",
+                  "AlonzoGenesisFile": "alonzo.json",
+                  "ConwayGenesisFile": "conway.json",
+                  "DijkstraGenesisFile": "dijkstra.json"
+                },
+                "HermodTracing": {
+                  "TraceOptions": {
+                    "": { "severity": "Notice" }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+
+        val relayNode =
+            Node(
+                id = 20L,
+                hostId = 1L,
+                color = "#38bdf8",
+                type = "relay",
+                processorThreads = 2,
+                name = "relay-1",
+                listen = "0.0.0.0",
+                port = 3001,
+                promPort = 12798,
+                genesisByronFileId = 1L,
+                genesisShelleyFileId = 2L,
+                genesisAlonzoFileId = 3L,
+                genesisConwayFileId = 4L,
+                configFileId = 55L,
+                isDefault = false,
+            )
+        val currentTree = jsonMapper.readTree(relayCurrentConfig) as ObjectNode
+        val targetTree = jsonMapper.readTree(targetTemplate) as ObjectNode
+        val upstreamMatch =
+            UpstreamCatalogMatch(
+                networkName = "preview",
+                configFile = File(id = 99L, name = "preview-config.json", content = targetTemplate),
+                parsedConfig = CardanoNodeConfig.parse(targetTree),
+                configTree = targetTree,
+            )
+        val plan =
+            migrationService.planMigration(
+                node = relayNode,
+                currentTree = currentTree,
+                upstreamMatch = upstreamMatch,
+                companionFiles = emptyList(),
+            )
+        val traces = jsonMapper
+            .readTree(plan.proposedJson)
+            .path("Configuration")
+            .path("HermodTracing")
+            .path("TraceOptions")
+        assertThat(traces.path("Leios.Voting.Voted").path("severity").asString()).isEqualTo("Info")
+    }
+
+    @Test
+    fun leiosControllerEvaluatesHierarchical1201TracingConfigAndServesActivityEndpoint() {
         val hosts = mockk<HostRepository>()
         val nodes = mockk<NodeRepository>()
         val eras = mockk<CardanoRepository>()
@@ -191,14 +287,6 @@ class LeiosObservabilityBackendTest {
         every { installations.findByNodeIdAndHostIdOrderByObservedAtDesc(11L, 1L) } returns emptyList()
         every { installationService.detectBulkCredentials(host, childPool, producer) } returns true
         every { coordinator.status("164:2026:net") } returns mockk { every { lastCompletePoint } returns null }
-        every { files.findById(55L) } returns
-            Optional.of(
-                File(
-                    id = 55L,
-                    name = "config.json",
-                    content = """{"Configuration":{"HermodTracing":{"TraceOptions":{"":{"severity":"Notice"}}}}}""",
-                ),
-            )
 
         liveTelemetry.recordEvents(
             nodeId = 10L,
@@ -206,14 +294,13 @@ class LeiosObservabilityBackendTest {
             events =
                 listOf(
                     ForwardedLeiosEvent.Voted(
-                        namespace = "Consensus.LeiosKernel.Voted",
+                        namespace = "Leios.Voting.Voted",
                         timestamp = "2026-11-20T12:00:00Z",
                         hostname = "localhost",
                         slot = 420L,
                         rbHash = "aa",
                         ebHash = "bb",
-                        voterId = "v1",
-                        weight = 1L,
+                        seat = 1L,
                     ),
                 ),
         )
@@ -221,9 +308,16 @@ class LeiosObservabilityBackendTest {
         val expectedActivity =
             LeiosActivitySnapshot(
                 requestId = "req-act-1",
+                requestedEpoch = 5L,
                 networkKey = "164:2026:net",
                 era = "dijkstra",
-                summary = LeiosActivitySummary(epoch = 5L, myPools = LeiosActivityScopeSummary(announcedEbs = 1, certifiedEbs = 1), network = LeiosActivityScopeSummary(announcedEbs = 5, certifiedEbs = 4)),
+                availableEpochs = listOf(6L, 5L),
+                summary =
+                    LeiosActivitySummary(
+                        epoch = 5L,
+                        myPools = LeiosActivityScopeSummary(announcedEbs = 1, certifiedEbs = 1),
+                        network = LeiosActivityScopeSummary(announcedEbs = 5, certifiedEbs = 4),
+                    ),
                 recent = emptyList(),
             )
         every { activityService.snapshot("req-act-1", 5L) } returns expectedActivity
@@ -248,47 +342,62 @@ class LeiosObservabilityBackendTest {
                 jsonMapper = jsonMapper,
             )
 
-        val statusResponse =
-            controller.status(
-                LeiosController.StatusRequest(
-                    requestId = "req-status-1",
-                    target = LeiosController.Target(hostId = 1L, nodeId = 11L, poolId = "pool1child"),
-                ),
-            ) as SocketResponse.Success<LeiosController.Status>
-        assertThat(statusResponse.data.era).isEqualTo("dijkstra")
-        assertThat(statusResponse.data.leiosTracingConfigured).isFalse()
-        assertThat(statusResponse.data.liveTelemetry?.votesCast).isEqualTo(1L)
-        assertThat(statusResponse.data.liveTelemetry?.scopedToProducer).isTrue()
+        fun queryStatus(configJson: String): LeiosController.Status {
+            every { files.findById(55L) } returns Optional.of(File(id = 55L, name = "config.json", content = configJson))
+            val response =
+                controller.status(
+                    LeiosController.StatusRequest(
+                        requestId = "req-status",
+                        target = LeiosController.Target(hostId = 1L, nodeId = 11L, poolId = "pool1child"),
+                    ),
+                ) as SocketResponse.Success<LeiosController.Status>
+            return response.data
+        }
 
-        every { files.findById(55L) } returns
-            Optional.of(
-                File(
-                    id = 55L,
-                    name = "config.json",
-                    content =
-                        """
-                        {
-                          "Configuration": {
-                            "HermodTracing": {
-                              "TraceOptions": {
-                                "": { "severity": "Notice" },
-                                "Consensus.LeiosKernel.BlockForged": { "severity": "Info" },
-                                "Consensus.LeiosKernel.Voted": { "severity": "Info" }
-                              }
-                            }
-                          }
-                        }
-                        """.trimIndent(),
-                ),
+        // Case 1: Root Notice, no overrides -> false
+        val noticeOnly = queryStatus("""{"Configuration":{"HermodTracing":{"TraceOptions":{"":{"severity":"Notice"}}}}}""")
+        assertThat(noticeOnly.era).isEqualTo("dijkstra")
+        assertThat(noticeOnly.leiosTracingConfigured).isFalse()
+        assertThat(noticeOnly.liveTelemetry?.votesCast).isEqualTo(1L)
+        assertThat(noticeOnly.liveTelemetry?.scopedToProducer).isTrue()
+
+        // Case 2: Root Info, but Forge.Loop is Silence -> false (respects intermediate ancestor Silence!)
+        val silencedForgeLoop =
+            queryStatus(
+                """
+                {
+                  "Configuration": {
+                    "HermodTracing": {
+                      "TraceOptions": {
+                        "": { "severity": "Info" },
+                        "Forge.Loop": { "severity": "Silence" }
+                      }
+                    }
+                  }
+                }
+                """.trimIndent(),
             )
-        val configuredResponse =
-            controller.status(
-                LeiosController.StatusRequest(
-                    requestId = "req-status-2",
-                    target = LeiosController.Target(hostId = 1L, nodeId = 11L, poolId = "pool1child"),
-                ),
-            ) as SocketResponse.Success<LeiosController.Status>
-        assertThat(configuredResponse.data.leiosTracingConfigured).isTrue()
+        assertThat(silencedForgeLoop.leiosTracingConfigured).isFalse()
+
+        // Case 3: Parent Leios=Info + explicit Forge.Loop.ForgedEndorserBlock=Info overriding Forge.Loop=Silence -> true
+        val hierarchicalConfigured =
+            queryStatus(
+                """
+                {
+                  "Configuration": {
+                    "HermodTracing": {
+                      "TraceOptions": {
+                        "": { "severity": "Notice" },
+                        "Forge.Loop": { "severity": "Silence" },
+                        "Forge.Loop.ForgedEndorserBlock": { "severity": "Info" },
+                        "Leios": { "severity": "Info" }
+                      }
+                    }
+                  }
+                }
+                """.trimIndent(),
+            )
+        assertThat(hierarchicalConfigured.leiosTracingConfigured).isTrue()
 
         val activityResponse =
             controller.activity(LeiosActivityRequest(requestId = "req-act-1", epoch = 5L)) as SocketResponse.Success<LeiosActivitySnapshot>

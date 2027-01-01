@@ -7,10 +7,13 @@ import com.swiftmako.jormanager.entities.File
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
+import com.swiftmako.jormanager.model.BlockLeiosMetadata
+import com.swiftmako.jormanager.model.BlockView
 import com.swiftmako.jormanager.repositories.BlockRepository
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
+import com.swiftmako.jormanager.services.LeiosActivityService
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.swiftmako.jormanager.tracing.fixtures.TraceForwardFixtures
 import io.mockk.coEvery
@@ -110,7 +113,7 @@ class TracingBlockMessageSinkTest {
                     status = "completed",
                 )
             )
-            verify { webSocketTemplate.convertAndSend("/topic/messages", any<SocketResponse.Success<Block>>()) }
+            verify { webSocketTemplate.convertAndSend("/topic/messages", any<SocketResponse.Success<BlockView>>()) }
         }
 
     @Test
@@ -409,7 +412,7 @@ class TracingBlockMessageSinkTest {
                 TraceForwardMessage.TraceObjectsReply(
                     cborArray {
                         text(
-                            """{"ns":"Consensus.LeiosKernel.Voted","at":"2026-11-20T12:00:00Z","host":"core-a","data":{"slot":7403300,"weight":2}}""",
+                            """{"ns":"Leios.Voting.Voted","at":"2026-11-20T12:00:00Z","host":"core-a","data":{"kind":"Voted","slot":7403300,"seat":2,"ebHash":"aaaa","rbHash":"bbbb"}}""",
                         )
                     },
                 )
@@ -418,6 +421,52 @@ class TracingBlockMessageSinkTest {
             val snapshot = requireNotNull(liveTelemetry.snapshot(nodeId))
             assertThat(snapshot.votesCast).isEqualTo(1L)
             assertThat(snapshot.lastVoteSlot).isEqualTo(7_403_300L)
+        }
+
+    @Test
+    fun persistenceServiceEnrichesBroadcastBlockWithLeiosMetadataWhenAvailable() =
+        runBlocking {
+            val blockRepository = mockk<BlockRepository>()
+            val fileRepository = mockk<FileRepository>()
+            val blockUtils = mockk<BlockUtils>()
+            val webSocketTemplate = mockk<SimpMessagingTemplate>(relaxed = true)
+            val leiosActivityService = mockk<LeiosActivityService>()
+            val candidate =
+                Block(
+                    at = "2026-05-12T00:00:00Z",
+                    pool = "TICKR",
+                    host = "managed-host.example",
+                    slot = 7_403_221L,
+                    epoch = 490L,
+                    slotInEpoch = 321L,
+                    hash = "6dc4f778bf6ff15f8f3c7c3d98e6c6c8321df6e3e97e2cb7f1f1d6ca0b5c4abc",
+                    status = "completed",
+                )
+            val meta = BlockLeiosMetadata(announcedEbHash = "11223344", announcedEbStatus = "pending")
+            val enriched = BlockView.from(candidate, meta)
+
+            every { blockRepository.findBySlot(7_403_221L) } returns emptyList()
+            every { blockRepository.save(any()) } answers { firstArg() }
+            every { leiosActivityService.enrichBlock(candidate) } returns enriched
+
+            val service =
+                TracingBlockPersistenceService(
+                    blockRepository = blockRepository,
+                    fileRepository = fileRepository,
+                    webSocketTemplate = webSocketTemplate,
+                    blockUtils = blockUtils,
+                    jsonMapper = jsonMapper,
+                    leiosActivityService = leiosActivityService,
+                )
+
+            service.persistCandidateBlock(candidate)
+
+            verify(exactly = 1) {
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "block", data = enriched),
+                )
+            }
         }
 
     private fun adoptedBlockReply(): TraceForwardMessage.TraceObjectsReply =

@@ -30,7 +30,13 @@ class TraceForwardProtocol2Extractor {
     fun decodeLeiosEvents(reply: TraceForwardMessage.TraceObjectsReply): List<ForwardedLeiosEvent> = reply.traceObjectsJson().mapNotNull(::decodeLeiosEvent)
 
     fun decodeLeiosEvent(traceObjectJson: String): ForwardedLeiosEvent? {
-        if (!traceObjectJson.contains(LEIOS_KERNEL_PREFIX) && !traceObjectJson.contains(CERT_RB_WITHOUT_CANDIDATE_NAMESPACE)) {
+        if (!traceObjectJson.contains(LEIOS_VOTING_PREFIX) &&
+            !traceObjectJson.contains(LEIOS_VOTE_STATE_PREFIX) &&
+            !traceObjectJson.contains(LEIOS_DB_PREFIX) &&
+            !traceObjectJson.contains(FORGE_ENDORSER_BLOCK_NAMESPACE) &&
+            !traceObjectJson.contains(FORGE_CERTIFYING_NAMESPACE) &&
+            !traceObjectJson.contains(CERTIFIED_ENDORSER_BLOCK_FIELD)
+        ) {
             return null
         }
         val root = runCatching { leiosJsonMapper.readTree(traceObjectJson) }.getOrNull() ?: return null
@@ -42,100 +48,108 @@ class TraceForwardProtocol2Extractor {
         val data = root.path(DATA_FIELD)
 
         return when (ns) {
-            LEIOS_BLOCK_FORGED_NAMESPACE ->
-                ForwardedLeiosEvent.BlockForged(
+            FORGE_ENDORSER_BLOCK_NAMESPACE ->
+                ForwardedLeiosEvent.EndorserBlockForged(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    slot = data.extractSlot(),
-                    ebHash = data.extractEbHash(),
-                    ebSize = data.firstLong("ebSize", "ebBodySize", "size"),
-                    closureSize = data.firstLong("closureSize", "txClosureSize"),
+                    slot = data.firstLong("slot", "atSlot"),
+                    rbHash = data.firstText("rankingBlock", "rbHash"),
+                    ebHash = data.firstText("endorserBlock", "ebHash"),
+                    txCount = data.firstLong("references", "txCount"),
+                    ebSize = data.firstLong("size", "ebSize"),
+                    txReferencesSize = data.firstLong("txReferencesSize"),
                 )
 
-            LEIOS_BLOCK_ANNOUNCED_NAMESPACE ->
-                ForwardedLeiosEvent.BlockAnnounced(
+            FORGE_CERTIFYING_NAMESPACE ->
+                ForwardedLeiosEvent.CertifyingBlock(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    slot = data.extractSlot(),
-                    rbHash = data.extractRbHash(),
-                    ebHash = data.extractEbHash(),
+                    slot = data.firstLong("slot", "atSlot"),
+                    rbHash = data.firstText("announcingBlock", "rbHash"),
+                    ebHash = data.firstText("endorserBlock", "ebHash"),
                 )
 
-            LEIOS_VOTED_NAMESPACE ->
+            in FORGED_BLOCK_NAMESPACES -> {
+                val certifiedEb = data.firstText(CERTIFIED_ENDORSER_BLOCK_FIELD) ?: return null
+                ForwardedLeiosEvent.CertRbForged(
+                    namespace = ns,
+                    timestamp = timestamp,
+                    hostname = host,
+                    slot = data.firstLong("slot", "atSlot"),
+                    rbHash = data.firstText("block", "blockHash"),
+                    certifiedEbHash = certifiedEb,
+                )
+            }
+
+            LEIOS_VOTING_VOTED_NAMESPACE ->
                 ForwardedLeiosEvent.Voted(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    slot = data.extractSlot(),
-                    rbHash = data.extractRbHash(),
-                    ebHash = data.extractEbHash(),
-                    voterId = data.firstText("voterId") ?: data.path("vote").firstText("voterId"),
-                    weight = data.firstLong("weight", "tally") ?: data.path("vote").firstLong("weight"),
+                    slot = data.firstLong("slot", "atSlot"),
+                    rbHash = data.firstText("rbHash", "announcingBlock"),
+                    ebHash = data.firstText("ebHash", "endorserBlock"),
+                    seat = data.firstLong("seat"),
                 )
 
-            LEIOS_NOT_VOTED_NAMESPACE ->
+            LEIOS_VOTING_NOT_VOTED_NAMESPACE ->
                 ForwardedLeiosEvent.NotVoted(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    slot = data.extractSlot(),
-                    ebHash = data.extractEbHash(),
+                    slot = data.firstLong("slot", "atSlot"),
+                    ebHash = data.firstText("ebHash", "endorserBlock"),
                     reason = normalizeNotVotedReason(data),
                 )
 
-            LEIOS_BLOCK_CERTIFIED_NAMESPACE,
-            LEIOS_CERTIFIED_NAMESPACE,
-            LEIOS_CERTIFIED_AND_ANNOUNCED_NAMESPACE,
-            ->
-                ForwardedLeiosEvent.BlockCertified(
+            LEIOS_VOTE_STATE_CERTIFIED_NAMESPACE ->
+                ForwardedLeiosEvent.VoteStateCertified(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    slot = data.extractSlot(),
-                    rbHash = data.extractRbHash(),
-                    certifiedEbHash =
-                        data.path("certifiedPoint").firstText("hash", "ebHash")
-                            ?: data.firstText("certifiedEbHash", "ebHash")
-                            ?: data.path("ebPoint").firstText("hash", "ebHash"),
-                    announcedEbHash = data.path("announcedEbPoint").firstText("hash", "ebHash"),
+                    slot = data.firstLong("slot", "atSlot"),
+                    rbHash = data.firstText("rbHash"),
                 )
 
-            CERT_RB_WITHOUT_CANDIDATE_NAMESPACE ->
+            LEIOS_VOTE_STATE_QUORUM_MISSED_NAMESPACE ->
                 ForwardedLeiosEvent.WarningEvent(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    kind = "CertRbWithoutCandidate",
-                    slot = data.firstLong("blockSlot", "predecessorSlot", "slot"),
+                    kind = "QuorumMissed",
+                    slot = data.firstLong("slot", "atSlot"),
                     detail =
-                        data.firstText("msg", "reason", "detail")
-                            ?: buildList {
-                                data.firstLong("blockSlot")?.let { add("blockSlot=$it") }
-                                data.firstLong("predecessorSlot")?.let { add("predecessorSlot=$it") }
-                                data.firstLong("immutableTipSlot")?.let { add("immutableTipSlot=$it") }
-                            }.joinToString(", ").takeIf { it.isNotEmpty() },
+                        buildList {
+                            data.firstText("rbHash")?.let { add("rb=${it.take(8)}…") }
+                            data.firstLong("weight")?.let { add("weight=$it") }
+                        }.joinToString(", ").takeIf { it.isNotEmpty() } ?: "QuorumMissed",
                 )
 
-            LEIOS_BLOCK_POINT_MISSING_NAMESPACE ->
+            LEIOS_VOTE_STATE_AGGREGATION_FAILED_NAMESPACE ->
                 ForwardedLeiosEvent.WarningEvent(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    kind = "BlockPointMissing",
-                    slot = data.extractSlot(),
-                    detail = data.firstText("msg", "reason", "ebHash", "detail"),
+                    kind = "AggregationFailed",
+                    slot = data.firstLong("slot", "atSlot"),
+                    detail =
+                        data.firstText("reason", "error", "msg")
+                            ?: data.firstText("rbHash")?.let { "rb=${it.take(8)}…" }
+                            ?: "AggregationFailed",
                 )
 
-            LEIOS_DB_EXCEPTION_NAMESPACE ->
+            LEIOS_DB_WRITER_QUEUE_FULL_NAMESPACE,
+            LEIOS_DB_WRITE_ABANDONED_NAMESPACE,
+            ->
                 ForwardedLeiosEvent.WarningEvent(
                     namespace = ns,
                     timestamp = timestamp,
                     hostname = host,
-                    kind = "DbException",
-                    slot = data.extractSlot(),
-                    detail = data.firstText("exception", "error", "msg", "reason", "detail"),
+                    kind = "LeiosDbWarning",
+                    slot = data.firstLong("slot", "atSlot"),
+                    detail = data.firstText("reason", "msg", "kind") ?: ns.substringAfterLast('.'),
                 )
 
             else -> null
@@ -390,30 +404,31 @@ class TraceForwardProtocol2Extractor {
         const val ADDED_TO_CURRENT_CHAIN_KIND = "AddedToCurrentChain"
         const val CONNECTION_COUNTERS_NAMESPACE = "Net.ConnectionManager.Remote.ConnectionManagerCounters"
         const val CONNECTION_COUNTERS_KIND = "ConnectionManagerCounters"
-        const val LEIOS_KERNEL_PREFIX = "Consensus.LeiosKernel."
-        const val LEIOS_BLOCK_FORGED_NAMESPACE = "Consensus.LeiosKernel.BlockForged"
-        const val LEIOS_BLOCK_ANNOUNCED_NAMESPACE = "Consensus.LeiosKernel.BlockAnnounced"
-        const val LEIOS_VOTED_NAMESPACE = "Consensus.LeiosKernel.Voted"
-        const val LEIOS_NOT_VOTED_NAMESPACE = "Consensus.LeiosKernel.NotVoted"
-        const val LEIOS_BLOCK_CERTIFIED_NAMESPACE = "Consensus.LeiosKernel.BlockCertified"
-        const val LEIOS_CERTIFIED_NAMESPACE = "Consensus.LeiosKernel.Certified"
-        const val LEIOS_CERTIFIED_AND_ANNOUNCED_NAMESPACE = "Consensus.LeiosKernel.CertifiedAndAnnounced"
-        const val LEIOS_BLOCK_POINT_MISSING_NAMESPACE = "Consensus.LeiosKernel.BlockPointMissing"
-        const val LEIOS_DB_EXCEPTION_NAMESPACE = "Consensus.LeiosKernel.DbException"
-        const val CERT_RB_WITHOUT_CANDIDATE_NAMESPACE = "ChainDB.AddBlockEvent.AddBlockLeiosEvent.LeiosCertRbWithoutCandidate"
+        const val CERTIFIED_ENDORSER_BLOCK_FIELD = "certifiedEndorserBlock"
+        const val LEIOS_VOTING_PREFIX = "Leios.Voting."
+        const val LEIOS_VOTE_STATE_PREFIX = "Leios.VoteState."
+        const val LEIOS_DB_PREFIX = "LeiosDB."
+        const val FORGE_ENDORSER_BLOCK_NAMESPACE = "Forge.Loop.ForgedEndorserBlock"
+        const val FORGE_CERTIFYING_NAMESPACE = "Forge.Loop.Certifying"
+        const val LEIOS_VOTING_VOTED_NAMESPACE = "Leios.Voting.Voted"
+        const val LEIOS_VOTING_NOT_VOTED_NAMESPACE = "Leios.Voting.NotVoted"
+        const val LEIOS_VOTE_STATE_CERTIFIED_NAMESPACE = "Leios.VoteState.Certified"
+        const val LEIOS_VOTE_STATE_QUORUM_MISSED_NAMESPACE = "Leios.VoteState.QuorumMissed"
+        const val LEIOS_VOTE_STATE_AGGREGATION_FAILED_NAMESPACE = "Leios.VoteState.AggregationFailed"
+        const val LEIOS_DB_WRITER_QUEUE_FULL_NAMESPACE = "LeiosDB.WriterQueueFull"
+        const val LEIOS_DB_WRITE_ABANDONED_NAMESPACE = "LeiosDB.WriteAbandoned"
         val SUPPORTED_LEIOS_NAMESPACES =
             setOf(
-                LEIOS_BLOCK_FORGED_NAMESPACE,
-                LEIOS_BLOCK_ANNOUNCED_NAMESPACE,
-                LEIOS_VOTED_NAMESPACE,
-                LEIOS_NOT_VOTED_NAMESPACE,
-                LEIOS_BLOCK_CERTIFIED_NAMESPACE,
-                LEIOS_CERTIFIED_NAMESPACE,
-                LEIOS_CERTIFIED_AND_ANNOUNCED_NAMESPACE,
-                LEIOS_BLOCK_POINT_MISSING_NAMESPACE,
-                LEIOS_DB_EXCEPTION_NAMESPACE,
-                CERT_RB_WITHOUT_CANDIDATE_NAMESPACE,
-            )
+                FORGE_ENDORSER_BLOCK_NAMESPACE,
+                FORGE_CERTIFYING_NAMESPACE,
+                LEIOS_VOTING_VOTED_NAMESPACE,
+                LEIOS_VOTING_NOT_VOTED_NAMESPACE,
+                LEIOS_VOTE_STATE_CERTIFIED_NAMESPACE,
+                LEIOS_VOTE_STATE_QUORUM_MISSED_NAMESPACE,
+                LEIOS_VOTE_STATE_AGGREGATION_FAILED_NAMESPACE,
+                LEIOS_DB_WRITER_QUEUE_FULL_NAMESPACE,
+                LEIOS_DB_WRITE_ABANDONED_NAMESPACE,
+            ) + FORGED_BLOCK_NAMESPACES
     }
 }
 
@@ -446,25 +461,6 @@ private fun JsonNode.firstLong(vararg keys: String): Long? {
     return null
 }
 
-private fun JsonNode.extractSlot(): Long? =
-    firstLong("slot", "atSlot", "ebSlot", "blockSlot", "electionSlot")
-        ?: path("ebPoint").firstLong("slot", "slotNo")
-        ?: path("announcedEbPoint").firstLong("slot", "slotNo")
-        ?: path("certifiedPoint").firstLong("slot", "slotNo")
-        ?: path("vote").firstLong("slot", "atSlot")
-        ?: path("eb").firstLong("slot", "slotNo")
-
-private fun JsonNode.extractEbHash(): String? =
-    firstText("ebHash", "ebAnnouncementHash", "hash")
-        ?: path("ebPoint").firstText("hash", "ebHash", "blockHash")
-        ?: path("announcedEbPoint").firstText("hash", "ebHash", "blockHash")
-        ?: path("eb").firstText("ebHash", "hash")
-        ?: path("vote").firstText("ebHash")
-
-private fun JsonNode.extractRbHash(): String? =
-    firstText("rbHash", "announcingRbHash", "announcingRbHashBytes", "announcingRb", "announcingHash")
-        ?: path("vote").firstText("announcingRbHash", "rbHash")
-
 private fun normalizeNotVotedReason(data: JsonNode): String {
     val reasonNode = data.get("reason")
     val raw =
@@ -475,9 +471,14 @@ private fun normalizeNotVotedReason(data: JsonNode): String {
             else -> reasonNode.toString()
         }?.trim().orEmpty()
     if (raw.isEmpty()) return "unknown"
-    val colonIdx = raw.indexOf(':')
-    val head = if (colonIdx > 0) raw.substring(0, colonIdx).trim() else raw
-    return head.ifEmpty { "unknown" }
+    // cardano-node 12.0.1 emits Haskell Show strings like "Superseded 555123" or "AnnouncedLate 0.0123".
+    val constructor =
+        raw
+            .substringBefore(':')
+            .substringBefore(' ')
+            .substringBefore('(')
+            .trim()
+    return constructor.ifEmpty { "unknown" }
 }
 
 private fun tools.jackson.core.JsonParser.longValueOrNull(): Long? =

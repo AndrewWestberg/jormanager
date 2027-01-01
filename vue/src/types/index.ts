@@ -175,8 +175,10 @@ export interface LeiosActivityEntry {
 
 export interface LeiosActivitySnapshot {
   requestId?: string | null
+  requestedEpoch?: number | null
   networkKey?: string | null
   era?: string | null
+  availableEpochs?: number[]
   summary: LeiosActivitySummary
   recent: LeiosActivityEntry[]
 }
@@ -187,9 +189,6 @@ export interface NodeLeiosStats {
   dbCopiedEbs?: number | null
   dbEvictedEbs?: number | null
   dbWalBytes?: number | null
-  dbCopyErrors?: number | null
-  dbSweepErrors?: number | null
-  dbFillsRejected?: number | null
   dbWritesAbandoned?: number | null
   fetchBodyGoodBytes?: number | null
   fetchBodyExtraBytes?: number | null
@@ -200,13 +199,14 @@ export interface NodeLeiosStats {
   fetchTxsInvalidBytes?: number | null
   fetchTxsEvictedBytes?: number | null
   ebsForged?: number | null
-  ebsAnnounced?: number | null
-  ebsCertified?: number | null
+  certRbsForged?: number | null
   votesCast?: number | null
   votesSkipped?: number | null
+  quorumCertified?: number | null
+  quorumMissed?: number | null
+  aggregationFailures?: number | null
+  dbWarnings?: number | null
   lastVoteAt?: string | null
-  certRbWarnings?: number | null
-  dbExceptions?: number | null
 }
 
 export interface LeiosLiveEventView {
@@ -223,13 +223,14 @@ export interface LeiosNodeLiveTelemetry {
   nodeId: number
   nodeName?: string | null
   ebsForged: number
-  ebsAnnounced: number
-  ebsCertified: number
+  certRbsForged: number
   votesCast: number
   votesSkipped: number
   votesSkippedByReason: Record<string, number>
-  certRbWarnings: number
-  dbExceptions: number
+  quorumCertified: number
+  quorumMissed: number
+  aggregationFailures: number
+  dbWarnings: number
   lastEbForgedAt?: string | null
   lastEbForgedSlot?: number | null
   lastEbForgedHash?: string | null

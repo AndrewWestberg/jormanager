@@ -243,7 +243,17 @@ class NodeConfigMigrationService
 
             val snapshotSettings = extractSnapshotSettings(currentTree, currentParsed, unresolved, dropped)
             val forwarderSettings = extractForwarderSettings(currentTree)
-            val customTraceOverrides = extractCustomTraceOptions(currentTree, upstreamMatch.configTree, currentParsed, unresolved)
+            val isDijkstraCore =
+                node.type == "core" &&
+                    (upstreamMatch.parsedConfig.dijkstraGenesisFile != null || currentParsed.dijkstraGenesisFile != null)
+            val customTraceOverrides =
+                extractCustomTraceOptions(
+                    root = currentTree,
+                    upstreamTemplate = upstreamMatch.configTree,
+                    currentParsed = currentParsed,
+                    unresolved = unresolved,
+                    isDijkstraCore = isDijkstraCore,
+                )
 
             customizer.customize(
                 proposed,
@@ -2521,6 +2531,7 @@ class NodeConfigMigrationService
             upstreamTemplate: ObjectNode,
             currentParsed: ParsedNodeConfig,
             unresolved: MutableList<UnresolvedMigrationItem>,
+            isDijkstraCore: Boolean = false,
         ): Map<String, JsonNode> {
             val traceOptions =
                 root
@@ -2574,7 +2585,7 @@ class NodeConfigMigrationService
                 }
                 val quietSeverity =
                     NodeConfigCustomizer.DEFAULT_QUIET_TRACE_OPTIONS[ns]
-                        ?: NodeConfigCustomizer.DEFAULT_DIJKSTRA_CORE_TRACE_OPTIONS[ns]
+                        ?: if (isDijkstraCore) NodeConfigCustomizer.DEFAULT_DIJKSTRA_CORE_TRACE_OPTIONS[ns] else null
                 if (quietSeverity != null) {
                     val curSeverity = node.get("severity")?.takeIf { it.isString }?.asString()
                     val hasOnlySeverity = node.size() == 1 && curSeverity != null

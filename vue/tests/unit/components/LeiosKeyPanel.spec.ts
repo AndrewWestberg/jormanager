@@ -362,7 +362,7 @@ describe('direct key actions & workflow UX', () => {
     expect(wrapper.text()).not.toContain(fullNetworkKey)
   })
 
-  it('displays live participation counters, NotVoted reasons, producer scope note, and tracing hint', async () => {
+  it('displays 12.0.1 live participation counters, NotVoted reasons, producer scope note, and tracing hint', async () => {
     const { store, wrapper } = mountPanel()
     store.leiosStatus = {
       target: { nodeId: 1, hostId: 2, networkKey: 'test' },
@@ -379,7 +379,10 @@ describe('direct key actions & workflow UX', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="leios-live-participation"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="leios-tracing-hint"]').exists()).toBe(true)
+    const hint = wrapper.get('[data-testid="leios-tracing-hint"]').text()
+    expect(hint).toContain('Leios.Voting.*')
+    expect(hint).toContain('Forge.Loop.ForgedEndorserBlock')
+    expect(hint).not.toContain('Consensus.LeiosKernel')
 
     // Live telemetry broadcast updates panel and dismisses missing-tracing hint
     store.handleMessage({
@@ -388,16 +391,17 @@ describe('direct key actions & workflow UX', () => {
         nodeId: 1,
         nodeName: 'pool',
         ebsForged: 3,
-        ebsAnnounced: 3,
-        ebsCertified: 2,
+        certRbsForged: 2,
         votesCast: 19,
         votesSkipped: 4,
-        votesSkippedByReason: { notOnCommittee: 3, tooLate: 1 },
-        certRbWarnings: 1,
-        dbExceptions: 0,
+        votesSkippedByReason: { NotOnCommittee: 3, Superseded: 1 },
+        quorumCertified: 12,
+        quorumMissed: 1,
+        aggregationFailures: 0,
+        dbWarnings: 0,
         lastVoteSlot: 987654,
         lastEbForgedSlot: 987600,
-        lastWarningDetail: 'blockSlot=987655',
+        lastWarningDetail: 'weight=12',
         scopedToProducer: true,
         recentEvents: []
       }
@@ -408,9 +412,9 @@ describe('direct key actions & workflow UX', () => {
     const section = wrapper.get('[data-testid="leios-live-participation"]')
     expect(section.text()).toContain('19')
     expect(section.text()).toContain('987,654')
-    expect(section.text()).toContain('notOnCommittee: 3, tooLate: 1')
-    expect(section.text()).toContain('3 / 3')
-    expect(section.text()).toContain('blockSlot=987655')
+    expect(section.text()).toContain('NotOnCommittee: 3, Superseded: 1')
+    expect(section.text()).toContain('3 / 2')
+    expect(section.text()).toContain('weight=12')
     expect(wrapper.get('[data-testid="leios-producer-scope-note"]').text()).toContain('Reported by producer pool')
   })
 })

@@ -310,6 +310,7 @@ describe('Blocks.vue block schedule authorization', () => {
     store.leiosActivity = {
       networkKey: '164:2026:abc',
       era: 'dijkstra',
+      availableEpochs: [512, 511],
       summary: {
         epoch: 512,
         myPools: { announcedEbs: 2, certifiedEbs: 1, uncertifiedEbs: 1, pendingEbs: 0, certRbs: 1, endorsedTxs: 118, directTxs: 6, endorsedBytes: 51200 },
@@ -353,15 +354,65 @@ describe('Blocks.vue block schedule authorization', () => {
     expect(wrapper.get('[data-testid="blocks-eb-inline-summary"]').text()).toContain('1/2 EBs certified')
 
     // Switch to Endorsed Blocks tab and verify My Pools vs All Network filtering
+    const sendSpy = vi.spyOn(store, 'sendMessage')
+    sendSpy.mockClear()
     await wrapper.get('[data-testid="blocks-tab-endorsed"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="blocks-endorsed-panel"]').exists()).toBe(true)
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.find('tbody').text()).toContain('TICKR')
+    // Switching tabs does not leak Schedule epoch filter into global /leios/activity
+    expect(sendSpy).not.toHaveBeenCalled()
 
     await wrapper.get('[data-testid="endorsed-scope-all"]').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
     expect(wrapper.get('[data-testid="endorsed-summary-strip"]').text()).toContain('90.0%')
+
+    // Option 9B: Endorsed tab Epoch dropdown requests isolated leiosEpochActivity without mutating global leiosActivity
+    const epochSelect = wrapper.get('[data-testid="endorsed-epoch-select"]')
+    await epochSelect.setValue('511')
+    await flushPromises()
+    expect(store.leiosEpochActivityRequestId).toBeTruthy()
+    expect(sendSpy).toHaveBeenCalledWith('/jormanager/leios/activity', {
+      requestId: store.leiosEpochActivityRequestId,
+      epoch: 511
+    })
+
+    store.handleMessage({
+      type: 'leios_activity',
+      data: {
+        requestId: store.leiosEpochActivityRequestId,
+        requestedEpoch: 511,
+        networkKey: '164:2026:abc',
+        era: 'dijkstra',
+        availableEpochs: [512, 511],
+        summary: {
+          epoch: 511,
+          myPools: { announcedEbs: 1, certifiedEbs: 1, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 1, endorsedTxs: 55, directTxs: 2, endorsedBytes: 12000 },
+          network: { announcedEbs: 4, certifiedEbs: 4, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 4, endorsedTxs: 200, directTxs: 10, endorsedBytes: 64000 }
+        },
+        recent: [
+          {
+            slot: 9500100,
+            epoch: 511,
+            slotInEpoch: 100,
+            at: '2026-12-01T00:00:00Z',
+            height: 400,
+            blockHash: '5110000011112222',
+            poolId: 'poolhash1',
+            poolName: 'TICKR',
+            isMine: true,
+            leios: { announcedEbHash: 'eb51100011112222', announcedEbStatus: 'certified', announcedEbTxCount: 55, announcedEbTxBytes: 12000 }
+          }
+        ]
+      }
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="endorsed-summary-strip"]').text()).toContain('Epoch 511')
+    expect(wrapper.get('[data-testid="endorsed-summary-strip"]').text()).toContain('100.0%')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    // Global leiosActivity remains untouched on Epoch 512 for Dashboard / other tabs
+    expect(store.leiosActivity?.summary.epoch).toBe(512)
   })
 })

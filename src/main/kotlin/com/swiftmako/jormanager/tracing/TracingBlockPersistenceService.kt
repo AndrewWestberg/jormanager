@@ -5,10 +5,12 @@ import com.swiftmako.jormanager.entities.Block
 import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
+import com.swiftmako.jormanager.model.BlockView
 import com.swiftmako.jormanager.model.GenesisByron
 import com.swiftmako.jormanager.model.GenesisShelley
 import com.swiftmako.jormanager.repositories.BlockRepository
 import com.swiftmako.jormanager.repositories.FileRepository
+import com.swiftmako.jormanager.services.LeiosActivityService
 import org.slf4j.LoggerFactory
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.messaging.simp.SimpMessagingTemplate
@@ -24,6 +26,7 @@ class TracingBlockPersistenceService(
     private val webSocketTemplate: SimpMessagingTemplate,
     private val blockUtils: BlockUtils,
     private val jsonMapper: JsonMapper,
+    private val leiosActivityService: LeiosActivityService? = null,
 ) {
     private val log = LoggerFactory.getLogger("TracingBlockPersistenceService")
     private val persistenceMutex = Mutex()
@@ -83,9 +86,10 @@ class TracingBlockPersistenceService(
                 )
 
             log.info(savedBlock.toString())
+            val enrichedBlock = leiosActivityService?.enrichBlock(savedBlock) ?: BlockView.from(savedBlock)
             webSocketTemplate.convertAndSend(
                 "/topic/messages",
-                SocketResponse.Success(type = "block", data = savedBlock),
+                SocketResponse.Success(type = "block", data = enrichedBlock),
             )
             savedBlock
         }

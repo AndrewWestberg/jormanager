@@ -179,10 +179,7 @@ class TracingMetricDecoderTest {
                     "cardano.node.metrics.leiosDbCopiedEbs_counter" to TracingRawMetricValue.Counter(212L),
                     "cardano.node.metrics.leiosDbEvictedEbs_counter" to TracingRawMetricValue.Counter(3L),
                     "cardano.node.metrics.leiosDbWalBytes_int" to TracingRawMetricValue.IntGauge(65_536L),
-                    "cardano.node.metrics.leiosDbCopyErrors_counter" to TracingRawMetricValue.Counter(1L),
-                    "cardano.node.metrics.leiosDbSweepErrors_int" to TracingRawMetricValue.IntGauge(2L),
-                    "cardano.node.metrics.leiosDbFillsRejected_counter" to TracingRawMetricValue.Counter(0L),
-                    "cardano.node.metrics.leiosDbWritesAbandoned_counter" to TracingRawMetricValue.Counter(0L),
+                    "cardano.node.metrics.leiosDbWritesAbandoned_counter" to TracingRawMetricValue.Counter(2L),
                     "cardano.node.metrics.leiosFetchBodyGoodBytes_counter" to TracingRawMetricValue.Counter(128_000L),
                     "cardano.node.metrics.leiosFetchBodyExtraBytes_counter" to TracingRawMetricValue.Counter(1_024L),
                     "cardano.node.metrics.leiosFetchBodyInvalidBytes_counter" to TracingRawMetricValue.Counter(0L),
@@ -200,17 +197,20 @@ class TracingMetricDecoderTest {
         assertThat(snapshot.leios?.dbCopiedEbs).isEqualTo(212L)
         assertThat(snapshot.leios?.dbEvictedEbs).isEqualTo(3L)
         assertThat(snapshot.leios?.dbWalBytes).isEqualTo(65_536L)
-        assertThat(snapshot.leios?.dbCopyErrors).isEqualTo(1L)
-        assertThat(snapshot.leios?.dbSweepErrors).isEqualTo(2L)
+        assertThat(snapshot.leios?.dbWritesAbandoned).isEqualTo(2L)
         assertThat(snapshot.leios?.fetchBodyGoodBytes).isEqualTo(128_000L)
         assertThat(snapshot.leios?.fetchTxsGoodBytes).isEqualTo(512_000L)
 
         val nodeLeios = snapshot.toNodeStateMetrics(peers = 0, incomingPeers = 0)?.leios
         assertThat(nodeLeios).isNotNull()
         assertThat(nodeLeios?.dbImmutableEbs).isEqualTo(215L)
+        assertThat(nodeLeios?.dbWritesAbandoned).isEqualTo(2L)
         assertThat(nodeLeios?.fetchTxsEvictedBytes).isEqualTo(256L)
         assertThat(TracingMetricDecoder.DASHBOARD_REQUEST_NAMES).contains("cardano.node.metrics.leiosDbVolatileEbs_int")
         assertThat(TracingMetricDecoder.DASHBOARD_REQUEST_NAMES).contains("cardano.node.metrics.leiosFetchTxsGoodBytes_counter")
+        assertThat(TracingMetricDecoder.DASHBOARD_REQUEST_NAMES).doesNotContain("cardano.node.metrics.leiosDbCopyErrors_counter")
+        assertThat(TracingMetricDecoder.DASHBOARD_REQUEST_NAMES).doesNotContain("cardano.node.metrics.leiosDbSweepErrors_counter")
+        assertThat(TracingMetricDecoder.DASHBOARD_REQUEST_NAMES).doesNotContain("cardano.node.metrics.leiosDbFillsRejected_counter")
     }
 
     private fun fullMetricMap(): Map<String, TracingRawMetricValue> =

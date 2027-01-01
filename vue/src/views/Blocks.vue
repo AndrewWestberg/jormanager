@@ -385,40 +385,74 @@
         data-testid="blocks-endorsed-panel"
       >
         <div class="jm-blocks-toolbar">
-          <div
-            class="jm-chip-group"
-            role="group"
-            aria-label="Filter endorsed blocks by ownership"
-          >
-            <button
-              type="button"
-              class="jm-chip-btn"
-              :class="{ active: endorsedScope === 'mine' }"
-              data-testid="endorsed-scope-mine"
-              @click="endorsedScope = 'mine'"
+          <div class="jm-blocks-selects">
+            <div
+              v-if="endorsedEpochOptions.length > 0"
+              class="jm-inline-field"
             >
-              My Pools
-              <span class="jm-mono small ms-1 jm-text-emerald">{{ myEndorsedEntriesCount }}</span>
-            </button>
-            <button
-              type="button"
-              class="jm-chip-btn"
-              :class="{ active: endorsedScope === 'all' }"
-              data-testid="endorsed-scope-all"
-              @click="endorsedScope = 'all'"
+              <label
+                for="endorsed-epoch-select"
+                class="jm-inline-label"
+              >Epoch</label>
+              <BFormSelect
+                id="endorsed-epoch-select"
+                v-model="endorsedEpoch"
+                size="sm"
+                class="jm-inline-select"
+                :options="endorsedEpochOptions"
+                data-testid="endorsed-epoch-select"
+              >
+                <template #first>
+                  <BFormSelectOption :value="null">
+                    Current
+                  </BFormSelectOption>
+                </template>
+              </BFormSelect>
+            </div>
+
+            <div
+              class="jm-chip-group"
+              role="group"
+              aria-label="Filter endorsed blocks by ownership"
             >
-              All Network
-              <span class="jm-mono small ms-1 jm-text-cyan">{{ allEndorsedEntriesCount }}</span>
-            </button>
+              <button
+                type="button"
+                class="jm-chip-btn"
+                :class="{ active: endorsedScope === 'mine' }"
+                data-testid="endorsed-scope-mine"
+                @click="endorsedScope = 'mine'"
+              >
+                My Pools
+                <span class="jm-mono small ms-1 jm-text-emerald">{{ myEndorsedEntriesCount }}</span>
+              </button>
+              <button
+                type="button"
+                class="jm-chip-btn"
+                :class="{ active: endorsedScope === 'all' }"
+                data-testid="endorsed-scope-all"
+                @click="endorsedScope = 'all'"
+              >
+                All Network
+                <span class="jm-mono small ms-1 jm-text-cyan">{{ allEndorsedEntriesCount }}</span>
+              </button>
+            </div>
           </div>
 
           <div
-            v-if="activeEndorsedSummary"
+            v-if="endorsedEpoch != null && leiosEpochActivityLoading"
+            class="small text-secondary"
+            role="status"
+            data-testid="endorsed-epoch-loading"
+          >
+            Loading epoch {{ endorsedEpoch }}…
+          </div>
+          <div
+            v-else-if="activeEndorsedSummary"
             class="jm-leios-summary-strip"
             data-testid="endorsed-summary-strip"
           >
             <span class="small text-secondary">
-              Epoch <strong class="jm-mono text-light">{{ leiosActivity?.summary?.epoch ?? '—' }}</strong>:
+              Epoch <strong class="jm-mono text-light">{{ displayedLeiosActivity?.summary?.epoch ?? '—' }}</strong>:
             </span>
             <span class="small jm-text-emerald">
               <span class="jm-mono fw-semibold">{{ activeEndorsedSummary.certifiedEbs }}</span> certified
@@ -643,7 +677,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   BButton,
@@ -671,13 +705,22 @@ type BlocksViewTab = 'schedule' | 'endorsed'
 type EndorsedScope = 'mine' | 'all'
 
 const store = useJorManagerStore()
-const { blocks, blocksLoading, liveEpoch, leiosActivity } = storeToRefs(store)
+const {
+  blocks,
+  blocksLoading,
+  liveEpoch,
+  leiosActivity,
+  leiosActivityLoading,
+  leiosEpochActivity,
+  leiosEpochActivityLoading
+} = storeToRefs(store)
 
 const activeTab = useQueryState<BlocksViewTab>('tab', {
   defaultValue: 'schedule',
   parse: (raw) => (raw === 'endorsed' ? 'endorsed' : 'schedule')
 })
 const endorsedScope = ref<EndorsedScope>('mine')
+const endorsedEpoch = ref<number | null>(null)
 const scheduleTabRef = ref<HTMLButtonElement | null>(null)
 const endorsedTabRef = ref<HTMLButtonElement | null>(null)
 
@@ -719,24 +762,41 @@ const hasLeiosData = computed(() =>
   (leiosActivity.value?.recent?.length ?? 0) > 0
 )
 
-const myPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
-const allEndorsedEntriesCount = computed(() => leiosActivity.value?.recent?.length ?? 0)
-const myEndorsedEntriesCount = computed(() =>
-  (leiosActivity.value?.recent ?? []).filter((entry: LeiosActivityEntry) => entry.isMine).length
-)
-const endorsedTabCount = computed(() =>
-  myEndorsedEntriesCount.value > 0 ? myEndorsedEntriesCount.value : allEndorsedEntriesCount.value
+const displayedLeiosActivity = computed(() =>
+  endorsedEpoch.value != null ? leiosEpochActivity.value : leiosActivity.value
 )
 
+const endorsedEpochOptions = computed(() =>
+  (leiosActivity.value?.availableEpochs ?? []).map((epoch) => ({
+    value: epoch,
+    text: String(epoch)
+  }))
+)
+
+const myPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
+const allEndorsedEntriesCount = computed(() => displayedLeiosActivity.value?.recent?.length ?? 0)
+const myEndorsedEntriesCount = computed(() =>
+  (displayedLeiosActivity.value?.recent ?? []).filter((entry: LeiosActivityEntry) => entry.isMine).length
+)
+const endorsedTabCount = computed(() => {
+  const recent = leiosActivity.value?.recent ?? []
+  const mineCount = recent.filter((entry: LeiosActivityEntry) => entry.isMine).length
+  return mineCount > 0 ? mineCount : recent.length
+})
+
 const activeEndorsedSummary = computed(() => {
-  const summary = leiosActivity.value?.summary
+  const summary = displayedLeiosActivity.value?.summary
   if (!summary) return null
   return endorsedScope.value === 'mine' ? summary.myPools : summary.network
 })
 
 const displayedEndorsedEntries = computed(() => {
-  const entries = leiosActivity.value?.recent ?? []
+  const entries = displayedLeiosActivity.value?.recent ?? []
   return endorsedScope.value === 'mine' ? entries.filter((e: LeiosActivityEntry) => e.isMine) : entries
+})
+
+watch(endorsedEpoch, (epoch) => {
+  store.requestLeiosEpochActivity(epoch)
 })
 
 const fields = computed<TableFieldRaw<Block>[]>(() => {
@@ -774,7 +834,11 @@ const endorsedFields: TableFieldRaw<LeiosActivityEntry>[] = [
 function selectTab(tab: BlocksViewTab) {
   activeTab.value = tab
   if (tab === 'endorsed') {
-    store.requestLeiosActivity(selectedEpoch.value)
+    if (endorsedEpoch.value != null) {
+      store.requestLeiosEpochActivity(endorsedEpoch.value)
+    } else if (!leiosActivity.value && !leiosActivityLoading.value) {
+      store.requestLeiosActivity()
+    }
   }
 }
 
@@ -997,11 +1061,14 @@ function blockIcon(value: string): [string, string] {
 onMounted(() => {
   store.requestBlocks()
   store.requestNodes()
-  store.requestLeiosActivity()
+  if (!leiosActivity.value && !leiosActivityLoading.value) {
+    store.requestLeiosActivity()
+  }
 })
 
 onUnmounted(() => {
   resetScheduleModal()
+  store.requestLeiosEpochActivity(null)
 })
 </script>
 

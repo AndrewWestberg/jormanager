@@ -366,6 +366,25 @@ class ChainIngestionCoordinator(
                         fastBlocks.map { Triple(it.height, it.slot, it.decoded) },
                     )
 
+                    if (first.era == QueryTip.ERA_DIJKSTRA && first.previous != null) {
+                        val updated =
+                            LeiosBlockActivityTable.update({
+                                (LeiosBlockActivityTable.network eq networkKey) and
+                                    (LeiosBlockActivityTable.blockHash eq first.previous) and
+                                    LeiosBlockActivityTable.announcedEbHash.isNotNull() and
+                                    (LeiosBlockActivityTable.announcedEbStatus eq "pending")
+                            }) {
+                                it[announcedEbStatus] = "uncertified"
+                                it[announcedEbTxCount] = null
+                                it[announcedEbTxBytes] = null
+                                it[certifiedByBlockHash] = null
+                                it[certifiedAtSlot] = null
+                            }
+                        if (updated > 0) {
+                            touchedLeiosHashes.add(first.previous.toHexString())
+                        }
+                    }
+
                     val fastCaughtUp = observedHash?.contentEquals(last.hash) == true && observedSlot == last.slot.toBigDecimal()
                     val nextStatus = if (fastCaughtUp) "complete" else "syncing"
                     SyncStatesTable.update({ SyncStatesTable.network eq networkKey }) {

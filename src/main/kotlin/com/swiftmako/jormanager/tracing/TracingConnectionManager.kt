@@ -48,6 +48,7 @@ class TracingConnectionManager(
     private val messageSink: TracingRawCaptureService,
     private val tracingRuntimeProfiler: TracingRuntimeProfiler,
     private val reconnectDelayMillis: Long = DEFAULT_RECONNECT_DELAY_MILLIS,
+    private val leiosLiveTelemetryService: LeiosLiveTelemetryService? = null,
 ) : SmartLifecycle,
     CoroutineScope {
     private val log = KotlinLogging.logger("TracingConnectionManager")
@@ -139,6 +140,7 @@ class TracingConnectionManager(
             val existing = managedConnections[nodeId]
             if (target == null) {
                 messageSink.clearNode(nodeId)
+                leiosLiveTelemetryService?.clearNode(nodeId)
                 managedConnections.remove(nodeId)?.shutdown()
                 return
             }

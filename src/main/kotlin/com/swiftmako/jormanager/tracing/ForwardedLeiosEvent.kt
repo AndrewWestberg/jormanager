@@ -5,23 +5,34 @@ sealed interface ForwardedLeiosEvent {
     val timestamp: String
     val hostname: String?
 
-    data class BlockForged(
-        override val namespace: String,
-        override val timestamp: String,
-        override val hostname: String?,
-        val slot: Long?,
-        val ebHash: String?,
-        val ebSize: Long?,
-        val closureSize: Long?,
-    ) : ForwardedLeiosEvent
-
-    data class BlockAnnounced(
+    data class EndorserBlockForged(
         override val namespace: String,
         override val timestamp: String,
         override val hostname: String?,
         val slot: Long?,
         val rbHash: String?,
         val ebHash: String?,
+        val txCount: Long?,
+        val ebSize: Long?,
+        val txReferencesSize: Long?,
+    ) : ForwardedLeiosEvent
+
+    data class CertifyingBlock(
+        override val namespace: String,
+        override val timestamp: String,
+        override val hostname: String?,
+        val slot: Long?,
+        val rbHash: String?,
+        val ebHash: String?,
+    ) : ForwardedLeiosEvent
+
+    data class CertRbForged(
+        override val namespace: String,
+        override val timestamp: String,
+        override val hostname: String?,
+        val slot: Long?,
+        val rbHash: String?,
+        val certifiedEbHash: String,
     ) : ForwardedLeiosEvent
 
     data class Voted(
@@ -31,8 +42,7 @@ sealed interface ForwardedLeiosEvent {
         val slot: Long?,
         val rbHash: String?,
         val ebHash: String?,
-        val voterId: String?,
-        val weight: Long?,
+        val seat: Long?,
     ) : ForwardedLeiosEvent
 
     data class NotVoted(
@@ -44,14 +54,12 @@ sealed interface ForwardedLeiosEvent {
         val reason: String,
     ) : ForwardedLeiosEvent
 
-    data class BlockCertified(
+    data class VoteStateCertified(
         override val namespace: String,
         override val timestamp: String,
         override val hostname: String?,
         val slot: Long?,
         val rbHash: String?,
-        val certifiedEbHash: String?,
-        val announcedEbHash: String?,
     ) : ForwardedLeiosEvent
 
     data class WarningEvent(
