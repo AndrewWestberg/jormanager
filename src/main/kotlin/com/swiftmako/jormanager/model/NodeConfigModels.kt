@@ -61,6 +61,7 @@ data class ConfigMigrationPlan(
     val targetSchemaUrl: String? = null,
     val targetSchemaVersion: Int? = null,
     val targetMinNodeVersion: String? = null,
+    val targetSchemaJson: String? = null,
     val managedSettings: List<NodeConfigMigrationItem> = emptyList(),
     val preservedCustomizations: List<NodeConfigMigrationItem> = emptyList(),
     val upstreamUpdates: List<NodeConfigMigrationItem> = emptyList(),
@@ -86,6 +87,7 @@ data class NodeConfigInspectResponse(
     val format: String,
     val schemaUrl: String? = null,
     val schemaVersion: Int? = null,
+    val schemaJson: String? = null,
     val minNodeVersion: String? = null,
     val detectedNetwork: String? = null,
     val upgradeAvailable: Boolean,
@@ -106,6 +108,7 @@ data class NodeConfigValidateResponse(
     val nodeId: Long,
     val valid: Boolean,
     val schemaUrl: String? = null,
+    val schemaJson: String? = null,
     val schemaFetchFailed: Boolean = false,
     val issues: List<SchemaValidationIssue> = emptyList(),
 )

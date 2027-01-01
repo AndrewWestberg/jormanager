@@ -141,6 +141,18 @@ class CardanoConfigSchemaValidator
             )
         }
 
+        fun getSchemaJson(
+            schemaUrl: String?,
+            forceRefresh: Boolean = false,
+        ): String? {
+            val trimmed = schemaUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (!isAllowedSchemaUrl(trimmed)) return null
+            return runCatching {
+                val tree = fetchSchema(trimmed, forceRefresh)
+                mapper.writeValueAsString(tree)
+            }.getOrNull()
+        }
+
         internal fun isAllowedSchemaUrl(url: String): Boolean {
             val parsed = runCatching { URI(url) }.getOrNull() ?: return false
             val port = if (parsed.port == -1) 443 else parsed.port

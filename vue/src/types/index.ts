@@ -429,6 +429,7 @@ export interface ConfigMigrationPlan {
   targetSchemaUrl?: string | null
   targetSchemaVersion?: number | null
   targetMinNodeVersion?: string | null
+  targetSchemaJson?: string | null
   managedSettings: NodeConfigMigrationItem[]
   preservedCustomizations: NodeConfigMigrationItem[]
   upstreamUpdates: NodeConfigMigrationItem[]
@@ -454,6 +455,7 @@ export interface NodeConfigInspectResponse {
   format: 'LEGACY_FLAT' | 'SCHEMA_ENVELOPE' | string
   schemaUrl?: string | null
   schemaVersion?: number | null
+  schemaJson?: string | null
   minNodeVersion?: string | null
   detectedNetwork?: string | null
   upgradeAvailable: boolean
@@ -474,6 +476,7 @@ export interface NodeConfigValidateResponse {
   nodeId: number
   valid: boolean
   schemaUrl?: string | null
+  schemaJson?: string | null
   schemaFetchFailed: boolean
   issues: SchemaValidationIssue[]
 }

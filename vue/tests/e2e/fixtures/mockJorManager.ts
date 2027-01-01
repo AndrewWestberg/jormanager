@@ -1084,6 +1084,114 @@ function handleStompSend(
         null,
         2
       ) + '\n'
+      const sampleV5SchemaJson = JSON.stringify({
+        $id: 'https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json',
+        title: 'Cardano Node Configuration',
+        type: 'object',
+        properties: {
+          Configuration: {
+            type: 'object',
+            properties: {
+              Consensus: {
+                type: 'object',
+                properties: {
+                  ConsensusMode: { type: 'string', enum: ['PraosMode', 'GenesisMode'], default: 'PraosMode', description: 'Consensus mode' },
+                  PreparedForging: { type: 'boolean', default: true, description: 'Prepare forging early' }
+                }
+              },
+              Network: {
+                type: 'object',
+                properties: {
+                  PeerSharing: { type: 'boolean', description: 'Share peers' },
+                  MaxConcurrencyDeadline: { type: 'integer', default: 1, minimum: 0 },
+                  MaxConcurrencyBulkSync: { type: 'integer', default: 1, minimum: 0 },
+                  ChainSyncIdleTimeout: { type: 'number', default: 3373, description: 'Idle timeout before disconnect' },
+                  TxSubmissionLogic: {
+                    default: 'V1',
+                    description: 'Inbound tx submission logic',
+                    anyOf: [
+                      { type: 'string', const: 'V1' },
+                      {
+                        type: 'object',
+                        required: ['V2'],
+                        properties: {
+                          V2: {
+                            type: 'object',
+                            properties: {
+                              MaxTxIdsToRequest: { type: 'integer', default: 10, minimum: 1, maximum: 65535 },
+                              MaxUnacknowledgedTxIds: { type: 'integer', default: 10, minimum: 1, maximum: 65535 }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              Storage: {
+                type: 'object',
+                properties: {
+                  LedgerDB: {
+                    type: 'object',
+                    properties: {
+                      Backend: {
+                        default: 'V2InMemory',
+                        anyOf: [
+                          { type: 'string', const: 'V2InMemory' },
+                          {
+                            type: 'object',
+                            required: ['LSM'],
+                            properties: {
+                              LSM: {
+                                type: 'object',
+                                properties: {
+                                  DatabasePath: { type: 'string', format: 'path' },
+                                  ExportPath: { type: 'string', format: 'path' }
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      Snapshots: {
+                        anyOf: [
+                          { type: 'string', const: 'Mithril' },
+                          {
+                            type: 'object',
+                            properties: {
+                              Interval: { type: 'integer', minimum: 1 },
+                              NumOfDiskSnapshots: { type: 'integer', minimum: 0 },
+                              MinDelay: { type: 'integer', minimum: 0 },
+                              MaxDelay: { type: 'integer', minimum: 0 },
+                              Offset: { type: 'integer', minimum: 0 },
+                              RateLimit: { type: 'integer', minimum: 0 }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              HermodTracing: {
+                anyOf: [
+                  { type: 'string', format: 'path' },
+                  { type: 'object', additionalProperties: {} }
+                ]
+              },
+              Protocol: {
+                type: 'object',
+                required: ['ByronGenesisFile'],
+                properties: {
+                  ByronGenesisFile: { type: 'string', format: 'path' },
+                  RequiresNetworkMagic: { type: 'string', enum: ['RequiresNoMagic', 'RequiresMagic'], default: 'RequiresNoMagic' },
+                  StartAsNonProducingNode: { type: 'boolean', default: false }
+                }
+              }
+            }
+          }
+        }
+      })
       push({
         type: 'node_config_inspect',
         data: {
@@ -1103,6 +1211,7 @@ function handleStompSend(
           format: 'LEGACY_FLAT',
           schemaUrl: null,
           schemaVersion: null,
+          schemaJson: null,
           minNodeVersion: '10.7.0',
           detectedNetwork: 'preview',
           upgradeAvailable: true,
@@ -1122,6 +1231,7 @@ function handleStompSend(
             targetSchemaUrl: 'https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json',
             targetSchemaVersion: 5,
             targetMinNodeVersion: '12.0.0',
+            targetSchemaJson: sampleV5SchemaJson,
             managedSettings: [
               {
                 id: 'managed-peersharing',

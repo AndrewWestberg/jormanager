@@ -160,16 +160,9 @@ class NodeConfigService
                     false to emptyList()
                 }
 
-            val migrationPlan =
-                if (upstreamMatch != null && upgradeAvailable) {
-                    migrationService.planMigration(node, currentTree, upstreamMatch, companionFiles)
-                } else {
-                    null
-                }
-
             val validation =
                 if (currentParsed.isSchemaEnvelope) {
-                    val schemaRes = schemaValidator.validate(currentTree)
+                    val schemaRes = schemaValidator.validate(currentTree, forceRefreshSchema = request.refreshCatalog)
                     if (!schemaRes.valid) {
                         schemaRes
                     } else {
@@ -197,6 +190,30 @@ class NodeConfigService
                     )
                 }
 
+            val currentSchemaJson =
+                if (currentParsed.isSchemaEnvelope && !validation.schemaFetchFailed) {
+                    schemaValidator.getSchemaJson(validation.schemaUrl ?: currentParsed.schemaUrl, forceRefresh = false)
+                } else {
+                    null
+                }
+
+            val migrationPlan =
+                if (upstreamMatch != null && upgradeAvailable) {
+                    val basePlan = migrationService.planMigration(node, currentTree, upstreamMatch, companionFiles)
+                    val targetSchemaJson =
+                        if (basePlan.targetSchemaUrl != null && basePlan.targetSchemaUrl == (validation.schemaUrl ?: currentParsed.schemaUrl) && currentSchemaJson != null) {
+                            currentSchemaJson
+                        } else {
+                            schemaValidator.getSchemaJson(
+                                basePlan.targetSchemaUrl,
+                                forceRefresh = request.refreshCatalog,
+                            )
+                        }
+                    basePlan.copy(targetSchemaJson = targetSchemaJson)
+                } else {
+                    null
+                }
+
             val promEndpoint = migrationService.extractPrometheusEndpoint(currentTree)
             val tracingEnabled = node.tracingPort != null
 
@@ -217,6 +234,7 @@ class NodeConfigService
                 format = currentParsed.format.name,
                 schemaUrl = currentParsed.schemaUrl,
                 schemaVersion = currentParsed.schemaVersion,
+                schemaJson = currentSchemaJson,
                 minNodeVersion = currentParsed.minNodeVersion,
                 detectedNetwork = upstreamMatch?.networkName,
                 upgradeAvailable = upgradeAvailable,
@@ -253,12 +271,19 @@ class NodeConfigService
                     )
 
             val result = schemaValidator.validate(tree, forceRefreshSchema = request.forceRefreshSchema)
+            val resolvedSchemaJson =
+                if (!result.schemaFetchFailed) {
+                    schemaValidator.getSchemaJson(result.schemaUrl, forceRefresh = false)
+                } else {
+                    null
+                }
             if (!result.valid) {
                 return NodeConfigValidateResponse(
                     requestId = request.requestId,
                     nodeId = request.nodeId,
                     valid = false,
                     schemaUrl = result.schemaUrl,
+                    schemaJson = resolvedSchemaJson,
                     schemaFetchFailed = result.schemaFetchFailed,
                     issues = result.issues,
                 )
@@ -276,6 +301,7 @@ class NodeConfigService
                     nodeId = request.nodeId,
                     valid = combinedIssues.none { it.severity == "error" },
                     schemaUrl = result.schemaUrl,
+                    schemaJson = resolvedSchemaJson,
                     issues = combinedIssues,
                 )
             }
@@ -285,6 +311,7 @@ class NodeConfigService
                 nodeId = request.nodeId,
                 valid = true,
                 schemaUrl = result.schemaUrl,
+                schemaJson = resolvedSchemaJson,
                 schemaFetchFailed = result.schemaFetchFailed,
                 issues = result.issues,
             )

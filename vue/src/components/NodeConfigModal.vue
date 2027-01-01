@@ -489,455 +489,25 @@
           </div>
         </div>
 
-        <!-- TAB 2: SETTINGS EDITOR -->
-        <div
-          v-else-if="activeTab === 'settings' && parsedDraftObject && isDraftSchemaEnvelope"
-          class="d-flex flex-column gap-3"
-        >
-          <div class="row g-3">
-            <!-- Consensus -->
-            <div class="col-md-6">
-              <div class="jm-sub-panel h-100">
-                <h3 class="jm-sub-panel-title">
-                  Consensus
-                </h3>
-                <BFormGroup
-                  label="ConsensusMode"
-                  description="Choose PraosMode or GenesisMode for this node."
-                >
-                  <BFormRadioGroup
-                    :model-value="editorConsensusMode"
-                    data-testid="editor-consensus-mode"
-                    @update:model-value="setConsensusMode"
-                  >
-                    <BFormRadio
-                      value="GenesisMode"
-                      class="me-3"
-                    >
-                      GenesisMode
-                    </BFormRadio>
-                    <BFormRadio value="PraosMode">
-                      PraosMode
-                    </BFormRadio>
-                  </BFormRadioGroup>
-                </BFormGroup>
-
-                <BFormCheckbox
-                  v-if="draftSchemaVersion >= 5"
-                  :model-value="editorPreparedForging"
-                  switch
-                  data-testid="editor-prepared-forging"
-                  @update:model-value="setPreparedForging"
-                >
-                  PreparedForging (prepare block 1 slot before leadership)
-                </BFormCheckbox>
-                <div
-                  v-else
-                  class="small jm-text-muted"
-                >
-                  <span class="jm-mono">PreparedForging</span> requires schema v5+. Upgrade this config to configure it.
-                </div>
-              </div>
-            </div>
-
-            <!-- Network -->
-            <div class="col-md-6">
-              <div class="jm-sub-panel h-100">
-                <h3 class="jm-sub-panel-title">
-                  Network
-                </h3>
-                <div class="d-flex flex-column gap-2">
-                  <BFormCheckbox
-                    :model-value="editorPeerSharing"
-                    switch
-                    data-testid="editor-peer-sharing"
-                    @update:model-value="setPeerSharing"
-                  >
-                    PeerSharing (recommended ON for relays, OFF for core)
-                  </BFormCheckbox>
-
-                  <BFormGroup
-                    label="MaxConcurrencyDeadline"
-                    class="mb-0"
-                  >
-                    <BFormInput
-                      type="number"
-                      min="0"
-                      size="sm"
-                      :model-value="editorMaxConcurrencyDeadline"
-                      :state="settingsFieldErrors.MaxConcurrencyDeadline ? false : null"
-                      :placeholder="inspection?.nodeType === 'core' ? '2 (core default)' : '1 (schema default)'"
-                      data-testid="editor-max-concurrency"
-                      @update:model-value="setMaxConcurrencyDeadline"
-                    />
-                    <div
-                      v-if="settingsFieldErrors.MaxConcurrencyDeadline"
-                      class="small text-danger mt-1"
-                    >
-                      {{ settingsFieldErrors.MaxConcurrencyDeadline }}
-                    </div>
-                  </BFormGroup>
-                </div>
-              </div>
-            </div>
-
-            <!-- Storage & LedgerDB Snapshots -->
-            <div class="col-md-6">
-              <div class="jm-sub-panel h-100">
-                <div class="d-flex align-items-center justify-content-between mb-2">
-                  <h3 class="jm-sub-panel-title mb-0">
-                    Storage &amp; LedgerDB Snapshots
-                  </h3>
-                  <BButton
-                    v-if="!isMithrilSnapshots"
-                    size="sm"
-                    variant="outline-info"
-                    @click="applyJorManagerSnapshotDefaults"
-                  >
-                    Apply JorManager Defaults (4320 / 2)
-                  </BButton>
-                </div>
-                <div
-                  v-if="isMithrilSnapshots"
-                  class="d-flex flex-column gap-2"
-                  data-testid="mithril-snapshots-notice"
-                >
-                  <div class="small">
-                    <span class="jm-pill jm-pill-cyan me-2">Mithril</span>
-                    This node uses the string <span class="jm-mono">"Mithril"</span> snapshot policy.
-                  </div>
-                  <div>
-                    <BButton
-                      size="sm"
-                      variant="outline-secondary"
-                      @click="applyJorManagerSnapshotDefaults"
-                    >
-                      Switch to custom snapshot options (4320 / 2)
-                    </BButton>
-                  </div>
-                </div>
-                <div
-                  v-else
-                  class="row g-2"
-                >
-                  <div class="col-6">
-                    <BFormGroup
-                      label="Interval (slots)"
-                      class="mb-1"
-                    >
-                      <BFormInput
-                        type="number"
-                        min="1"
-                        size="sm"
-                        :model-value="editorSnapshotInterval"
-                        :state="settingsFieldErrors['Snapshots.Interval'] ? false : null"
-                        data-testid="editor-snapshot-interval"
-                        @update:model-value="val => setSnapshotField('Interval', val)"
-                      />
-                      <div
-                        v-if="settingsFieldErrors['Snapshots.Interval']"
-                        class="small text-danger mt-1"
-                      >
-                        {{ settingsFieldErrors['Snapshots.Interval'] }}
-                      </div>
-                    </BFormGroup>
-                  </div>
-                  <div class="col-6">
-                    <BFormGroup
-                      label="NumOfDiskSnapshots"
-                      class="mb-1"
-                    >
-                      <BFormInput
-                        type="number"
-                        min="0"
-                        size="sm"
-                        :model-value="editorNumOfDiskSnapshots"
-                        :state="settingsFieldErrors['Snapshots.NumOfDiskSnapshots'] ? false : null"
-                        @update:model-value="val => setSnapshotField('NumOfDiskSnapshots', val)"
-                      />
-                      <div
-                        v-if="settingsFieldErrors['Snapshots.NumOfDiskSnapshots']"
-                        class="small text-danger mt-1"
-                      >
-                        {{ settingsFieldErrors['Snapshots.NumOfDiskSnapshots'] }}
-                      </div>
-                    </BFormGroup>
-                  </div>
-                  <div class="col-4">
-                    <BFormGroup
-                      label="MinDelay (s)"
-                      class="mb-0"
-                    >
-                      <BFormInput
-                        type="number"
-                        min="0"
-                        size="sm"
-                        :model-value="editorSnapshotMinDelay"
-                        :state="settingsFieldErrors['Snapshots.MinDelay'] ? false : null"
-                        placeholder="300"
-                        @update:model-value="val => setSnapshotField('MinDelay', val)"
-                      />
-                      <div
-                        v-if="settingsFieldErrors['Snapshots.MinDelay']"
-                        class="small text-danger mt-1"
-                      >
-                        {{ settingsFieldErrors['Snapshots.MinDelay'] }}
-                      </div>
-                    </BFormGroup>
-                  </div>
-                  <div class="col-4">
-                    <BFormGroup
-                      label="MaxDelay (s)"
-                      class="mb-0"
-                    >
-                      <BFormInput
-                        type="number"
-                        min="0"
-                        size="sm"
-                        :model-value="editorSnapshotMaxDelay"
-                        :state="settingsFieldErrors['Snapshots.MaxDelay'] ? false : null"
-                        placeholder="21600"
-                        @update:model-value="val => setSnapshotField('MaxDelay', val)"
-                      />
-                      <div
-                        v-if="settingsFieldErrors['Snapshots.MaxDelay']"
-                        class="small text-danger mt-1"
-                      >
-                        {{ settingsFieldErrors['Snapshots.MaxDelay'] }}
-                      </div>
-                    </BFormGroup>
-                  </div>
-                  <div class="col-4">
-                    <BFormGroup
-                      label="Offset"
-                      class="mb-0"
-                    >
-                      <BFormInput
-                        type="number"
-                        min="0"
-                        size="sm"
-                        :model-value="editorSnapshotOffset"
-                        :state="settingsFieldErrors['Snapshots.Offset'] ? false : null"
-                        placeholder="0"
-                        @update:model-value="val => setSnapshotField('Offset', val)"
-                      />
-                      <div
-                        v-if="settingsFieldErrors['Snapshots.Offset']"
-                        class="small text-danger mt-1"
-                      >
-                        {{ settingsFieldErrors['Snapshots.Offset'] }}
-                      </div>
-                    </BFormGroup>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- HermodTracing Forwarder -->
-            <div class="col-md-6">
-              <div class="jm-sub-panel h-100">
-                <h3 class="jm-sub-panel-title">
-                  HermodTracing Forwarder
-                </h3>
-                <div
-                  v-if="isExternalHermodTracing"
-                  class="small jm-text-muted"
-                  data-testid="external-hermod-tracing-notice"
-                >
-                  Tracing is configured via external file path <span class="jm-mono text-info">{{ externalHermodTracingPath }}</span>. Edit in the JSON tab to modify.
-                </div>
-                <template v-else>
-                  <div class="row g-2">
-                    <div class="col-6">
-                      <BFormGroup
-                        label="queueSize"
-                        class="mb-1"
-                      >
-                        <BFormInput
-                          type="number"
-                          min="1"
-                          size="sm"
-                          :model-value="editorForwarderQueueSize"
-                          :state="settingsFieldErrors['Forwarder.queueSize'] ? false : null"
-                          placeholder="128 (unset)"
-                          @update:model-value="val => setForwarderField('queueSize', val)"
-                        />
-                        <div
-                          v-if="settingsFieldErrors['Forwarder.queueSize']"
-                          class="small text-danger mt-1"
-                        >
-                          {{ settingsFieldErrors['Forwarder.queueSize'] }}
-                        </div>
-                      </BFormGroup>
-                    </div>
-                    <div class="col-6">
-                      <BFormGroup
-                        label="maxReconnectDelay (s)"
-                        class="mb-1"
-                      >
-                        <BFormInput
-                          type="number"
-                          min="1"
-                          size="sm"
-                          :model-value="editorForwarderMaxReconnectDelay"
-                          :state="settingsFieldErrors['Forwarder.maxReconnectDelay'] ? false : null"
-                          placeholder="30 (unset)"
-                          @update:model-value="val => setForwarderField('maxReconnectDelay', val)"
-                        />
-                        <div
-                          v-if="settingsFieldErrors['Forwarder.maxReconnectDelay']"
-                          class="small text-danger mt-1"
-                        >
-                          {{ settingsFieldErrors['Forwarder.maxReconnectDelay'] }}
-                        </div>
-                      </BFormGroup>
-                    </div>
-                  </div>
-                  <p class="small jm-text-muted mb-0 mt-1">
-                    Uses the upstream 2-key <span class="jm-mono">TraceOptionForwarder</span> schema.
-                  </p>
-                </template>
-              </div>
-            </div>
-          </div>
-
-          <!-- Optional Peer Target Overrides -->
-          <div class="jm-sub-panel">
-            <button
-              type="button"
-              class="jm-collapse-toggle"
-              @click="showPeerTargets = !showPeerTargets"
-            >
-              <font-awesome-icon
-                :icon="['fas', showPeerTargets ? 'chevron-down' : 'chevron-right']"
-                aria-hidden="true"
-              />
-              Peer Target Overrides (Optional — blank uses cardano-node built-in defaults)
-            </button>
-            <div
-              v-if="showPeerTargets"
-              class="row g-2 mt-2"
-            >
-              <div
-                v-for="field in PEER_TARGET_FIELDS"
-                :key="field"
-                class="col-md-4 col-lg-3"
-              >
-                <BFormGroup
-                  :label="field.replace('TargetNumberOf', '')"
-                  class="mb-0"
-                >
-                  <BFormInput
-                    type="number"
-                    min="0"
-                    size="sm"
-                    placeholder="node default"
-                    :model-value="getPeerTargetValue(field)"
-                    :state="settingsFieldErrors[`Peer.${field}`] ? false : null"
-                    @update:model-value="val => setPeerTargetValue(field, val)"
-                  />
-                  <div
-                    v-if="settingsFieldErrors[`Peer.${field}`]"
-                    class="small text-danger mt-1"
-                  >
-                    {{ settingsFieldErrors[`Peer.${field}`] }}
-                  </div>
-                </BFormGroup>
-              </div>
-            </div>
-          </div>
-
-          <!-- TraceOptions Override Editor -->
-          <div
-            v-if="!isExternalHermodTracing"
-            class="jm-sub-panel"
-          >
-            <button
-              type="button"
-              class="jm-collapse-toggle"
-              @click="showTraceOverrides = !showTraceOverrides"
-            >
-              <font-awesome-icon
-                :icon="['fas', showTraceOverrides ? 'chevron-down' : 'chevron-right']"
-                aria-hidden="true"
-              />
-              HermodTracing TraceOptions Overrides ({{ traceNamespaceEntries.length }} namespaces)
-            </button>
-            <div
-              v-if="showTraceOverrides"
-              class="mt-2 d-flex flex-column gap-2"
-            >
-              <div class="d-flex flex-wrap gap-2 align-items-end">
-                <BFormGroup
-                  label="Add / Override Namespace"
-                  class="mb-0 flex-grow-1"
-                >
-                  <BFormInput
-                    v-model="newTraceNamespace"
-                    size="sm"
-                    class="jm-mono"
-                    placeholder="e.g. Mempool or Forge.StateInfo"
-                  />
-                </BFormGroup>
-                <BFormGroup
-                  label="Severity"
-                  class="mb-0"
-                >
-                  <BFormSelect
-                    v-model="newTraceSeverity"
-                    size="sm"
-                    :options="TRACE_SEVERITIES"
-                  />
-                </BFormGroup>
-                <BButton
-                  size="sm"
-                  variant="outline-info"
-                  :disabled="!newTraceNamespace.trim()"
-                  @click="addTraceOptionOverride"
-                >
-                  <font-awesome-icon
-                    :icon="['fas', 'plus']"
-                    aria-hidden="true"
-                  />
-                  Set
-                </BButton>
-              </div>
-
-              <div class="jm-trace-table">
-                <div
-                  v-for="entry in traceNamespaceEntries"
-                  :key="entry.namespace"
-                  class="jm-trace-row"
-                >
-                  <span class="jm-mono small">{{ entry.namespace }}</span>
-                  <div class="d-flex align-items-center gap-2">
-                    <BFormSelect
-                      size="sm"
-                      :model-value="entry.severity"
-                      :options="TRACE_SEVERITIES"
-                      @update:model-value="val => updateTraceSeverity(entry.namespace, String(val))"
-                    />
-                    <BButton
-                      size="sm"
-                      variant="outline-danger"
-                      title="Remove namespace override"
-                      @click="removeTraceNamespace(entry.namespace)"
-                    >
-                      <font-awesome-icon
-                        :icon="['fas', 'times']"
-                        aria-hidden="true"
-                      />
-                    </BButton>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <!-- TAB 2: SETTINGS EDITOR (kept mounted via v-show so filter/search state persists across JSON diff checks) -->
+        <SchemaSettingsEditor
+          v-if="parsedDraftObject && isDraftSchemaEnvelope"
+          v-show="activeTab === 'settings'"
+          :key="`${inspection.nodeId}-${upgradeMode ? 'upgrade' : 'edit'}`"
+          :draft-object="parsedDraftObject"
+          :original-object="parsedOriginalObject"
+          :schema-json="activeSchemaJson"
+          :node-type="inspection.nodeType"
+          :schema-version="draftSchemaVersion"
+          :validation-issues="validationState.issues"
+          :field-errors="settingsFieldErrors"
+          @mutate="handleSchemaEditorMutate"
+          @update:field-errors="settingsFieldErrors = $event"
+        />
 
         <!-- TAB 3: JSON & LIVE DIFF -->
         <div
-          v-else-if="activeTab === 'json'"
+          v-if="activeTab === 'json'"
           class="d-flex flex-column gap-3"
         >
           <div class="jm-sub-panel">
@@ -1104,7 +674,7 @@
             v-else-if="hasSettingsFieldErrors"
             class="text-danger"
           >
-            Fix invalid numeric field(s) in the Settings Editor before saving.
+            Fix invalid field(s) in the Settings Editor before saving.
           </span>
           <span
             v-else-if="isValidationCurrent && !validationState.valid"
@@ -1144,22 +714,24 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import JSONBIG from 'json-bigint'
 import {
   BButton,
   BFormCheckbox,
-  BFormGroup,
   BFormInput,
-  BFormRadio,
-  BFormRadioGroup,
-  BFormSelect,
   BFormTextarea,
   BModal,
   BSpinner
 } from 'bootstrap-vue-next'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { generateUUID } from '@/utils/filters'
+import {
+  FORBIDDEN_PATH_SEGMENTS,
+  cloneConfigValue,
+  parseConfigJson,
+  stringifyConfigJson
+} from '@/utils/configSchemaParser'
 import NodeConfigDiffViewer from '@/components/NodeConfigDiffViewer.vue'
+import SchemaSettingsEditor from '@/components/SchemaSettingsEditor.vue'
 import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
 import type {
   NodeConfigInspectResponse,
@@ -1177,31 +749,6 @@ const emit = defineEmits<{
   applied: [nodeId: number]
 }>()
 
-interface JsonBigIntRuntime {
-  parse(text: string): unknown
-  stringify(value: unknown, replacer?: unknown, space?: string | number): string
-}
-
-const exactBigIntJson = (JSONBIG as unknown as (opts: { useNativeBigInt: boolean }) => JsonBigIntRuntime)({
-  useNativeBigInt: true
-})
-
-function parseConfigJson(raw: string): unknown {
-  return exactBigIntJson.parse(raw)
-}
-
-function stringifyConfigJson(value: unknown, space?: number): string {
-  return exactBigIntJson.stringify(value, null, space)
-}
-
-function cloneConfigValue<T>(value: T): T {
-  return parseConfigJson(stringifyConfigJson(value)) as T
-}
-
-function isNumericValue(value: unknown): value is number | bigint {
-  return typeof value === 'number' || typeof value === 'bigint'
-}
-
 const store = useJorManagerStore()
 
 const loading = ref(false)
@@ -1214,8 +761,8 @@ const draftJson = ref('')
 const deployCompanionFiles = ref(true)
 const deployCompanionsOnManualEdit = ref(false)
 const showDroppedObsolete = ref(false)
-const showPeerTargets = ref(false)
-const showTraceOverrides = ref(false)
+const latestValidatedSchemaJson = ref<string | null>(null)
+const latestValidatedSchemaUrl = ref<string | null>(null)
 
 const validating = ref(false)
 const proceeding = ref(false)
@@ -1252,24 +799,6 @@ interface UnresolvedDecision {
 const unresolvedDecisions = ref<Record<string, UnresolvedDecision>>({})
 const unresolvedTargetPaths = ref<Record<string, string>>({})
 
-const newTraceNamespace = ref('')
-const newTraceSeverity = ref('Info')
-
-const TRACE_SEVERITIES = [
-  'Debug', 'Info', 'Notice', 'Warning', 'Error', 'Critical', 'Alert', 'Emergency', 'Silence'
-]
-
-const PEER_TARGET_FIELDS = [
-  'DeadlineTargetNumberOfRootPeers',
-  'DeadlineTargetNumberOfKnownPeers',
-  'DeadlineTargetNumberOfEstablishedPeers',
-  'DeadlineTargetNumberOfActivePeers',
-  'SyncTargetNumberOfRootPeers',
-  'SyncTargetNumberOfKnownPeers',
-  'SyncTargetNumberOfEstablishedPeers',
-  'SyncTargetNumberOfActivePeers'
-]
-
 const modalTitle = computed(() => {
   if (!inspection.value) return 'Modify / Upgrade Node Config'
   return step.value === 1
@@ -1286,6 +815,33 @@ const parsedDraftObject = computed<Record<string, unknown> | null>(() => {
   } catch {
     return null
   }
+})
+
+const parsedOriginalObject = computed<Record<string, unknown> | null>(() => {
+  const raw = inspection.value?.rawJson
+  if (!raw) return null
+  try {
+    const parsed = parseConfigJson(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+})
+
+const activeSchemaJson = computed<string | null>(() => {
+  const draftSchemaUrl =
+    parsedDraftObject.value && typeof parsedDraftObject.value.$schema === 'string'
+      ? parsedDraftObject.value.$schema.trim()
+      : null
+  if (draftSchemaUrl && latestValidatedSchemaUrl.value === draftSchemaUrl && latestValidatedSchemaJson.value) {
+    return latestValidatedSchemaJson.value
+  }
+  if (upgradeMode.value && inspection.value?.migrationPlan?.targetSchemaJson) {
+    return inspection.value.migrationPlan.targetSchemaJson
+  }
+  return inspection.value?.schemaJson ?? latestValidatedSchemaJson.value ?? null
 })
 
 const isDraftSchemaEnvelope = computed(() => {
@@ -1394,6 +950,8 @@ function resetState() {
   unresolvedDecisions.value = {}
   unresolvedTargetPaths.value = {}
   settingsFieldErrors.value = {}
+  latestValidatedSchemaJson.value = null
+  latestValidatedSchemaUrl.value = null
   applyError.value = null
   proceeding.value = false
   validationState.value = { valid: false, schemaUrl: null, schemaFetchFailed: false, issues: [] }
@@ -1421,6 +979,8 @@ async function loadInspection(refreshCatalog: boolean) {
     const res = await store.inspectNodeConfig(generateUUID(), requestedNodeId, refreshCatalog)
     if (seq !== inspectSeq || props.nodeId !== requestedNodeId) return
     inspection.value = res
+    latestValidatedSchemaJson.value = null
+    latestValidatedSchemaUrl.value = null
     unresolvedDecisions.value = {}
     unresolvedTargetPaths.value = {}
     deployCompanionFiles.value = true
@@ -1506,6 +1066,10 @@ async function runOnlineValidation(forceRefreshSchema: boolean) {
       )
       if (seq !== validationSeq) return
       lastValidatedJson.value = snapshot
+      if (res.schemaJson) {
+        latestValidatedSchemaJson.value = res.schemaJson
+        latestValidatedSchemaUrl.value = res.schemaUrl ?? null
+      }
       validationState.value = {
         valid: res.valid,
         schemaUrl: res.schemaUrl ?? null,
@@ -1552,298 +1116,9 @@ function mutateDraft(mutator: (root: Record<string, unknown>, config: Record<str
   return mutateRoot((clone) => mutator(clone, clone.Configuration as Record<string, unknown>))
 }
 
-function ensureSection(parent: Record<string, unknown>, key: string): Record<string, unknown> {
-  if (!parent[key] || typeof parent[key] !== 'object' || Array.isArray(parent[key])) {
-    parent[key] = {}
-  }
-  return parent[key] as Record<string, unknown>
+function handleSchemaEditorMutate(mutator: (cfg: Record<string, unknown>) => void) {
+  mutateDraft((_, cfg) => mutator(cfg))
 }
-
-// Structured Editor accessors
-const editorConsensusMode = computed(() => {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const consensus = cfg?.Consensus as Record<string, unknown> | undefined
-  return typeof consensus?.ConsensusMode === 'string' ? consensus.ConsensusMode : 'PraosMode'
-})
-
-function setConsensusMode(value: unknown) {
-  if (value !== 'PraosMode' && value !== 'GenesisMode') return
-  mutateDraft((_, cfg) => {
-    ensureSection(cfg, 'Consensus').ConsensusMode = value
-  })
-}
-
-const editorPreparedForging = computed(() => {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const consensus = cfg?.Consensus as Record<string, unknown> | undefined
-  return typeof consensus?.PreparedForging === 'boolean' ? consensus.PreparedForging : true
-})
-
-function setPreparedForging(value: unknown) {
-  mutateDraft((_, cfg) => {
-    ensureSection(cfg, 'Consensus').PreparedForging = Boolean(value)
-  })
-}
-
-const editorPeerSharing = computed(() => {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const net = cfg?.Network as Record<string, unknown> | undefined
-  return Boolean(net?.PeerSharing)
-})
-
-function setPeerSharing(value: unknown) {
-  mutateDraft((_, cfg) => {
-    ensureSection(cfg, 'Network').PeerSharing = Boolean(value)
-  })
-}
-
-const editorMaxConcurrencyDeadline = computed(() => {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const net = cfg?.Network as Record<string, unknown> | undefined
-  return isNumericValue(net?.MaxConcurrencyDeadline) ? String(net.MaxConcurrencyDeadline) : ''
-})
-
-const UINT64_MAX = 18446744073709551615n
-const INT64_MAX = 9223372036854775807n
-
-function parseBoundedInteger(str: string, min: bigint, max: bigint): number | bigint | null {
-  if (!/^\d+$/.test(str)) return null
-  try {
-    const val = BigInt(str)
-    if (val < min || val > max) return null
-    return val <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(val) : val
-  } catch {
-    return null
-  }
-}
-
-function setMaxConcurrencyDeadline(value: unknown) {
-  const str = String(value ?? '').trim()
-  if (!str) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, MaxConcurrencyDeadline: null }
-    mutateDraft((_, cfg) => {
-      const net = cfg.Network as Record<string, unknown> | undefined
-      if (net && typeof net === 'object') {
-        delete net.MaxConcurrencyDeadline
-      }
-    })
-    return
-  }
-  const num = parseBoundedInteger(str, 0n, UINT64_MAX)
-  if (num === null) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, MaxConcurrencyDeadline: 'Must be an integer >= 0 (not saved to draft)' }
-    return
-  }
-  settingsFieldErrors.value = { ...settingsFieldErrors.value, MaxConcurrencyDeadline: null }
-  mutateDraft((_, cfg) => {
-    ensureSection(cfg, 'Network').MaxConcurrencyDeadline = num
-  })
-}
-
-function getRawSnapshots(): unknown {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const storage = cfg?.Storage as Record<string, unknown> | undefined
-  const ledgerDb = storage?.LedgerDB as Record<string, unknown> | undefined
-  return ledgerDb?.Snapshots
-}
-
-const isMithrilSnapshots = computed(() => getRawSnapshots() === 'Mithril')
-
-function getSnapshotObj(): Record<string, unknown> | undefined {
-  const snapshots = getRawSnapshots()
-  return snapshots && typeof snapshots === 'object' ? (snapshots as Record<string, unknown>) : undefined
-}
-
-const editorSnapshotInterval = computed(() => {
-  const val = getSnapshotObj()?.Interval
-  return isNumericValue(val) ? String(val) : ''
-})
-const editorNumOfDiskSnapshots = computed(() => {
-  const val = getSnapshotObj()?.NumOfDiskSnapshots
-  return isNumericValue(val) ? String(val) : ''
-})
-const editorSnapshotMinDelay = computed(() => {
-  const val = getSnapshotObj()?.MinDelay
-  return isNumericValue(val) ? String(val) : ''
-})
-const editorSnapshotMaxDelay = computed(() => {
-  const val = getSnapshotObj()?.MaxDelay
-  return isNumericValue(val) ? String(val) : ''
-})
-const editorSnapshotOffset = computed(() => {
-  const val = getSnapshotObj()?.Offset
-  return isNumericValue(val) ? String(val) : ''
-})
-
-function setSnapshotField(field: string, raw: unknown) {
-  const errKey = `Snapshots.${field}`
-  const str = String(raw ?? '').trim()
-  if (!str) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: null }
-    mutateDraft((_, cfg) => {
-      const storage = cfg.Storage as Record<string, unknown> | undefined
-      const ledgerDb = storage?.LedgerDB as Record<string, unknown> | undefined
-      const snapshots = ledgerDb?.Snapshots as Record<string, unknown> | undefined
-      if (snapshots && typeof snapshots === 'object') {
-        delete snapshots[field]
-      }
-    })
-    return
-  }
-  const minVal = field === 'Interval' ? 1n : 0n
-  const num = parseBoundedInteger(str, minVal, UINT64_MAX)
-  if (num === null) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: `Must be an integer >= ${minVal} (not saved)` }
-    return
-  }
-  settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: null }
-  mutateDraft((_, cfg) => {
-    const ledgerDb = ensureSection(ensureSection(cfg, 'Storage'), 'LedgerDB')
-    ensureSection(ledgerDb, 'Snapshots')[field] = num
-  })
-}
-
-function applyJorManagerSnapshotDefaults() {
-  mutateDraft((_, cfg) => {
-    const ledgerDb = ensureSection(ensureSection(cfg, 'Storage'), 'LedgerDB')
-    const snapshots = ensureSection(ledgerDb, 'Snapshots')
-    snapshots.Interval = 4320
-    snapshots.NumOfDiskSnapshots = 2
-  })
-}
-
-const externalHermodTracingPath = computed(() => {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  return typeof cfg?.HermodTracing === 'string' ? cfg.HermodTracing : null
-})
-const isExternalHermodTracing = computed(() => externalHermodTracingPath.value !== null)
-
-function getForwarderObj(): Record<string, unknown> | undefined {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const tracing = cfg?.HermodTracing as Record<string, unknown> | undefined
-  if (!tracing || typeof tracing !== 'object') return undefined
-  const fwd = tracing.TraceOptionForwarder
-  return fwd && typeof fwd === 'object' ? (fwd as Record<string, unknown>) : undefined
-}
-
-const editorForwarderQueueSize = computed(() => {
-  const val = getForwarderObj()?.queueSize
-  return isNumericValue(val) ? String(val) : ''
-})
-const editorForwarderMaxReconnectDelay = computed(() => {
-  const val = getForwarderObj()?.maxReconnectDelay
-  return isNumericValue(val) ? String(val) : ''
-})
-
-function setForwarderField(field: 'queueSize' | 'maxReconnectDelay', raw: unknown) {
-  if (isExternalHermodTracing.value) return
-  const errKey = `Forwarder.${field}`
-  const str = String(raw ?? '').trim()
-  if (!str) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: null }
-    mutateDraft((_, cfg) => {
-      const tracing = cfg.HermodTracing as Record<string, unknown> | undefined
-      const fwd = tracing?.TraceOptionForwarder as Record<string, unknown> | undefined
-      if (fwd && typeof fwd === 'object') {
-        delete fwd[field]
-        if (field === 'queueSize') {
-          delete fwd.connQueueSize
-          delete fwd.disconnQueueSize
-        }
-        if (Object.keys(fwd).length === 0 && tracing) {
-          delete tracing.TraceOptionForwarder
-        }
-      }
-    })
-    return
-  }
-  const num = Number(str)
-  if (!Number.isSafeInteger(num) || num < 1) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: 'Must be an integer >= 1 (not saved)' }
-    return
-  }
-  settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: null }
-  mutateDraft((_, cfg) => {
-    const tracing = ensureSection(cfg, 'HermodTracing')
-    const fwd = ensureSection(tracing, 'TraceOptionForwarder')
-    const legacyQueue = Math.max(Number(fwd.connQueueSize ?? 0), Number(fwd.disconnQueueSize ?? 0))
-    delete fwd.connQueueSize
-    delete fwd.disconnQueueSize
-    if (!isNumericValue(fwd.queueSize)) fwd.queueSize = legacyQueue > 0 ? legacyQueue : 128
-    if (!isNumericValue(fwd.maxReconnectDelay)) fwd.maxReconnectDelay = 30
-    fwd[field] = num
-  })
-}
-
-function getPeerTargetValue(field: string): string {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const net = cfg?.Network as Record<string, unknown> | undefined
-  const val = net?.[field]
-  return isNumericValue(val) ? String(val) : ''
-}
-
-function setPeerTargetValue(field: string, raw: unknown) {
-  const errKey = `Peer.${field}`
-  const str = String(raw ?? '').trim()
-  if (!str) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: null }
-    mutateDraft((_, cfg) => {
-      const net = ensureSection(cfg, 'Network')
-      delete net[field]
-    })
-    return
-  }
-  const num = parseBoundedInteger(str, 0n, INT64_MAX)
-  if (num === null) {
-    settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: 'Must be an integer >= 0 (not saved)' }
-    return
-  }
-  settingsFieldErrors.value = { ...settingsFieldErrors.value, [errKey]: null }
-  mutateDraft((_, cfg) => {
-    const net = ensureSection(cfg, 'Network')
-    net[field] = num
-  })
-}
-
-const traceNamespaceEntries = computed(() => {
-  const cfg = parsedDraftObject.value?.Configuration as Record<string, unknown> | undefined
-  const tracing = cfg?.HermodTracing as Record<string, unknown> | undefined
-  const traceOpts = tracing?.TraceOptions as Record<string, Record<string, unknown>> | undefined
-  if (!traceOpts || typeof traceOpts !== 'object') return []
-  return Object.entries(traceOpts)
-    .filter(([ns]) => ns !== '')
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([namespace, entry]) => ({
-      namespace,
-      severity: typeof entry?.severity === 'string' ? entry.severity : 'Notice'
-    }))
-})
-
-function addTraceOptionOverride() {
-  const ns = newTraceNamespace.value.trim()
-  if (!ns || FORBIDDEN_PATH_SEGMENTS.has(ns)) return
-  mutateDraft((_, cfg) => {
-    const traceOpts = ensureSection(ensureSection(cfg, 'HermodTracing'), 'TraceOptions')
-    ensureSection(traceOpts, ns).severity = newTraceSeverity.value
-  })
-  newTraceNamespace.value = ''
-}
-
-function updateTraceSeverity(namespace: string, severity: string) {
-  mutateDraft((_, cfg) => {
-    const traceOpts = ensureSection(ensureSection(cfg, 'HermodTracing'), 'TraceOptions')
-    ensureSection(traceOpts, namespace).severity = severity
-  })
-}
-
-function removeTraceNamespace(namespace: string) {
-  mutateDraft((_, cfg) => {
-    const traceOpts = ensureSection(ensureSection(cfg, 'HermodTracing'), 'TraceOptions')
-    delete traceOpts[namespace]
-  })
-}
-
-const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function parseJsonPointerSegments(rawPath: string): string[] | null {
   const trimmed = rawPath.trim()

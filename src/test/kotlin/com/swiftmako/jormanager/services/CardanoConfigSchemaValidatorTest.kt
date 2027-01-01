@@ -393,6 +393,36 @@ class CardanoConfigSchemaValidatorTest {
     }
 
     @Test
+    fun `getSchemaJson returns cached schema for allowlisted URLs and rejects disallowed URLs`() {
+        var fetches = 0
+        val validator =
+            CardanoConfigSchemaValidator(
+                stubBuilder {
+                    fetches++
+                    200 to sampleV5Schema
+                },
+            )
+        val allowedUrl = "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json"
+        val first = validator.getSchemaJson(allowedUrl)
+        val second = validator.getSchemaJson(allowedUrl)
+        assertThat(first).isNotNull()
+        assertThat(first).contains("\"ConsensusMode\"")
+        assertThat(second).isEqualTo(first)
+        assertThat(fetches).isEqualTo(1)
+
+        // Force refresh re-fetches from upstream
+        val refreshed = validator.getSchemaJson(allowedUrl, forceRefresh = true)
+        assertThat(refreshed).isEqualTo(first)
+        assertThat(fetches).isEqualTo(2)
+
+        // Disallowed or blank URLs return null without fetching
+        assertThat(validator.getSchemaJson("https://evil.example.com/config.schema.json")).isNull()
+        assertThat(validator.getSchemaJson("   ")).isNull()
+        assertThat(validator.getSchemaJson(null)).isNull()
+        assertThat(fetches).isEqualTo(2)
+    }
+
+    @Test
     fun `Spring AutowiredAnnotationBeanPostProcessor resolves unambiguous constructors for all config services`() {
         val processor = org.springframework.beans.factory.annotation
             .AutowiredAnnotationBeanPostProcessor()

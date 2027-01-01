@@ -358,6 +358,7 @@ class NodeConfigMigrationAndServiceTest {
                 valid = true,
                 schemaUrl = "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json",
             )
+        every { schemaValidator.getSchemaJson(any(), any()) } returns """{"type":"object","properties":{"Configuration":{"type":"object","properties":{}}}}"""
 
         val pendingIds = ConcurrentHashMap.newKeySet<Long>()
         val service =
@@ -380,7 +381,9 @@ class NodeConfigMigrationAndServiceTest {
         val inspected = service.inspect(NodeConfigInspectRequest(UUID.randomUUID().toString(), 10L))
         assertThat(inspected.upgradeAvailable).isTrue()
         assertThat(inspected.detectedNetwork).isEqualTo("mainnet")
+        assertThat(inspected.schemaJson).isNull()
         val plan = requireNotNull(inspected.migrationPlan)
+        assertThat(plan.targetSchemaJson).contains("\"Configuration\"")
         val dijkstraPlan = plan.companionFiles.single { it.filename == "dijkstra-genesis.json" }
         assertThat(dijkstraPlan.status).isEqualTo("WILL_REPLACE")
         val checkpointsPlan = plan.companionFiles.single { it.filename == "checkpoints.json" }
@@ -506,6 +509,7 @@ class NodeConfigMigrationAndServiceTest {
                 valid = true,
                 schemaUrl = "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json",
             )
+        every { schemaValidator.getSchemaJson(any(), any()) } returns """{"type":"object","properties":{"Configuration":{"type":"object","properties":{}}}}"""
 
         val service =
             NodeConfigService(
@@ -565,6 +569,7 @@ class NodeConfigMigrationAndServiceTest {
                 ),
             )
         assertThat(absRes.valid).isTrue()
+        assertThat(absRes.schemaJson).contains("\"Configuration\"")
     }
 
     @Test
@@ -616,6 +621,7 @@ class NodeConfigMigrationAndServiceTest {
         val schemaValidator = mockk<CardanoConfigSchemaValidator>()
         every { schemaValidator.validate(any<tools.jackson.databind.JsonNode>(), any()) } returns
             SchemaValidationResult(valid = true, schemaUrl = "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json")
+        every { schemaValidator.getSchemaJson(any(), any()) } returns """{"type":"object","properties":{"Configuration":{"type":"object","properties":{}}}}"""
 
         val service =
             NodeConfigService(
@@ -927,6 +933,7 @@ class NodeConfigMigrationAndServiceTest {
         val schemaValidator = mockk<CardanoConfigSchemaValidator>()
         every { schemaValidator.validate(any<tools.jackson.databind.JsonNode>(), any()) } returns
             SchemaValidationResult(valid = true, schemaUrl = "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json")
+        every { schemaValidator.getSchemaJson(any(), any()) } returns """{"type":"object","properties":{"Configuration":{"type":"object","properties":{}}}}"""
 
         val service =
             NodeConfigService(
@@ -945,6 +952,7 @@ class NodeConfigMigrationAndServiceTest {
         val inspect = service.inspect(NodeConfigInspectRequest(requestId = "00000000-0000-0000-0000-000000000099", nodeId = 10L))
         assertThat(inspect.upgradeAvailable).isFalse()
         assertThat(inspect.upgradeReasons).isEmpty()
+        assertThat(inspect.schemaJson).contains("\"Configuration\"")
     }
 
     @Test
