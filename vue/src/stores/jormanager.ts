@@ -31,7 +31,10 @@ import type {
   TopologySnapshotResponse,
   TopologySaveResult,
   TopologyApplyResult,
-  TopologyUpdatePublicAliasResult
+  TopologyUpdatePublicAliasResult,
+  NodeConfigInspectResponse,
+  NodeConfigValidateResponse,
+  NodeConfigApplyResponse
 } from '@/types'
 
 const exactJson = JSONBIG({ storeAsString: true })
@@ -54,7 +57,9 @@ const READ_QUERY_ENDPOINTS = new Set([
   '/jormanager/node/chainstatus',
   '/jormanager/leios/status',
   '/jormanager/calculatefee',
-  '/jormanager/topology'
+  '/jormanager/topology',
+  '/jormanager/node/config/inspect',
+  '/jormanager/node/config/validate'
 ])
 
 interface RawSocketLike {
@@ -546,6 +551,9 @@ export const useJorManagerStore = defineStore('jormanager', {
         if (node.leiosPendingRestart !== undefined) {
           displayNode.leiosPendingRestart = node.leiosPendingRestart
         }
+        if (node.configPendingRestart !== undefined) {
+          displayNode.configPendingRestart = node.configPendingRestart
+        }
         if (node.leiosKeyStatus !== undefined) {
           displayNode.leiosKeyStatus = node.leiosKeyStatus
         }
@@ -780,6 +788,9 @@ export const useJorManagerStore = defineStore('jormanager', {
         case 'topology_saved':
         case 'topology_applied':
         case 'topology_public_alias_updated':
+        case 'node_config_inspect':
+        case 'node_config_validate':
+        case 'node_config_apply':
         case 'leios_key_prepared':
         case 'leios_key_imported':
         case 'leios_key_installation':
@@ -840,6 +851,14 @@ export const useJorManagerStore = defineStore('jormanager', {
               this.toastSuccess = { title: 'Host Deleted', message: result.message }
             } else if (message.exception) {
               this.toastError = { title: 'Delete Host Error', message: message.exception.message }
+            }
+          }
+          if (message.type === 'node_config_apply') {
+            const result = message.data as NodeConfigApplyResponse | undefined
+            if (result?.message) {
+              this.toastSuccess = { title: 'Config Saved', message: result.message }
+            } else if (message.exception && message.exception.code !== 'UNAUTHORIZED') {
+              this.toastError = { title: 'Config Save Error', message: message.exception.message }
             }
           }
           if (message.type === 'topology_snapshot') {
@@ -2039,6 +2058,49 @@ export const useJorManagerStore = defineStore('jormanager', {
       return this.socketRequest<TopologyUpdatePublicAliasResult>(
         '/jormanager/topology/public-alias',
         'topology_public_alias_updated',
+        { requestId, ...payload }
+      )
+    },
+
+    inspectNodeConfig(
+      requestId: string,
+      nodeId: number,
+      refreshCatalog = false
+    ): Promise<NodeConfigInspectResponse> {
+      return this.socketRequest<NodeConfigInspectResponse>(
+        '/jormanager/node/config/inspect',
+        'node_config_inspect',
+        { requestId, nodeId, refreshCatalog }
+      )
+    },
+
+    validateNodeConfig(
+      requestId: string,
+      nodeId: number,
+      draftJson: string,
+      forceRefreshSchema = false
+    ): Promise<NodeConfigValidateResponse> {
+      return this.socketRequest<NodeConfigValidateResponse>(
+        '/jormanager/node/config/validate',
+        'node_config_validate',
+        { requestId, nodeId, draftJson, forceRefreshSchema }
+      )
+    },
+
+    applyNodeConfig(
+      requestId: string,
+      payload: {
+        nodeId: number
+        spendingPassword: string
+        expectedCurrentSha256: string
+        draftJson: string
+        deployCompanionFiles?: boolean
+        targetCatalogFileId?: number | null
+      }
+    ): Promise<NodeConfigApplyResponse> {
+      return this.socketRequest<NodeConfigApplyResponse>(
+        '/jormanager/node/config/apply',
+        'node_config_apply',
         { requestId, ...payload }
       )
     }

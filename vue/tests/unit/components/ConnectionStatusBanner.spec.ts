@@ -141,6 +141,7 @@ describe('ConnectionStatusBanner and persistent App shell', () => {
       sshPemPath: '',
       cardanoCliPath: '/usr/local/bin/cardano-cli',
       cardanoNodePath: '/usr/local/bin/cardano-node',
+      cardanoNodeVersion: '12.0.1',
       nodeHomePath: '/opt/cardano'
     }]
     store.files = [

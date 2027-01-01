@@ -45,6 +45,8 @@ data class CreateNodeRequest(
     @param:JsonProperty("relays") val relays: List<Relay>?,
     @param:JsonProperty("metadata") val metadata: Metadata?,
     @param:JsonProperty("sudoPassword") val sudoPassword: String,
+    @param:JsonProperty("consensusMode") val consensusMode: String? = null,
+    @param:JsonProperty("overrideNodeVersionWarning") val overrideNodeVersionWarning: Boolean = false,
 ) {
     override fun toString(): String = "CreateNodeRequest(hostId=$hostId, parentId=$parentId, name=$name, type=$type, credentials=[REDACTED], metadata=[REDACTED])"
 }

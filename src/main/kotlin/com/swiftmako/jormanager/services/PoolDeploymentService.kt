@@ -145,7 +145,11 @@ class PoolDeploymentService(
         safe(spec.host.nodeHomePath)
         safe(spec.host.cardanoNodePath)
         safe(spec.host.cardanoCliPath)
-        configurationFiles.validate(spec.assets)
+        configurationFiles.validate(
+            assets = spec.assets,
+            requireSchemaEnvelope = spec.parent == null,
+            allowAbsoluteOperatorPaths = spec.parent != null,
+        )
 
         val connection = HostConnection(spec.host, spec.parent)
         val folder = safe("${spec.host.nodeHomePath}/${spec.parent?.name ?: spec.name}")

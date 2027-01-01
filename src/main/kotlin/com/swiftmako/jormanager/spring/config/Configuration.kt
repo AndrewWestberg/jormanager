@@ -158,6 +158,10 @@ class Configuration {
     @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
     fun getLeiosPendingRestartNodeIds(): MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
+    @Bean("configPendingRestartNodeIds")
+    @Scope(ConfigurableBeanFactory.SCOPE_SINGLETON)
+    fun getConfigPendingRestartNodeIds(): MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
     companion object {
         const val DEFAULT_HTTP_TIMEOUT_SECONDS = 10L
 

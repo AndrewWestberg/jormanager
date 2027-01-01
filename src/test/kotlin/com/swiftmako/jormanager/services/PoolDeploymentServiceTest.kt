@@ -117,7 +117,7 @@ class PoolDeploymentServiceTest {
         systemd: Boolean = true,
         failRestart: Boolean = false,
     ) {
-        every { configs.validate(any()) } returns Unit
+        every { configs.validate(any(), any(), any()) } returns Unit
         every { configs.renderTopology(any()) } returns "{}"
         every { wallet.isValidSpendingPassword("password") } returns true
         every { wallet.getSKeyContent(any(), "password") } answers { firstArg<File>().content }

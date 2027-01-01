@@ -144,17 +144,50 @@ class NodeConfigurationFilesTest {
         assertThat(json.readTree(rendered).path("peerSnapshotFile").asString()).isEqualTo("peer-snapshot.json")
     }
 
+    @Test
+    fun legacyFlatConfigIsRejectedForNewNodeCreationButAcceptedForExistingParentCore() {
+        val emptyHash = "c09da522dac261c3d2566230bed10d2f3ef13f8e7654576c12e857e07f786098"
+        val legacyAssets =
+            configuration(false).apply {
+                put(
+                    "config.json",
+                    """{
+                        "RequiresNetworkMagic":"RequiresMagic",
+                        "ByronGenesisHash":"05df5fb533f1c30bdca8821131a5160e707ca393b19df4ecee2cd036a60c8b1e",
+                        "ShelleyGenesisHash":"fa6b1cef09327da20e27dddf40d44dc5cfb01f0e06906d7c76f48157784e5acb",
+                        "AlonzoGenesisHash":"$emptyHash",
+                        "ConwayGenesisHash":"$emptyHash"
+                    }""".toByteArray(),
+                )
+            }
+        assertThat(assertThrows<IllegalArgumentException> { validator.validate(legacyAssets) }.message)
+            .contains("Legacy flat config.json files are not supported")
+        validator.validate(legacyAssets, requireSchemaEnvelope = false)
+    }
+
     // Hashes independently calculated with Python hashlib.blake2b(digest_size=32).
     private fun configuration(dijkstra: Boolean): MutableMap<String, ByteArray> {
         val emptyHash = "c09da522dac261c3d2566230bed10d2f3ef13f8e7654576c12e857e07f786098"
         val config = """{
-            "RequiresNetworkMagic":"RequiresMagic",
-            "ByronGenesisHash":"05df5fb533f1c30bdca8821131a5160e707ca393b19df4ecee2cd036a60c8b1e",
-            "ShelleyGenesisHash":"fa6b1cef09327da20e27dddf40d44dc5cfb01f0e06906d7c76f48157784e5acb",
-            "AlonzoGenesisHash":"$emptyHash","ConwayGenesisHash":"$emptyHash"
-            ${if (dijkstra) ",\"DijkstraGenesisFile\":\"musashi-dijkstra-genesis.json\",\"DijkstraGenesisHash\":\"$emptyHash\"" else ""}
+            "${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json",
+            "Version":5,
+            "MinNodeVersion":"12.0.0",
+            "Configuration":{
+                "Protocol":{
+                    "RequiresNetworkMagic":"RequiresMagic",
+                    "ByronGenesisFile":"byron-genesis.json",
+                    "ByronGenesisHash":"05df5fb533f1c30bdca8821131a5160e707ca393b19df4ecee2cd036a60c8b1e",
+                    "ShelleyGenesisFile":"shelley-genesis.json",
+                    "ShelleyGenesisHash":"fa6b1cef09327da20e27dddf40d44dc5cfb01f0e06906d7c76f48157784e5acb",
+                    "AlonzoGenesisFile":"alonzo-genesis.json",
+                    "AlonzoGenesisHash":"$emptyHash",
+                    "ConwayGenesisFile":"conway-genesis.json",
+                    "ConwayGenesisHash":"$emptyHash"
+                    ${if (dijkstra) ",\"DijkstraGenesisFile\":\"preview-dijkstra-genesis.json\",\"DijkstraGenesisHash\":\"$emptyHash\"" else ""}
+                }
+            }
         }"""
-        val topology = """{"bootstrapPeers":[{"address":"relay.example.test","port":3001}]${if (dijkstra) ",\"peerSnapshotFile\":\"musashi-peer-snapshot.json\"" else ""}}"""
+        val topology = """{"bootstrapPeers":[{"address":"relay.example.test","port":3001}]${if (dijkstra) ",\"peerSnapshotFile\":\"preview-peer-snapshot.json\"" else ""}}"""
         return mutableMapOf(
             "byron-genesis.json" to """{"protocolConsts":{"protocolMagic":164},"startTime":0}""".toByteArray(),
             "shelley-genesis.json" to """{"networkMagic":164,"systemStart":"1970-01-01T00:00:00Z"}""".toByteArray(),

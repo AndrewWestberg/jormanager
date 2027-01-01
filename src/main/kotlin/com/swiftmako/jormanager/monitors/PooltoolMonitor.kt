@@ -155,7 +155,8 @@ class PooltoolMonitor
                             fileRepository.findByIdOrNull(node.configFileId)
                                 ?: throw IOException("Unable to read config file")
                         val shelleyGenesisHash =
-                            requireNotNull(lenientJsonMapper.readValue(configFile.content, Config::class.java))
+                            Config
+                                .parse(configFile.content, lenientJsonMapper)
                                 .shelleyGenesisHash
                                 .hexToByteArray()
 

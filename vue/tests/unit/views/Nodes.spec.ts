@@ -459,11 +459,47 @@ describe('KES Pending Restart indicator and row overflow menu', () => {
     expect(wrapper.text()).toContain('Relay')
     expect(wrapper.findAll('tbody .jm-pill-rose')).toHaveLength(0)
 
-    // Primary visible row actions + overflow menu for Block Producer
+    // Primary visible row actions + overflow menu for Block Producer & Relay (config modify/upgrade)
     expect(wrapper.find('[data-testid="rotate-kes-btn-1"]').text()).toContain('Rotate KES')
     expect(wrapper.find('[data-testid="node-actions-menu-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="node-config-menu-item-1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="restart-node-btn-2"]').text()).toContain('Restart node')
-    expect(wrapper.find('[data-testid="node-actions-menu-2"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="node-actions-menu-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="node-config-menu-item-2"]').exists()).toBe(true)
+  })
+
+  it('shows Pending Restart badge for configPendingRestart on relay and hides config menu on pool child nodes', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.hosts = [{ id: 1, type: 'local', hostname: 'relay-host', cardanoCliPath: '/bin/cardano-cli', cardanoNodePath: '/bin/cardano-node', sshUser: 'cardano', sshPort: 22, sshPemPath: '', nodeHomePath: '/nodes' }]
+    store.nodes = [
+      { id: 10, hostId: 1, name: 'rel1', type: 'relay', color: '#38bdf8', configPendingRestart: true },
+      { id: 11, hostId: 1, name: 'bp1', type: 'core', color: '#10b981' },
+      { id: 12, hostId: 1, parentId: 11, name: 'child1', type: 'pool', color: '#f59e0b' }
+    ]
+
+    const wrapper = mount(Nodes, {
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': true,
+          LeiosKeyPanel: true,
+          NodeConfigModal: true,
+          AddNodeWizard: true,
+          GovernanceVoteModal: true
+        },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Pending Restart')
+    expect(wrapper.find('[data-testid="node-config-menu-item-10"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="node-config-menu-item-11"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="node-config-menu-item-12"]').exists()).toBe(false)
   })
 
   it('normalizes -1 staking account sentinels to null when opening pool config modal from the overflow menu', async () => {

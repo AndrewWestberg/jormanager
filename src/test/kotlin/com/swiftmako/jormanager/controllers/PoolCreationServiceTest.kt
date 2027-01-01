@@ -279,7 +279,7 @@ class PoolCreationServiceTest {
             every { protocolParams.query(targetHost, eraObserver, any(), era, "--testnet-magic 42", "--socket-path /nodes/observer/db/socket") } returns
                 protocolParamsJson
             every { configFiles.resolve(any()) } returns assets
-            every { configFiles.validate(any()) } answers {
+            every { configFiles.validate(any(), any(), any()) } answers {
                 validatedAssets += firstArg<Map<String, ByteArray>>()
             }
             every { configFiles.renderTopology(any()) } answers {
@@ -288,7 +288,9 @@ class PoolCreationServiceTest {
 
             every { nodeController.allocatePrometheusPort(2L, any(), any()) } returns 12798
             every { nodeController.allocateTracingPort(12798, any()) } returns 12799
-            every { nodeController.renderManagedConfig(any(), any(), any(), any(), any(), any()) } returns "{}"
+            every { nodeController.verifyNewNodeHostVersion(any(), any(), any(), any()) } returns Unit
+            every { nodeController.validateRenderedConfigOnline(any()) } returns Unit
+            every { nodeController.renderManagedConfig(any(), any(), any(), any(), any(), any(), any(), any()) } returns "{}"
             every { nodeController.publishPoolMetadataMaterial(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
                 events += "metadata"
                 if (failMetadata) throw IllegalStateException("metadata upload failed")

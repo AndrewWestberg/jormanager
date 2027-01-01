@@ -284,7 +284,9 @@ class TopologyService(
                 runCatching {
                     if (connection.commandFileExists(configPath)) {
                         val configTree = jsonMapper.readTree(connection.commandReadFile(configPath))
-                        configTree.get("PeerSharing")?.takeIf { it.isBoolean }?.asBoolean()
+                        com.swiftmako.jormanager.model.CardanoNodeConfig
+                            .parse(configTree)
+                            .peerSharing
                     } else {
                         null
                     }

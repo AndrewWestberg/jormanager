@@ -520,4 +520,79 @@ describe('node file selection', () => {
 
     wrapper.unmount()
   })
+
+  it('excludes auxiliary db-sync/backup files, supports ConsensusMode selection, and gates cardano-node < 12.0.1 with explicit override', async () => {
+    const store = useJorManagerStore()
+    store.files = [
+      ...files,
+      { value: 30, text: 'mainnet-db-sync-config.json' },
+      { value: 31, text: 'mainnet-config.json.5.bak' },
+      { value: 32, text: 'mainnet-config.json' }
+    ]
+    store.hosts = [
+      {
+        id: 1,
+        type: 'remote',
+        hostname: 'old-node.example',
+        sshUser: 'cardano',
+        sshPort: 22,
+        sshPemPath: '/key',
+        cardanoCliPath: '/bin/cardano-cli',
+        cardanoNodePath: '/bin/cardano-node',
+        cardanoNodeVersion: '10.7.0',
+        nodeHomePath: '/opt/cardano'
+      },
+      {
+        id: 2,
+        type: 'remote',
+        hostname: 'new-node.example',
+        sshUser: 'cardano',
+        sshPort: 22,
+        sshPemPath: '/key',
+        cardanoCliPath: '/bin/cardano-cli',
+        cardanoNodePath: '/bin/cardano-node',
+        cardanoNodeVersion: '12.0.1',
+        nodeHomePath: '/opt/cardano'
+      }
+    ]
+    vi.spyOn(store, 'requestHosts').mockImplementation(() => {})
+    vi.spyOn(store, 'requestFileOptions').mockImplementation(() => {})
+
+    const wrapper = shallowMount(AddNodeWizard, { global: { stubs: ['font-awesome-icon'] } })
+    const state = wrapper.vm as unknown as WizardState & { jsonFileOptions: Array<{ value: number; text: string }> }
+
+    expect(state.jsonFileOptions.map(f => f.text)).not.toContain('mainnet-db-sync-config.json')
+    expect(state.jsonFileOptions.map(f => f.text)).not.toContain('mainnet-config.json.5.bak')
+    expect(state.jsonFileOptions.map(f => f.text)).toContain('mainnet-config.json')
+
+    Object.assign(state.formNode, {
+      host: 1,
+      name: 'rel1',
+      type: 'relay',
+      listen: '0.0.0.0',
+      port: 3001,
+      processorThreads: 2,
+      consensusMode: 'PraosMode',
+      genesisByron: 1,
+      genesisShelley: 2,
+      genesisAlonzo: 3,
+      genesisConway: 4,
+      config: 6,
+      topology: 7
+    })
+    await nextTick()
+
+    // Host 1 reports 10.7.0 (< 12.0.1): blocked until explicitly overridden
+    expect(state.validateStep1()).toBe(false)
+    state.formNode.overrideNodeVersionWarning = true
+    expect(state.validateStep1()).toBe(true)
+
+    // Switching to host 2 (12.0.1) resets override and passes directly
+    state.formNode.host = 2
+    await nextTick()
+    expect(state.formNode.overrideNodeVersionWarning).toBe(false)
+    expect(state.validateStep1()).toBe(true)
+
+    wrapper.unmount()
+  })
 })

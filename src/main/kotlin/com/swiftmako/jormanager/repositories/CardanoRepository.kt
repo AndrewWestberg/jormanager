@@ -134,10 +134,7 @@ class CardanoRepository
                 return cached.networkKey
             }
             val genesis = shelley.parsed
-            val parsed =
-                requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java)) {
-                    "Invalid node configuration"
-                }
+            val parsed = Config.parse(config.content, lenientJsonMapper)
             val byronHash = requireNotNull(parsed.byronGenesisHash) { "Byron genesis identity unavailable" }
             val requiresNetworkMagic = requireNotNull(parsed.requiresNetworkMagic) { "Incomplete network identity" }
             require(

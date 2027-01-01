@@ -204,43 +204,65 @@ class OutboundHttpClientsTest {
     }
 
     @Test
-    fun `EnvironmentMonitor reuses single RestClient validates URI origin rules and saves only valid files`() {
+    fun `EnvironmentMonitor reuses single RestClient validates URI origin rules excludes db-sync promotes preprod-pre and synthesizes mainnet v5`() {
         val builderBuildCalls = AtomicInteger(0)
         val requestedUris = CopyOnWriteArrayList<URI>()
-        val catalogFetched = CountDownLatch(1)
         val savedFiles = CopyOnWriteArrayList<File>()
+        val dijkstraContent = """{"maxRefScriptSizePerBlock":1048576}"""
+        val dijkstraHash =
+            com.swiftmako.jormanager.utils.Blake2b
+                .hash256(dijkstraContent.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
 
-        val catalogHtml =
+        val previewHtml =
             """
             <html><body>
-              <a href="https://bluecheesestakehouse.com/jormanager/mainnet-config.json">valid default port</a>
-              <a href="https://bluecheesestakehouse.com:443/jormanager/mainnet-shelley.json">valid 443 port</a>
-              <a href="http://bluecheesestakehouse.com/jormanager/http-rejected.json">non-https</a>
-              <a href="https://other.example.com/jormanager/host-rejected.json">wrong host</a>
-              <a href="https://bluecheesestakehouse.com:8443/jormanager/port-rejected.json">wrong port</a>
-              <a href="https://user:pass@bluecheesestakehouse.com/jormanager/userinfo-rejected.json">userinfo</a>
-              <a href="https://bluecheesestakehouse.com/jormanager/fragment-rejected.json#frag">fragment</a>
-              <a href="https://bluecheesestakehouse.com/jormanager/bad space.json">invalid uri</a>
-              <a href="https://bluecheesestakehouse.com/jormanager/">directory trailing slash</a>
+              <a href="environments/preview/config.json">config</a>
+              <a href="environments/preview/db-sync-config.json">db-sync excluded</a>
+              <a href="environments/preview/submit-api-config.json">submit-api excluded</a>
+              <a href="http://book.play.dev.cardano.org/environments/preview/topology.json">non-https rejected</a>
+              <a href="https://other.example.com/environments/preview/topology.json">wrong host rejected</a>
+              <a href="https://book.play.dev.cardano.org:8443/environments/preview/topology.json">wrong port rejected</a>
+              <a href="https://user:pass@book.play.dev.cardano.org/environments/preview/topology.json">userinfo rejected</a>
+              <a href="https://book.play.dev.cardano.org/environments/preview/topology.json#frag">fragment rejected</a>
             </body></html>
             """.trimIndent()
+        val preprodV2Html = """<html><body><a href="environments/preprod/config.json">v2</a></body></html>"""
+        val preprodPreV5Html =
+            """
+            <html><body>
+              <a href="environments-pre/preprod/config.json">v5</a>
+              <a href="environments-pre/preprod/dijkstra-genesis.json">dijkstra</a>
+            </body></html>
+            """.trimIndent()
+        val mainnetV2Html =
+            """
+            <html><body>
+              <a href="environments/mainnet/config.json">v2</a>
+              <a href="environments/mainnet/shelley-genesis.json">shelley</a>
+              <a href="environments/mainnet/db-sync-config.json">excluded</a>
+            </body></html>
+            """.trimIndent()
+
+        val previewV5Config = """{"${'$'}schema":"${EnvironmentMonitor.V5_SCHEMA_URL}","Version":5,"MinNodeVersion":"12.0.0","Configuration":{"Protocol":{"DijkstraGenesisFile":"dijkstra-genesis.json","DijkstraGenesisHash":"$dijkstraHash"}}}"""
+        val preprodV2Config = """{"${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v2/schemas/config.schema.json","Version":2,"MinNodeVersion":"11.2.0","Configuration":{"Protocol":{}}}"""
+        val preprodV5Config = """{"${'$'}schema":"${EnvironmentMonitor.V5_SCHEMA_URL}","Version":5,"MinNodeVersion":"12.0.0","Configuration":{"Protocol":{"DijkstraGenesisFile":"dijkstra-genesis.json","DijkstraGenesisHash":"$dijkstraHash"}}}"""
+        val mainnetV2Config = """{"${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v2/schemas/config.schema.json","Version":2,"MinNodeVersion":"11.2.0","Configuration":{"Protocol":{"RequiresNetworkMagic":"RequiresNoMagic"}}}"""
 
         val factory =
             stubFactory { uri, _, _, _ ->
                 requestedUris += uri
                 when (uri.path) {
-                    "/jormanager/index.html" ->
-                        InMemoryResponse(
-                            200,
-                            catalogHtml.toByteArray(),
-                            HttpHeaders().apply { contentType = MediaType.TEXT_HTML },
-                        )
-                    "/jormanager/mainnet-config.json" ->
-                        InMemoryResponse(200, """{"Network":"mainnet"}""".toByteArray())
-                    "/jormanager/mainnet-shelley.json" ->
-                        InMemoryResponse(200, """{"NetworkMagic":764824073}""".toByteArray()).also {
-                            catalogFetched.countDown()
-                        }
+                    "/env-preview.html" -> InMemoryResponse(200, previewHtml.toByteArray(), HttpHeaders().apply { contentType = MediaType.TEXT_HTML })
+                    "/environments/preview/config.json" -> InMemoryResponse(200, previewV5Config.toByteArray())
+                    "/env-preprod.html" -> InMemoryResponse(200, preprodV2Html.toByteArray(), HttpHeaders().apply { contentType = MediaType.TEXT_HTML })
+                    "/environments/preprod/config.json" -> InMemoryResponse(200, preprodV2Config.toByteArray())
+                    "/adv-preprod.html" -> InMemoryResponse(200, preprodPreV5Html.toByteArray(), HttpHeaders().apply { contentType = MediaType.TEXT_HTML })
+                    "/environments-pre/preprod/config.json" -> InMemoryResponse(200, preprodV5Config.toByteArray())
+                    "/environments-pre/preprod/dijkstra-genesis.json" -> InMemoryResponse(200, dijkstraContent.toByteArray())
+                    "/env-mainnet.html" -> InMemoryResponse(200, mainnetV2Html.toByteArray(), HttpHeaders().apply { contentType = MediaType.TEXT_HTML })
+                    "/environments/mainnet/config.json" -> InMemoryResponse(200, mainnetV2Config.toByteArray())
+                    "/environments/mainnet/shelley-genesis.json" -> InMemoryResponse(200, """{"networkMagic":764824073}""".toByteArray())
                     else -> error("Unexpected catalog file fetch: $uri")
                 }
             }
@@ -257,8 +279,7 @@ class OutboundHttpClientsTest {
 
         val fileRepository =
             mockk<FileRepository> {
-                every { findByName("mainnet-config.json") } returns null
-                every { findByName("mainnet-shelley.json") } returns File(id = 1L, name = "mainnet-shelley.json", content = """{"old":true}""")
+                every { findByName(any()) } returns null
                 every { save(any<File>()) } answers {
                     firstArg<File>().also { savedFiles += it }
                 }
@@ -266,61 +287,56 @@ class OutboundHttpClientsTest {
 
         val monitor = EnvironmentMonitor(countingBuilder, fileRepository)
         assertThat(builderBuildCalls.get()).isEqualTo(1)
-
-        monitor.start()
-        try {
-            assertThat(catalogFetched.await(3, TimeUnit.SECONDS)).isTrue()
-        } finally {
-            val stopped = CountDownLatch(1)
-            monitor.stop { stopped.countDown() }
-            assertThat(stopped.await(3, TimeUnit.SECONDS)).isTrue()
-        }
-
+        assertThat(monitor.syncCatalogNow()).isTrue()
         assertThat(builderBuildCalls.get()).isEqualTo(1)
-        assertThat(requestedUris.map { it.toString() })
+
+        assertThat(monitor.resolveCatalogFileUri("https://user:pass@book.play.dev.cardano.org/environments/mainnet/config.json")).isNull()
+        assertThat(monitor.resolveCatalogFileUri("https://book.play.dev.cardano.org/environments/mainnet/config.json#frag")).isNull()
+        assertThat(monitor.resolveCatalogFileUri("https://book.play.dev.cardano.org/environments/mainnet/db-sync-config.json")).isNull()
+        assertThat(monitor.resolveCatalogFileUri("https://book.play.dev.cardano.org:443/environments/mainnet/config.json")?.second).isEqualTo("config.json")
+
+        val byName = savedFiles.associateBy { it.name }
+        assertThat(byName.keys)
             .containsExactly(
-                "https://bluecheesestakehouse.com/jormanager/index.html",
-                "https://bluecheesestakehouse.com/jormanager/mainnet-config.json",
-                "https://bluecheesestakehouse.com:443/jormanager/mainnet-shelley.json",
-            ).inOrder()
-        assertThat(monitor.resolveCatalogFileUri("https://user:pass@bluecheesestakehouse.com/jormanager/f.json")).isNull()
-        assertThat(monitor.resolveCatalogFileUri("https://bluecheesestakehouse.com/jormanager/f.json#frag")).isNull()
-        assertThat(monitor.resolveCatalogFileUri("https://bluecheesestakehouse.com:443/jormanager/f.json")?.second).isEqualTo("f.json")
-        assertThat(savedFiles.map { it.name }).containsExactly("mainnet-config.json")
-        verify(exactly = 1) { fileRepository.save(any<File>()) }
+                "preview-config.json",
+                "preprod-config.json",
+                "preprod-dijkstra-genesis.json",
+                "mainnet-config.json",
+                "mainnet-shelley-genesis.json",
+                "mainnet-dijkstra-genesis.json",
+            )
+        // Mainnet config was promoted to v5 with verified preprod dijkstra-genesis hash
+        val mainnetParsed = com.swiftmako.jormanager.model.CardanoNodeConfig
+            .parse(byName.getValue("mainnet-config.json").content)
+        assertThat(mainnetParsed.schemaVersion).isEqualTo(5)
+        assertThat(mainnetParsed.minNodeVersion).isEqualTo("12.0.0")
+        assertThat(mainnetParsed.dijkstraGenesisFile).isEqualTo("dijkstra-genesis.json")
+        assertThat(mainnetParsed.dijkstraGenesisHash).isEqualTo(dijkstraHash)
+        assertThat(byName.getValue("mainnet-dijkstra-genesis.json").content).isEqualTo(dijkstraContent)
     }
 
     @Test
     fun `EnvironmentMonitor archives referenced changed catalog files as bak and updates unreferenced changed files in place`() {
-        val catalogDone = CountDownLatch(1)
         val savedFiles = CopyOnWriteArrayList<File>()
-        val catalogHtml =
-            """
-            <html><body>
-              <a href="https://bluecheesestakehouse.com/jormanager/mainnet-config.json">referenced config</a>
-              <a href="https://bluecheesestakehouse.com/jormanager/preprod-config.json">unreferenced config</a>
-            </body></html>
-            """.trimIndent()
+        val v5Mainnet = """{"${'$'}schema":"${EnvironmentMonitor.V5_SCHEMA_URL}","Version":5,"MinNodeVersion":"12.0.0","Configuration":{"Protocol":{"Updated":1}}}"""
+        val v5Preprod = """{"${'$'}schema":"${EnvironmentMonitor.V5_SCHEMA_URL}","Version":5,"MinNodeVersion":"12.0.0","Configuration":{"Protocol":{"Updated":2}}}"""
+        val v5Preview = """{"${'$'}schema":"${EnvironmentMonitor.V5_SCHEMA_URL}","Version":5,"MinNodeVersion":"12.0.0","Configuration":{"Protocol":{"Updated":3}}}"""
+
         val factory =
             stubFactory { uri, _, _, _ ->
                 when (uri.path) {
-                    "/jormanager/index.html" ->
-                        InMemoryResponse(
-                            200,
-                            catalogHtml.toByteArray(),
-                            HttpHeaders().apply { contentType = MediaType.TEXT_HTML },
-                        )
-                    "/jormanager/mainnet-config.json" ->
-                        InMemoryResponse(200, """{"Conway":true,"Updated":1}""".toByteArray())
-                    "/jormanager/preprod-config.json" ->
-                        InMemoryResponse(200, """{"Conway":true,"Updated":2}""".toByteArray()).also {
-                            catalogDone.countDown()
-                        }
+                    "/env-preview.html" -> InMemoryResponse(200, """<a href="environments/preview/config.json">c</a>""".toByteArray())
+                    "/environments/preview/config.json" -> InMemoryResponse(200, v5Preview.toByteArray())
+                    "/env-preprod.html" -> InMemoryResponse(200, """<a href="environments/preprod/config.json">c</a>""".toByteArray())
+                    "/environments/preprod/config.json" -> InMemoryResponse(200, v5Preprod.toByteArray())
+                    "/env-mainnet.html" -> InMemoryResponse(200, """<a href="environments/mainnet/config.json">c</a>""".toByteArray())
+                    "/environments/mainnet/config.json" -> InMemoryResponse(200, v5Mainnet.toByteArray())
                     else -> error("Unexpected URI: $uri")
                 }
             }
         val fileRepository =
             mockk<FileRepository> {
+                every { findByName("preview-config.json") } returns File(id = 30L, name = "preview-config.json", content = v5Preview)
                 every { findByName("mainnet-config.json") } returns File(id = 10L, name = "mainnet-config.json", content = """{"Old":1}""")
                 every { findByName("preprod-config.json") } returns File(id = 20L, name = "preprod-config.json", content = """{"Old":2}""")
                 every { save(any<File>()) } answers { firstArg<File>().also { savedFiles += it } }
@@ -332,25 +348,13 @@ class OutboundHttpClientsTest {
             }
 
         val monitor = EnvironmentMonitor(RestClient.builder().requestFactory(factory), fileRepository, nodeRepository)
-        monitor.start()
-        try {
-            assertThat(catalogDone.await(3, TimeUnit.SECONDS)).isTrue()
-            // Wait briefly for the second fileRepository.save after catalogDone latch counts down on response open
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while (savedFiles.size < 3 && System.nanoTime() < deadline) {
-                Thread.sleep(10)
-            }
-        } finally {
-            val stopped = CountDownLatch(1)
-            monitor.stop { stopped.countDown() }
-            assertThat(stopped.await(3, TimeUnit.SECONDS)).isTrue()
-        }
+        assertThat(monitor.syncCatalogNow()).isTrue()
 
         assertThat(savedFiles)
             .containsExactly(
+                File(id = 20L, name = "preprod-config.json", content = v5Preprod),
                 File(id = 10L, name = "mainnet-config.json.10.bak", content = """{"Old":1}"""),
-                File(id = null, name = "mainnet-config.json", content = """{"Conway":true,"Updated":1}"""),
-                File(id = 20L, name = "preprod-config.json", content = """{"Conway":true,"Updated":2}"""),
+                File(id = null, name = "mainnet-config.json", content = v5Mainnet),
             ).inOrder()
     }
 

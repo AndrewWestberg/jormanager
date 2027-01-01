@@ -26,6 +26,7 @@ import com.swiftmako.jormanager.repositories.ProtocolParametersRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
 import com.swiftmako.jormanager.repositories.WalletRepository
 import com.swiftmako.jormanager.services.NodeConfigurationFiles
+import com.swiftmako.jormanager.services.NodePreFlightValidationException
 import com.swiftmako.jormanager.services.PoolDeploymentService
 import com.swiftmako.jormanager.services.PoolStateParser
 import com.swiftmako.jormanager.services.WalletTransactionBuilder
@@ -84,6 +85,20 @@ class PoolCreationController(
                         e.message ?: "Pool setup failed",
                         "createnode",
                         e.disposition,
+                        request.requestId,
+                    ),
+                ),
+            )
+        } catch (e: NodePreFlightValidationException) {
+            messages.convertAndSend(
+                "/topic/messages",
+                SocketResponse.Error(
+                    "createnode",
+                    SocketResponse.PublicFailure(
+                        "PoolCreationFailed",
+                        e.message ?: "Pool pre-flight validation failed",
+                        "createnode",
+                        "retry",
                         request.requestId,
                     ),
                 ),
@@ -354,6 +369,8 @@ class PoolCreationService(
                 val configBytes = targetConnection.commandReadFile("$parentFolder/config.json").toByteArray(Charsets.UTF_8)
                 val topologyBytes = targetConnection.commandReadFile("$parentFolder/topology.json").toByteArray(Charsets.UTF_8)
                 val parentConfig = json.readTree(configBytes.toString(Charsets.UTF_8))
+                val parsedParentConfig = com.swiftmako.jormanager.model.CardanoNodeConfig
+                    .parse(parentConfig)
                 val parentTopology = json.readTree(topologyBytes.toString(Charsets.UTF_8))
 
                 fun readInstalledParentAsset(canonicalName: String): ByteArray? =
@@ -389,7 +406,7 @@ class PoolCreationService(
                     resolveParentGenesis(parent.genesisAlonzoFileId, "alonzo-genesis.json", "AlonzoGenesisFile", request.genesisAlonzoFileId)
                 resolvedAssets["conway-genesis.json"] =
                     resolveParentGenesis(parent.genesisConwayFileId, "conway-genesis.json", "ConwayGenesisFile", request.genesisConwayFileId)
-                if ((parent.genesisDijkstraFileId ?: 0L) > 0L || parentConfig.hasNonNull("DijkstraGenesisFile")) {
+                if ((parent.genesisDijkstraFileId ?: 0L) > 0L || parsedParentConfig.dijkstraGenesisFile != null) {
                     resolvedAssets["dijkstra-genesis.json"] =
                         resolveParentGenesis(parent.genesisDijkstraFileId, "dijkstra-genesis.json", "DijkstraGenesisFile", request.genesisDijkstraFileId)
                 }
@@ -405,12 +422,16 @@ class PoolCreationService(
                 if (parentPeerSnapshotRef != null) {
                     readInstalledParentAsset("peer-snapshot.json")?.let { resolvedAssets["peer-snapshot.json"] = it }
                 }
-                if (parentConfig.hasNonNull("CheckpointsFile")) {
+                if (parsedParentConfig.checkpointsFile != null) {
                     readInstalledParentAsset("checkpoints.json")?.let { resolvedAssets["checkpoints.json"] = it }
                 }
                 resolvedAssets
             }
-        configurationFiles.validate(assets)
+        configurationFiles.validate(
+            assets = assets,
+            requireSchemaEnvelope = parent == null,
+            allowAbsoluteOperatorPaths = parent != null,
+        )
 
         val observerDijkstraFileId = observer.genesisDijkstraFileId
         val observerHasDijkstra = observerDijkstraFileId != null && observerDijkstraFileId > 0L
@@ -436,6 +457,9 @@ class PoolCreationService(
         fun portUsed(port: Int): Boolean = Regex("[:.]$port(?:\\s|$)").containsMatchIn(targetConnection.commandArgs(listOf("ss", "-tulw")))
 
         if (parent == null) {
+            val selectedConfig = com.swiftmako.jormanager.model.CardanoNodeConfig
+                .parse(assets.getValue("config.json").toString(Charsets.UTF_8))
+            nodeController.verifyNewNodeHostVersion(host, targetConnection, selectedConfig.minNodeVersion, request.overrideNodeVersionWarning)
             require(!portUsed(request.port)) { "Reviewed port is already in use" }
         }
         val promPort = parent?.promPort ?: nodeController.allocatePrometheusPort(request.hostId, targetConnection)
@@ -460,14 +484,19 @@ class PoolCreationService(
             if (parent != null) {
                 targetConnection.commandReadFile("${host.nodeHomePath}/${parent.name}/config.json")
             } else {
-                nodeController.renderManagedConfig(
-                    assets.getValue("config.json").toString(Charsets.UTF_8),
-                    request.type,
-                    "2",
-                    false,
-                    request.prometheusListen,
-                    promPort,
-                )
+                nodeController
+                    .renderManagedConfig(
+                        assets.getValue("config.json").toString(Charsets.UTF_8),
+                        request.type,
+                        "2",
+                        false,
+                        request.prometheusListen,
+                        promPort,
+                        request.consensusMode,
+                        enableForwarder = tracingPort != null,
+                    ).also { rendered ->
+                        nodeController.validateRenderedConfigOnline(rendered)
+                    }
             }
         val targetSpec =
             PoolDeploymentService.TargetSpec(

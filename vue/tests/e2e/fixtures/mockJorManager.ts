@@ -1038,6 +1038,203 @@ function handleStompSend(
       break
     }
 
+    case '/jormanager/node/config/inspect': {
+      const requestId = String(payload.requestId ?? '')
+      const nodeId = Number(payload.nodeId)
+      const targetNode = state.nodes.find((n) => n.id === nodeId) ?? state.nodes[0]
+      const host = state.hosts.find((h) => h.id === targetNode?.hostId) ?? state.hosts[0]
+      const proposedV5 = JSON.stringify(
+        {
+          $schema: 'https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json',
+          Version: 5,
+          MinNodeVersion: '12.0.0',
+          Configuration: {
+            Consensus: { ConsensusMode: 'PraosMode', PreparedForging: true },
+            Network: {
+              PeerSharing: targetNode?.type === 'relay',
+              MaxConcurrencyDeadline: targetNode?.type === 'relay' ? 4 : 2
+            },
+            Storage: {
+              LedgerDB: {
+                Backend: 'V2InMemory',
+                QueryBatchSize: 100000,
+                Snapshots: { Interval: 4320, NumOfDiskSnapshots: 2, MinDelay: 300, MaxDelay: 3600, Offset: 0 }
+              }
+            },
+            HermodTracing: {
+              TraceOptionForwarder: { queueSize: 128, maxReconnectDelay: 30 },
+              TraceOptions: {
+                '': {
+                  backends: ['Stdout MachineFormat', 'Forwarder', 'PrometheusSimple suffix 127.0.0.1 12798'],
+                  severity: 'Notice'
+                },
+                'Forge.Loop': { severity: 'Silence' }
+              }
+            },
+            Protocol: {
+              ByronGenesisFile: 'byron-genesis.json',
+              ShelleyGenesisFile: 'shelley-genesis.json',
+              AlonzoGenesisFile: 'alonzo-genesis.json',
+              ConwayGenesisFile: 'conway-genesis.json',
+              DijkstraGenesisFile: 'dijkstra-genesis.json',
+              RequiresNetworkMagic: 'RequiresMagic'
+            }
+          }
+        },
+        null,
+        2
+      ) + '\n'
+      push({
+        type: 'node_config_inspect',
+        data: {
+          requestId,
+          nodeId,
+          nodeName: targetNode?.name ?? `node-${nodeId}`,
+          nodeType: targetNode?.type ?? 'relay',
+          hostId: host?.id ?? 1,
+          hostname: host?.hostname ?? 'localhost',
+          hostCardanoNodeVersion: '12.0.1',
+          promPort: 12798,
+          prometheusListen: '127.0.0.1',
+          tracingEnabled: true,
+          configPendingRestart: Boolean(targetNode?.configPendingRestart),
+          rawJson: JSON.stringify({ Protocol: 'Cardano', ConsensusMode: 'PraosMode', CustomLegacyFlag: true }, null, 2) + '\n',
+          sha256: 'deadbeef',
+          format: 'LEGACY_FLAT',
+          schemaUrl: null,
+          schemaVersion: null,
+          minNodeVersion: '10.7.0',
+          detectedNetwork: 'preview',
+          upgradeAvailable: true,
+          upgradeReasons: ['Legacy flat config format → Schema v5', 'Deploys missing companion file dijkstra-genesis.json'],
+          upstreamCatalogFileId: 901,
+          upstreamCatalogFileName: 'preview-config.json',
+          upstreamSchemaUrl: 'https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json',
+          upstreamSchemaVersion: 5,
+          upstreamMinNodeVersion: '12.0.0',
+          validationValid: false,
+          validationSchemaFetchFailed: false,
+          validationIssues: [],
+          migrationPlan: {
+            proposedJson: proposedV5,
+            targetCatalogFileId: 901,
+            targetCatalogFileName: 'preview-config.json',
+            targetSchemaUrl: 'https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json',
+            targetSchemaVersion: 5,
+            targetMinNodeVersion: '12.0.0',
+            managedSettings: [
+              {
+                id: 'managed-peersharing',
+                sourcePath: '/PeerSharing',
+                targetPath: '/Configuration/Network/PeerSharing',
+                newValue: String(targetNode?.type === 'relay'),
+                description: 'Preserved PeerSharing'
+              }
+            ],
+            preservedCustomizations: [
+              {
+                id: 'preserved-consensus',
+                sourcePath: '/ConsensusMode',
+                targetPath: '/Configuration/Consensus/ConsensusMode',
+                oldValue: 'PraosMode',
+                newValue: 'PraosMode',
+                description: 'Preserved ConsensusMode'
+              }
+            ],
+            upstreamUpdates: [
+              {
+                id: 'upstream-min',
+                sourcePath: '/MinNodeVersion',
+                targetPath: '/MinNodeVersion',
+                oldValue: '10.7.0',
+                newValue: '12.0.0',
+                description: 'Updated MinNodeVersion'
+              }
+            ],
+            droppedObsoleteKeys: [
+              {
+                id: 'dropped-Protocol',
+                sourcePath: '/Protocol',
+                oldValue: '"Cardano"',
+                description: 'Implicitly Cardano in schema'
+              }
+            ],
+            unresolvedItems: [
+              {
+                id: 'unresolved-CustomLegacyFlag',
+                sourcePath: '/CustomLegacyFlag',
+                valueJson: 'true',
+                reason: "Unmapped legacy setting 'CustomLegacyFlag' requires operator decision",
+                suggestedTargetPaths: ['/Configuration/Network/CustomLegacyFlag']
+              }
+            ],
+            companionFiles: [
+              {
+                filename: 'dijkstra-genesis.json',
+                catalogFileId: 902,
+                catalogFileName: 'preview-dijkstra-genesis.json',
+                expectedHash: 'f1d98b8cc0e1f7bbd628c5cb5f7accf8f3c6496027d4d71e5d85374cbdd15ee3',
+                currentHash: null,
+                status: 'WILL_DEPLOY'
+              }
+            ]
+          }
+        }
+      })
+      break
+    }
+
+    case '/jormanager/node/config/validate': {
+      const requestId = String(payload.requestId ?? '')
+      const nodeId = Number(payload.nodeId)
+      push({
+        type: 'node_config_validate',
+        data: {
+          requestId,
+          nodeId,
+          valid: true,
+          schemaUrl: 'https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json',
+          schemaFetchFailed: false,
+          issues: []
+        }
+      })
+      break
+    }
+
+    case '/jormanager/node/config/apply': {
+      const requestId = String(payload.requestId ?? '')
+      const nodeId = Number(payload.nodeId)
+      const password = String(payload.spendingPassword ?? '')
+      if (password !== state.spendingPassword) {
+        push({
+          type: 'node_config_apply',
+          exception: {
+            requestId,
+            code: 'INVALID_PASSWORD',
+            message: 'Invalid spending password!'
+          }
+        })
+        break
+      }
+      state.nodes = state.nodes.map((n) =>
+        n.id === nodeId ? { ...n, configPendingRestart: true } : n
+      )
+      push({ type: 'nodes', data: state.nodes })
+      push({
+        type: 'node_config_apply',
+        data: {
+          requestId,
+          nodeId,
+          backupPath: '/opt/cardano/config.json.bak.20261231-220000',
+          deployedCompanionFiles: ['dijkstra-genesis.json'],
+          newSha256: 'cafebabe',
+          configPendingRestart: true,
+          message: 'config.json saved atomically.'
+        }
+      })
+      break
+    }
+
     default:
       break
   }

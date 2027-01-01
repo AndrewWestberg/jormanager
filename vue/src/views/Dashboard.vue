@@ -208,12 +208,14 @@
               >
                 {{ kesStatus.label }}
               </span>
-              <span
+              <router-link
                 v-if="pendingRestartCount > 0"
-                class="jm-pill jm-pill-amber"
+                to="/nodes"
+                class="jm-pill jm-pill-amber text-decoration-none"
+                data-testid="dashboard-pending-restart-pill"
               >
                 <span class="jm-mono">{{ pendingRestartCount }}</span> Pending Restart
-              </span>
+              </router-link>
               <router-link
                 v-if="leiosIncompleteCount > 0"
                 to="/nodes"
@@ -492,12 +494,15 @@ function liveKesDaysForNodeName(nodeName: string): number | undefined {
 const pendingRestartCount = computed(() => {
   const nowSec = Math.floor(Date.now() / 1000)
   return nodes.value.filter(n => {
-    if (n.isDeleted || n.type === 'relay') return false
+    if (n.isDeleted) return false
+    const parentNode = n.type === 'pool' && n.parentId != null
+      ? nodes.value.find(p => p.id === n.parentId)
+      : undefined
+    if (n.configPendingRestart === true || parentNode?.configPendingRestart === true) return true
+    if (n.type === 'relay') return false
     if (n.kesPendingRestart === true || n.leiosPendingRestart === true) return true
     if (typeof n.kesExpireTimeSec === 'number' && n.kesExpireTimeSec > 0) {
-      const parentName = n.type === 'pool' && n.parentId != null
-        ? nodes.value.find(p => p.id === n.parentId)?.name
-        : undefined
+      const parentName = parentNode?.name
       const liveDays = liveKesDaysForNodeName(n.name) ?? (parentName ? liveKesDaysForNodeName(parentName) : undefined)
       if (liveDays !== undefined) {
         const dbDays = (n.kesExpireTimeSec - nowSec) / 86400

@@ -130,7 +130,8 @@ class ChainMonitor(
                 val epochSlots = Math.multiplyExact(byron.protocolConsts.k, 10L)
                 require(epochSlots > 0)
                 val genesisHash =
-                    requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java))
+                    Config
+                        .parse(config.content, lenientJsonMapper)
                         .shelleyGenesisHash
                         .hexToByteArray()
                 require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
@@ -248,25 +249,25 @@ class ChainMonitor(
                         maxPermits = maxPermits,
                         maxBatchSize = maxBatchSize,
                     )
-                val configValues = lenientJsonMapper.readValue(config.content, Map::class.java)
-                val byronGenesisHash = requireNotNull(configValues?.get("ByronGenesisHash") as? String) { "Byron genesis hash missing" }
+                val parsedConfig = com.swiftmako.jormanager.model.CardanoNodeConfig
+                    .parse(config.content, lenientJsonMapper)
+                val byronGenesisHash = requireNotNull(parsedConfig.byronGenesisHash) { "Byron genesis hash missing" }
                 require(GenesisLedgerDecoder.verifyByronGenesisHash(byronFile.content, byronGenesisHash.hexToByteArray())) { "Byron genesis hash mismatch" }
-                val byronMagic = when (configValues.get("RequiresNetworkMagic")) {
+                val byronMagic = when (parsedConfig.requiresNetworkMagic) {
                     "RequiresNoMagic" -> null
                     "RequiresMagic" -> requireNotNull(shelley.networkMagic)
                     else -> throw IllegalArgumentException("Byron network magic policy missing or invalid")
                 }
                 val genesisOutputs = GenesisLedgerDecoder.byron(byronFile.content, byronMagic) +
                     if (!shelley.networkId.equals("mainnet", ignoreCase = true) &&
-                        (configValues.get("TestShelleyHardForkAtEpoch") as? Number)?.toLong() == 0L
+                        parsedConfig.testShelleyHardForkAtEpoch == 0L
                     ) {
                         GenesisLedgerDecoder.shelley(genesis.content)
                     } else {
                         emptyList()
                     }
                 val genesisHash =
-                    requireNotNull(lenientJsonMapper.readValue(config.content, Config::class.java))
-                        .shelleyGenesisHash
+                    requireNotNull(parsedConfig.shelleyGenesisHash) { "Shelley genesis hash missing" }
                         .hexToByteArray()
                 require(Blake2b.hash256(genesis.content.toByteArray(Charsets.UTF_8)).contentEquals(genesisHash)) { "Shelley genesis hash mismatch" }
                 coordinator.registerNetwork(key, byronGenesisHash.lowercase(), genesisOutputs)

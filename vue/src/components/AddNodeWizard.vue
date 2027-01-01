@@ -227,6 +227,54 @@
                 </BFormRadio>
               </BFormRadioGroup>
             </BFormGroup>
+
+            <BFormGroup
+              label="Consensus Mode"
+              description="Choose GenesisMode or PraosMode for this node's config.json."
+            >
+              <BFormRadioGroup
+                v-model="formNode.consensusMode"
+                :disabled="parentId != null"
+                class="pt-1"
+                data-testid="add-node-consensus-mode"
+              >
+                <BFormRadio
+                  value="GenesisMode"
+                  class="me-3"
+                >
+                  GenesisMode
+                </BFormRadio>
+                <BFormRadio value="PraosMode">
+                  PraosMode
+                </BFormRadio>
+              </BFormRadioGroup>
+            </BFormGroup>
+          </div>
+
+          <div
+            v-if="showHostNodeVersionWarning"
+            class="alert alert-warning mt-3 mb-0"
+            data-testid="host-version-warning"
+          >
+            <div class="fw-semibold mb-1">
+              <font-awesome-icon
+                :icon="['fas', 'exclamation-triangle']"
+                aria-hidden="true"
+              />
+              Unsupported cardano-node version on {{ selectedHost?.hostname }}
+            </div>
+            <p class="small mb-2">
+              New node creation targets schema v5 configurations and requires
+              <span class="jm-mono fw-semibold">cardano-node &gt;= {{ requiredNewNodeVersion }}</span>.
+              Detected host version:
+              <span class="jm-mono fw-semibold">{{ selectedHost?.cardanoNodeVersion || 'Unverified / Unknown' }}</span>.
+            </p>
+            <BFormCheckbox
+              v-model="formNode.overrideNodeVersionWarning"
+              data-testid="override-node-version-checkbox"
+            >
+              I understand this host does not report cardano-node &gt;= {{ requiredNewNodeVersion }} and explicitly override this warning.
+            </BFormCheckbox>
           </div>
         </div>
 
@@ -1169,7 +1217,13 @@ import StepWizard, { type WizardStep } from '@/components/StepWizard.vue'
 import { useJorManagerStore } from '@/stores/jormanager'
 import { useSpendingPasswordModalStore } from '@/stores/spendingPasswordModal'
 import { isCustomTracingListen, syncTracingListenForHost } from '@/utils/tracing'
-import { matchingNetworkFiles } from '@/utils/nodeFiles'
+import {
+  isCardanoVersionAtLeast,
+  isExcludedAuxiliaryFile,
+  matchingNetworkFiles,
+  maxCardanoVersion,
+  MIN_SUPPORTED_NEW_NODE_VERSION
+} from '@/utils/nodeFiles'
 import { generateUUID } from '@/utils/filters'
 
 interface Relay {
@@ -1257,6 +1311,8 @@ const formNode = ref({
   prometheusListen: '127.0.0.1',
   enableTracingListener: true,
   tracingListen: '0.0.0.0',
+  consensusMode: 'GenesisMode' as 'GenesisMode' | 'PraosMode',
+  overrideNodeVersionWarning: false,
   genesisByron: null as number | null,
   genesisShelley: null as number | null,
   genesisAlonzo: null as number | null,
@@ -1363,12 +1419,46 @@ watch(intentSignature, signature => {
 const feeAccountOptions = computed(() => store.registrationFeesSelectOptions())
 const stakingAccountOptions = computed(() => store.stakingSelectOptions())
 const rewardsAccountOptions = computed(() => store.rewardsSelectOptions())
-const jsonFileOptions = computed(() =>
-  [...store.files]
-    .filter(file => /\.json$/i.test(String(file.text)))
-    .sort((a, b) => String(a.text).localeCompare(String(b.text)))
-)
+const jsonFileOptions = computed(() => {
+  const filtered = store.files.filter(
+    file => /\.json$/i.test(String(file.text)) && !isExcludedAuxiliaryFile(String(file.text))
+  )
+  if (props.parentId != null) {
+    const boundIds = [
+      formNode.value.genesisByron,
+      formNode.value.genesisShelley,
+      formNode.value.genesisAlonzo,
+      formNode.value.genesisConway,
+      formNode.value.genesisDijkstra,
+      formNode.value.config,
+      formNode.value.topology,
+      formNode.value.peerSnapshot
+    ]
+    for (const boundId of boundIds) {
+      if (boundId == null) continue
+      const boundFile = store.files.find(file => file.value === boundId)
+      if (boundFile && !filtered.some(file => file.value === boundFile.value)) {
+        filtered.push(boundFile)
+      }
+    }
+  }
+  return filtered.sort((a, b) => String(a.text).localeCompare(String(b.text)))
+})
 const genesisFileOptions = jsonFileOptions
+
+const requiredNewNodeVersion = computed(() => {
+  const selectedConfig = store.files.find(file => file.value === formNode.value.config)
+  return maxCardanoVersion(MIN_SUPPORTED_NEW_NODE_VERSION, selectedConfig?.minNodeVersion)
+})
+
+const showHostNodeVersionWarning = computed(() => {
+  if (props.parentId != null || !selectedHost.value) return false
+  return !isCardanoVersionAtLeast(selectedHost.value.cardanoNodeVersion, requiredNewNodeVersion.value)
+})
+
+watch(() => [formNode.value.host, formNode.value.config], () => {
+  formNode.value.overrideNodeVersionWarning = false
+})
 
 watch(() => formNode.value.genesisByron, id => {
   if (props.parentId != null) return
@@ -1505,6 +1595,13 @@ function validateStep1(): boolean {
       !genesisAlonzoState.value || !genesisConwayState.value ||
       formNode.value.config == null || (formNode.value.parentId == null && formNode.value.topology == null)) {
     store.toastError = { title: 'Error', message: 'You must fill out all required fields.' }
+    return false
+  }
+  if (showHostNodeVersionWarning.value && !formNode.value.overrideNodeVersionWarning) {
+    store.toastError = {
+      title: 'Unsupported cardano-node version',
+      message: `Selected host does not report cardano-node >= ${requiredNewNodeVersion.value}. Upgrade cardano-node or explicitly check the version override.`
+    }
     return false
   }
   return true

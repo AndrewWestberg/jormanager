@@ -76,6 +76,7 @@ class NodeMonitor
         private val leiosKeyRepository: LeiosKeyRepository? = null,
         private val keyInstallationRepository: KeyInstallationRepository? = null,
         private val poolKeyObservationRepository: PoolKeyObservationRepository? = null,
+        @param:Qualifier("configPendingRestartNodeIds") private val configPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
     ) : SmartLifecycle,
         CoroutineScope {
         private val log by lazy { LoggerFactory.getLogger("NodeMonitor") }
@@ -431,6 +432,7 @@ class NodeMonitor
                                 relays = activeNode.id?.let { relaysByNodeId[it] }.orEmpty(),
                                 kesPendingRestart = activeNode.id != null && activeNode.id in kesPendingRestartNodeIds,
                                 leiosPendingRestart = leiosSummary?.leiosPendingRestart ?: (activeNode.id != null && activeNode.id in leiosPendingRestartNodeIds),
+                                configPendingRestart = activeNode.id != null && activeNode.id in configPendingRestartNodeIds,
                                 leiosKeyStatus = leiosSummary?.leiosKeyStatus ?: activeNode.leiosKeyStatus,
                                 scheduledRetirementEpoch = leiosSummary?.scheduledRetirementEpoch ?: activeNode.scheduledRetirementEpoch,
                             )

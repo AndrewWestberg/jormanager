@@ -214,7 +214,7 @@
 
             <template #cell(kesExpireTimeSec)="{ item, value }">
               <div
-                v-if="(value as number) > -1 || leiosExceptionPill(item) || item.scheduledRetirementEpoch != null"
+                v-if="(value as number) > -1 || isNodePendingRestart(item) || leiosExceptionPill(item) || item.scheduledRetirementEpoch != null"
                 class="d-inline-flex align-items-center gap-2 flex-wrap"
               >
                 <template v-if="(value as number) > -1">
@@ -296,7 +296,6 @@
 
                 <!-- Grouped secondary operations overflow menu -->
                 <BDropdown
-                  v-if="item.type !== 'relay'"
                   size="sm"
                   variant="secondary"
                   no-caret
@@ -312,7 +311,18 @@
                     <span class="visually-hidden">More operations</span>
                   </template>
                   <BDropdownItem
-                    v-if="item.type !== 'pool'"
+                    v-if="item.type === 'core' || item.type === 'relay'"
+                    :data-testid="`node-config-menu-item-${item.id}`"
+                    @click="configModalNodeId = item.id"
+                  >
+                    <font-awesome-icon
+                      :icon="['fas', 'edit']"
+                      aria-hidden="true"
+                    />
+                    Modify / Upgrade config
+                  </BDropdownItem>
+                  <BDropdownItem
+                    v-if="item.type === 'core'"
                     @click="restartNode(item.name)"
                   >
                     <font-awesome-icon
@@ -321,28 +331,40 @@
                     />
                     Restart node
                   </BDropdownItem>
-                  <BDropdownItem @click="openPoolConfigModal(item.id)">
+                  <BDropdownItem
+                    v-if="item.type !== 'relay'"
+                    @click="openPoolConfigModal(item.id)"
+                  >
                     <font-awesome-icon
                       :icon="['fas', 'percent']"
                       aria-hidden="true"
                     />
                     Edit pool config
                   </BDropdownItem>
-                  <BDropdownItem @click="openMetadataModal(item.id)">
+                  <BDropdownItem
+                    v-if="item.type !== 'relay'"
+                    @click="openMetadataModal(item.id)"
+                  >
                     <font-awesome-icon
                       :icon="['fas', 'info-circle']"
                       aria-hidden="true"
                     />
                     Edit metadata
                   </BDropdownItem>
-                  <BDropdownItem @click="openRelaysModal(item.id)">
+                  <BDropdownItem
+                    v-if="item.type !== 'relay'"
+                    @click="openRelaysModal(item.id)"
+                  >
                     <font-awesome-icon
                       :icon="['fas', 'project-diagram']"
                       aria-hidden="true"
                     />
                     Edit relays
                   </BDropdownItem>
-                  <BDropdownItem @click="leiosNodeId = item.id">
+                  <BDropdownItem
+                    v-if="item.type !== 'relay'"
+                    @click="leiosNodeId = item.id"
+                  >
                     <font-awesome-icon
                       :icon="['fas', 'key']"
                       aria-hidden="true"
@@ -359,8 +381,9 @@
                     />
                     Add stake pool
                   </BDropdownItem>
-                  <BDropdownDivider />
+                  <BDropdownDivider v-if="item.type !== 'relay'" />
                   <BDropdownItem
+                    v-if="item.type !== 'relay'"
                     link-class="jm-dropdown-danger"
                     @click="openRetireModal(item.id)"
                   >
@@ -371,6 +394,7 @@
                     Retire stake pool
                   </BDropdownItem>
                   <BDropdownItem
+                    v-if="item.type !== 'relay'"
                     :data-testid="`cancel-retirement-menu-item-${item.id}`"
                     @click="openCancelRetirementModal(item.id)"
                   >
@@ -435,6 +459,11 @@
         :node-id="leiosNodeId"
       />
     </BModal>
+
+    <NodeConfigModal
+      :node-id="configModalNodeId"
+      @close="configModalNodeId = null"
+    />
 
     <!-- Edit Color Modal -->
     <BModal
@@ -1222,6 +1251,7 @@ import { generateUUID } from '@/utils/filters'
 import { buildPoolRelayPayload } from '@/utils/topology'
 import type { DisplayNode, PoolRegistrationResult, PoolRetirementResult } from '@/types'
 import LeiosKeyPanel from '@/components/LeiosKeyPanel.vue'
+import NodeConfigModal from '@/components/NodeConfigModal.vue'
 import AddNodeWizard from '@/components/AddNodeWizard.vue'
 import GovernanceVoteModal from '@/components/GovernanceVoteModal.vue'
 import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
@@ -1238,6 +1268,7 @@ const modalStore = useSpendingPasswordModalStore()
 const showAddNodeWizard = ref(false)
 const poolParentId = ref<number | null>(null)
 const leiosNodeId = ref<number | null>(null)
+const configModalNodeId = ref<number | null>(null)
 
 // URL-persisted filter state
 const roleFilter = useQueryState<'all' | 'core' | 'pool' | 'relay'>('role', {
@@ -1627,8 +1658,25 @@ function isLeiosPendingRestart(item: DisplayNode): boolean {
   return false
 }
 
+function isConfigPendingRestart(item: DisplayNode): boolean {
+  const rawNode = nodes.value.find((n) => n.id === item.id)
+  if (item.configPendingRestart === true || rawNode?.configPendingRestart === true) {
+    return true
+  }
+  if (rawNode?.type === 'core') {
+    return nodes.value.some(
+      n => !n.isDeleted && n.parentId === rawNode.id && n.configPendingRestart === true
+    )
+  }
+  if (rawNode?.type === 'pool' && rawNode.parentId != null) {
+    const parent = nodes.value.find(n => n.id === rawNode.parentId && !n.isDeleted)
+    if (parent?.configPendingRestart === true) return true
+  }
+  return false
+}
+
 function isNodePendingRestart(item: DisplayNode): boolean {
-  return isKesPendingRestart(item) || isLeiosPendingRestart(item)
+  return isKesPendingRestart(item) || isLeiosPendingRestart(item) || isConfigPendingRestart(item)
 }
 
 function leiosExceptionPill(item: DisplayNode): string | null {

@@ -83,6 +83,7 @@ export interface Node {
   kesPendingRestart?: boolean
   topologyPendingReload?: boolean
   leiosPendingRestart?: boolean
+  configPendingRestart?: boolean
   leiosKeyStatus?: string | null
   scheduledRetirementEpoch?: number | null
   processorThreads?: number
@@ -121,6 +122,7 @@ export interface DisplayNode {
   kesExpireTimeSec?: number | null
   kesPendingRestart?: boolean
   leiosPendingRestart?: boolean
+  configPendingRestart?: boolean
   leiosKeyStatus?: string | null
   scheduledRetirementEpoch?: number | null
 }
@@ -142,6 +144,7 @@ export interface Block {
 export interface FileOption {
   value: number
   text: string
+  minNodeVersion?: string | null
   [key: string]: unknown
 }
 
@@ -385,4 +388,102 @@ export interface SendAdaForm {
   isClaim: boolean
   toAccounts: ToAccount[]
   [key: string]: unknown
+}
+
+export interface SchemaValidationIssue {
+  path: string
+  message: string
+  severity: 'error' | 'warning' | string
+}
+
+export interface NodeConfigMigrationItem {
+  id: string
+  sourcePath?: string | null
+  targetPath?: string | null
+  oldValue?: string | null
+  newValue?: string | null
+  description: string
+}
+
+export interface UnresolvedMigrationItem {
+  id: string
+  sourcePath: string
+  valueJson: string
+  reason: string
+  suggestedTargetPaths: string[]
+}
+
+export interface CompanionFilePlan {
+  filename: string
+  catalogFileId?: number | null
+  catalogFileName?: string | null
+  expectedHash?: string | null
+  currentHash?: string | null
+  status: 'ALREADY_PRESENT_MATCHING' | 'WILL_DEPLOY' | 'WILL_REPLACE' | 'MISSING_IN_CATALOG' | string
+}
+
+export interface ConfigMigrationPlan {
+  proposedJson: string
+  targetCatalogFileId: number
+  targetCatalogFileName: string
+  targetSchemaUrl?: string | null
+  targetSchemaVersion?: number | null
+  targetMinNodeVersion?: string | null
+  managedSettings: NodeConfigMigrationItem[]
+  preservedCustomizations: NodeConfigMigrationItem[]
+  upstreamUpdates: NodeConfigMigrationItem[]
+  droppedObsoleteKeys: NodeConfigMigrationItem[]
+  unresolvedItems: UnresolvedMigrationItem[]
+  companionFiles: CompanionFilePlan[]
+}
+
+export interface NodeConfigInspectResponse {
+  requestId: string
+  nodeId: number
+  nodeName: string
+  nodeType: string
+  hostId: number
+  hostname: string
+  hostCardanoNodeVersion?: string | null
+  promPort: number
+  prometheusListen: string
+  tracingEnabled: boolean
+  configPendingRestart: boolean
+  rawJson: string
+  sha256: string
+  format: 'LEGACY_FLAT' | 'SCHEMA_ENVELOPE' | string
+  schemaUrl?: string | null
+  schemaVersion?: number | null
+  minNodeVersion?: string | null
+  detectedNetwork?: string | null
+  upgradeAvailable: boolean
+  upgradeReasons: string[]
+  upstreamCatalogFileId?: number | null
+  upstreamCatalogFileName?: string | null
+  upstreamSchemaUrl?: string | null
+  upstreamSchemaVersion?: number | null
+  upstreamMinNodeVersion?: string | null
+  validationValid: boolean
+  validationSchemaFetchFailed: boolean
+  validationIssues: SchemaValidationIssue[]
+  migrationPlan?: ConfigMigrationPlan | null
+}
+
+export interface NodeConfigValidateResponse {
+  requestId: string
+  nodeId: number
+  valid: boolean
+  schemaUrl?: string | null
+  schemaFetchFailed: boolean
+  issues: SchemaValidationIssue[]
+}
+
+export interface NodeConfigApplyResponse {
+  requestId: string
+  nodeId: number
+  backupPath: string
+  deployedCompanionFiles: string[]
+  newSha256: string
+  configPendingRestart: boolean
+  message: string
 }

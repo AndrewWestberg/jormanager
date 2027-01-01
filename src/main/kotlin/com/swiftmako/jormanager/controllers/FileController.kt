@@ -3,6 +3,7 @@ package com.swiftmako.jormanager.controllers
 import com.swiftmako.jormanager.controllers.utils.WalletUtils
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.model.BackupRequest
+import com.swiftmako.jormanager.model.CardanoNodeConfig
 import com.swiftmako.jormanager.model.File
 import com.swiftmako.jormanager.repositories.FileRepository
 import com.swiftmako.jormanager.utils.AgeEncryption
@@ -42,7 +43,16 @@ class FileController
         @MessageMapping("/file_options")
         @SendTo("/topic/messages")
         fun getFiles(): SocketResponse<List<File>> {
-            val files = fileRepository.findAll().map { file -> File(value = file.id!!, text = file.name) }
+            val files =
+                fileRepository.findAll().map { file ->
+                    val minNodeVersion =
+                        if (file.name.endsWith("config.json", ignoreCase = true)) {
+                            runCatching { CardanoNodeConfig.parse(file.content).minNodeVersion }.getOrNull()
+                        } else {
+                            null
+                        }
+                    File(value = file.id!!, text = file.name, minNodeVersion = minNodeVersion)
+                }
             return SocketResponse.Success(type = "file_options", data = files)
         }
 

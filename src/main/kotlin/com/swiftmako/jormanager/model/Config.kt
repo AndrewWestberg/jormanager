@@ -1,6 +1,7 @@
 package com.swiftmako.jormanager.model
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import tools.jackson.databind.json.JsonMapper
 
 data class Config(
     @param:JsonProperty("ShelleyGenesisHash")
@@ -21,4 +22,11 @@ data class Config(
     @param:JsonProperty("DijkstraGenesisHash")
     @get:JsonProperty("DijkstraGenesisHash")
     val dijkstraGenesisHash: String? = null,
-)
+) {
+    companion object {
+        fun parse(
+            content: String,
+            mapper: JsonMapper,
+        ): Config = CardanoNodeConfig.parse(content, mapper).toConfig()
+    }
+}

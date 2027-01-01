@@ -351,11 +351,18 @@ class ConwayBackwardCompatibilityTest {
                 .joinToString("") { "%02x".format(it) }
         baseAssets["config.json"] =
             """{
-                "RequiresNetworkMagic":"RequiresMagic",
-                "ByronGenesisHash":"$byronHash",
-                "ShelleyGenesisHash":"$shelleyHash",
-                "AlonzoGenesisHash":"$emptyHash",
-                "ConwayGenesisHash":"$emptyHash"
+                "${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json",
+                "Version":5,
+                "MinNodeVersion":"12.0.0",
+                "Configuration":{
+                    "Protocol":{
+                        "RequiresNetworkMagic":"RequiresMagic",
+                        "ByronGenesisHash":"$byronHash",
+                        "ShelleyGenesisHash":"$shelleyHash",
+                        "AlonzoGenesisHash":"$emptyHash",
+                        "ConwayGenesisHash":"$emptyHash"
+                    }
+                }
             }""".toByteArray()
 
         // Conway V2 peer-snapshot must validate cleanly.
@@ -1560,11 +1567,18 @@ class ConwayBackwardCompatibilityTest {
                 .joinToString("") { "%02x".format(it) }
         val customConfigContent =
             """{
-                "RequiresNetworkMagic":"RequiresMagic",
-                "ShelleyGenesisHash":"$shelleyHash",
-                "AlonzoGenesisHash":"$emptyJsonHash",
-                "ConwayGenesisHash":"$emptyJsonHash",
-                "CheckpointsFile":"preview-checkpoints.json"
+                "${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json",
+                "Version":5,
+                "MinNodeVersion":"12.0.0",
+                "Configuration":{
+                    "Protocol":{
+                        "RequiresNetworkMagic":"RequiresMagic",
+                        "ShelleyGenesisHash":"$shelleyHash",
+                        "AlonzoGenesisHash":"$emptyJsonHash",
+                        "ConwayGenesisHash":"$emptyJsonHash",
+                        "CheckpointsFile":"preview-checkpoints.json"
+                    }
+                }
             }"""
         val storedFiles =
             mapOf(

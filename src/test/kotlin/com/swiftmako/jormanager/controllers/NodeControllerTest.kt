@@ -929,19 +929,81 @@ class NodeControllerTest {
         assertThat(exception.cause).hasMessageThat().isEqualTo("Tracing listener must be enabled!")
     }
 
+    private val v5ConfigTemplate =
+        """{
+          "${'$'}schema": "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json",
+          "Version": 5,
+          "MinNodeVersion": "12.0.0",
+          "Configuration": {
+            "Consensus": { "ConsensusMode": "GenesisMode" },
+            "HermodTracing": {
+              "TraceOptionForwarder": { "maxReconnectDelay": 30, "queueSize": 128 },
+              "TraceOptionMetricsPrefix": "cardano.node.metrics.",
+              "TraceOptionResourceFrequency": 1000,
+              "TraceOptions": {
+                "": {
+                  "backends": ["EKGBackend", "Forwarder", "PrometheusSimple suffix 127.0.0.1 12798", "Stdout HumanFormatColoured"],
+                  "detail": "DNormal",
+                  "severity": "Warning"
+                }
+              }
+            },
+            "Protocol": {
+              "ByronGenesisFile": "mainnet-byron-genesis.json",
+              "ShelleyGenesisFile": "mainnet-shelley-genesis.json",
+              "AlonzoGenesisFile": "mainnet-alonzo-genesis.json",
+              "ConwayGenesisFile": "mainnet-conway-genesis.json",
+              "DijkstraGenesisFile": "mainnet-dijkstra-genesis.json",
+              "RequiresNetworkMagic": "RequiresNoMagic"
+            },
+            "Storage": {
+              "LedgerDB": {
+                "Backend": "V2InMemory",
+                "QueryBatchSize": 100000,
+                "Snapshots": { "Interval": 86400, "MaxDelay": 3600, "MinDelay": 300, "NumOfDiskSnapshots": 2, "Offset": 0 }
+              }
+            }
+          }
+        }"""
+
     @Test
     fun renderManagedConfigCreatesMissingTraceRoot() {
-        val rendered = createTarget().renderManagedConfig("{}", "relay", "4", true, "127.0.0.1", 12789)
+        val rendered =
+            createTarget().renderManagedConfig(
+                """{"${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json","Version":5,"MinNodeVersion":"12.0.0","Configuration":{"Protocol":{}}}""",
+                "relay",
+                "4",
+                true,
+                "127.0.0.1",
+                12789,
+            )
         val root = objectMapper.readTree(rendered)
+        val cfg = root.path("Configuration")
         assertThat(
-            root
+            cfg
+                .path("HermodTracing")
                 .path("TraceOptions")
                 .path("")
                 .path("severity")
-                .asString()
+                .asString(),
         ).isEqualTo("Notice")
-        assertThat(root.path("ByronGenesisFile").asString()).isEqualTo("byron-genesis.json")
-        assertThat(root.has("GenesisFile")).isFalse()
+        assertThat(cfg.path("Protocol").path("ByronGenesisFile").asString()).isEqualTo("byron-genesis.json")
+        assertThat(
+            cfg
+                .path("Storage")
+                .path("LedgerDB")
+                .path("Snapshots")
+                .path("Interval")
+                .asLong()
+        ).isEqualTo(4320L)
+        assertThat(
+            cfg
+                .path("Storage")
+                .path("LedgerDB")
+                .path("Snapshots")
+                .path("NumOfDiskSnapshots")
+                .asInt()
+        ).isEqualTo(2)
     }
 
     @Test
@@ -952,6 +1014,7 @@ class NodeControllerTest {
             topologyFileId = 6,
             genesisDijkstraFileId = 7,
             peerSnapshotFileId = 8,
+            consensusMode = "PraosMode",
         )
         val assets = mapOf(
             "byron-genesis.json" to "byron",
@@ -959,7 +1022,7 @@ class NodeControllerTest {
             "alonzo-genesis.json" to "alonzo",
             "conway-genesis.json" to "conway",
             "dijkstra-genesis.json" to "dijkstra",
-            "config.json" to legacyConfigTemplate,
+            "config.json" to v5ConfigTemplate,
             "topology.json" to """{"peerSnapshotFile":"source.json"}""",
             "peer-snapshot.json" to "peer",
         ).mapValues { it.value.toByteArray() }
@@ -971,13 +1034,15 @@ class NodeControllerTest {
         every { nodes.findDefault() } returns null
         every { nodes.save(any<Node>()) } answers { firstArg<Node>().copy(id = 10) }
         val hosts = mockk<HostRepository>()
-        every { hosts.findById(1L) } returns Optional.of(testHost)
+        every { hosts.findById(1L) } returns Optional.of(testHost.copy(cardanoNodeVersion = "12.0.1"))
         val written = mutableMapOf<String, String>()
         mockkConstructor(HostConnection::class)
         try {
             every { anyConstructed<HostConnection>().sudoCommand(any<String>(), any()) } returns ""
             every { anyConstructed<HostConnection>().commandFileExists(any()) } returns false
-            every { anyConstructed<HostConnection>().command(any<String>()) } returns ""
+            every { anyConstructed<HostConnection>().command(any<String>()) } answers {
+                if (firstArg<String>().contains("--version")) "cardano-node 12.0.1 - linux-x86_64" else ""
+            }
             every { anyConstructed<HostConnection>().commandWriteFile(any(), any()) } answers {
                 written[firstArg()] = secondArg()
                 ""
@@ -993,6 +1058,7 @@ class NodeControllerTest {
             assertThat(written["$folder/peer-snapshot.json"]).isEqualTo("peer")
             assertThat(written["$folder/topology.json"]).isEqualTo(topology)
             assertThat(written["$folder/config.json"]).contains("byron-genesis.json")
+            assertThat(written["$folder/config.json"]).contains("\"PraosMode\"")
             verify {
                 nodes.save(
                     match {
@@ -1253,87 +1319,81 @@ class NodeControllerTest {
 
         val rendered =
             target.renderManagedConfig(
-                templateContent = legacyConfigTemplate,
+                templateContent = v5ConfigTemplate,
                 nodeType = NodeController.NODE_TYPE_CORE,
                 maxConcurrencyDeadline = "2",
                 peerSharing = false,
                 prometheusListen = "127.0.0.1",
                 promPort = 12800,
+                consensusMode = "PraosMode",
             )
 
         val root = objectMapper.readTree(rendered)
+        val cfg = root.get("Configuration")
 
-        assertThat(root.get("UseTraceDispatcher").asBoolean()).isTrue()
-        assertThat(root.get("TurnOnLogging").asBoolean()).isTrue()
-        assertThat(root.get("TurnOnLogMetrics").asBoolean()).isTrue()
-        assertThat(root.get("minSeverity").asString()).isEqualTo("Critical")
-        assertThat(root.get("PeerSharing").asBoolean()).isFalse()
-        assertThat(root.get("MaxConcurrencyDeadline").asInt()).isEqualTo(2)
-        assertThat(root.get("ConwayGenesisFile").asString()).isEqualTo("conway-genesis.json")
-        assertThat(root.get("AlonzoGenesisFile").asString()).isEqualTo("alonzo-genesis.json")
-        assertThat(root.get("ByronGenesisFile").asString()).isEqualTo("byron-genesis.json")
-        assertThat(root.get("ShelleyGenesisFile").asString()).isEqualTo("shelley-genesis.json")
-        assertThat(root.has("GenesisFile")).isFalse()
+        assertThat(cfg.path("Consensus").path("ConsensusMode").asString()).isEqualTo("PraosMode")
+        assertThat(cfg.path("Network").path("PeerSharing").asBoolean()).isFalse()
+        assertThat(cfg.path("Network").path("MaxConcurrencyDeadline").asInt()).isEqualTo(2)
+        assertThat(cfg.path("Protocol").path("ConwayGenesisFile").asString()).isEqualTo("conway-genesis.json")
+        assertThat(cfg.path("Protocol").path("AlonzoGenesisFile").asString()).isEqualTo("alonzo-genesis.json")
+        assertThat(cfg.path("Protocol").path("ByronGenesisFile").asString()).isEqualTo("byron-genesis.json")
+        assertThat(cfg.path("Protocol").path("ShelleyGenesisFile").asString()).isEqualTo("shelley-genesis.json")
+        assertThat(cfg.path("Protocol").path("DijkstraGenesisFile").asString()).isEqualTo("dijkstra-genesis.json")
+        assertThat(
+            cfg
+                .path("Storage")
+                .path("LedgerDB")
+                .path("Snapshots")
+                .path("Interval")
+                .asLong()
+        ).isEqualTo(4320L)
+        assertThat(
+            cfg
+                .path("Storage")
+                .path("LedgerDB")
+                .path("Snapshots")
+                .path("NumOfDiskSnapshots")
+                .asInt()
+        ).isEqualTo(2)
 
-        val rootTraceOptions = root.get("TraceOptions").get("")
+        val tracing = cfg.get("HermodTracing")
+        val rootTraceOptions = tracing.get("TraceOptions").get("")
         assertThat(rootTraceOptions.get("severity").asString()).isEqualTo("Warning")
         assertThat(rootTraceOptions.get("detail")).isNull()
         assertThat(rootTraceOptions.get("backends").values().map { it.asString() })
             .containsExactly("Stdout MachineFormat", "Forwarder", "PrometheusSimple suffix 127.0.0.1 12800")
             .inOrder()
 
-        val forwarder = root.get("TraceOptionForwarder")
+        val forwarder = tracing.get("TraceOptionForwarder")
         assertThat(forwarder).isNotNull()
-        assertThat(forwarder.get("connQueueSize").asInt()).isEqualTo(64)
-        assertThat(forwarder.get("disconnQueueSize").asInt()).isEqualTo(128)
+        assertThat(forwarder.get("queueSize").asInt()).isEqualTo(128)
         assertThat(forwarder.get("maxReconnectDelay").asInt()).isEqualTo(30)
+        assertThat(forwarder.has("connQueueSize")).isFalse()
+        assertThat(forwarder.has("disconnQueueSize")).isFalse()
 
         assertThat(
-            root
+            tracing
                 .get("TraceOptions")
                 .get("Forge.Loop.AdoptedBlock")
                 .get("severity")
                 .asString()
         ).isEqualTo("Info")
         assertThat(
-            root
+            tracing
                 .get("TraceOptions")
                 .get("ChainDB.AddBlockEvent.AddedToCurrentChain")
                 .get("severity")
                 .asString()
         ).isEqualTo("Silence")
         assertThat(
-            root
+            tracing
                 .get("TraceOptions")
                 .get("Resources")
                 .get("severity")
                 .asString()
         ).isEqualTo("Silence")
-        assertThat(root.propertyNames().toList())
-            .containsAtLeast(
-                "ConwayGenesisFile",
-                "AlonzoGenesisFile",
-                "ByronGenesisFile",
-                "ShelleyGenesisFile",
-                "PeerSharing",
-                "MaxConcurrencyDeadline",
-                "TraceOptions",
-                "UseTraceDispatcher",
-                "TurnOnLogging",
-                "TurnOnLogMetrics",
-                "minSeverity",
-                "TraceOptionForwarder",
-            )
-        assertThat(root.get("TraceBlockFetchDecisions")).isNull()
-        assertThat(root.get("defaultScribes")).isNull()
-        assertThat(root.get("rotation")).isNull()
-        assertThat(root.get("EKGBackend")).isNull()
-        assertThat(root.get("PrometheusSimple")).isNull()
-        assertThat(root.get("hasEkg")).isNull()
-        assertThat(root.get("hasEKG")).isNull()
-        assertThat(root.get("hasPrometheus")).isNull()
-        assertThat(root.get("TraceOptionMetricsPrefix").asString()).isEqualTo("cardano.node.metrics.")
-        assertThat(root.get("TraceOptionResourceFrequency").asInt()).isEqualTo(1000)
+        assertThat(tracing.get("TraceOptionMetricsPrefix").asString()).isEqualTo("cardano.node.metrics.")
+        assertThat(tracing.get("TraceOptionResourceFrequency").asInt()).isEqualTo(1000)
     }
 
     @Test
@@ -1342,73 +1402,51 @@ class NodeControllerTest {
 
         val rendered =
             target.renderManagedConfig(
-                templateContent = legacyConfigTemplate,
+                templateContent = v5ConfigTemplate,
                 nodeType = NodeController.NODE_TYPE_RELAY,
                 maxConcurrencyDeadline = "4",
                 peerSharing = true,
                 prometheusListen = "0.0.0.0",
                 promPort = 12900,
+                consensusMode = "GenesisMode",
             )
 
         val root = objectMapper.readTree(rendered)
+        val cfg = root.get("Configuration")
 
-        assertThat(root.get("UseTraceDispatcher").asBoolean()).isTrue()
-        assertThat(root.get("TurnOnLogging").asBoolean()).isTrue()
-        assertThat(root.get("TurnOnLogMetrics").asBoolean()).isTrue()
-        assertThat(root.get("minSeverity").asString()).isEqualTo("Critical")
-        assertThat(root.get("PeerSharing").asBoolean()).isTrue()
-        assertThat(root.get("MaxConcurrencyDeadline").asInt()).isEqualTo(4)
-        assertThat(root.has("GenesisFile")).isFalse()
+        assertThat(cfg.path("Consensus").path("ConsensusMode").asString()).isEqualTo("GenesisMode")
+        assertThat(cfg.path("Network").path("PeerSharing").asBoolean()).isTrue()
+        assertThat(cfg.path("Network").path("MaxConcurrencyDeadline").asInt()).isEqualTo(4)
+        val tracing = cfg.get("HermodTracing")
         assertThat(
-            root
+            tracing
                 .get("TraceOptions")
                 .get("")
                 .get("backends")
                 .values()
-                .map { it.asString() }
+                .map { it.asString() },
         ).containsExactly("Stdout MachineFormat", "Forwarder", "PrometheusSimple suffix 0.0.0.0 12900")
             .inOrder()
         assertThat(
-            root
+            tracing
                 .get("TraceOptions")
                 .get("Forge.Loop.AdoptedBlock")
                 .get("severity")
                 .asString()
         ).isEqualTo("Info")
         assertThat(
-            root
+            tracing
                 .get("TraceOptions")
                 .get("ChainDB.AddBlockEvent.AddedToCurrentChain")
                 .get("severity")
                 .asString()
         ).isEqualTo("Silence")
-        val forwarder = root.get("TraceOptionForwarder")
+        val forwarder = tracing.get("TraceOptionForwarder")
         assertThat(forwarder).isNotNull()
-        assertThat(forwarder.get("connQueueSize").asInt()).isEqualTo(64)
-        assertThat(forwarder.get("disconnQueueSize").asInt()).isEqualTo(128)
+        assertThat(forwarder.get("queueSize").asInt()).isEqualTo(128)
         assertThat(forwarder.get("maxReconnectDelay").asInt()).isEqualTo(30)
-        assertThat(root.propertyNames().toList())
-            .containsAtLeast(
-                "ConwayGenesisFile",
-                "AlonzoGenesisFile",
-                "ByronGenesisFile",
-                "ShelleyGenesisFile",
-                "PeerSharing",
-                "MaxConcurrencyDeadline",
-                "TraceOptions",
-                "UseTraceDispatcher",
-                "TurnOnLogging",
-                "TurnOnLogMetrics",
-                "minSeverity",
-                "TraceOptionForwarder",
-            )
-        assertThat(root.get("TraceBlockFetchDecisions")).isNull()
-        assertThat(root.get("defaultBackends")).isNull()
-        assertThat(root.get("defaultScribes")).isNull()
-        assertThat(root.get("EKGBackend")).isNull()
-        assertThat(root.get("PrometheusSimple")).isNull()
-        assertThat(root.get("TraceOptionMetricsPrefix").asString()).isEqualTo("cardano.node.metrics.")
-        assertThat(root.get("TraceOptionResourceFrequency").asInt()).isEqualTo(1000)
+        assertThat(tracing.get("TraceOptionMetricsPrefix").asString()).isEqualTo("cardano.node.metrics.")
+        assertThat(tracing.get("TraceOptionResourceFrequency").asInt()).isEqualTo(1000)
     }
 
     @Test
@@ -2060,23 +2098,11 @@ class NodeControllerTest {
     }
 
     @Test
-    fun renderManagedConfigRemovesNullDijkstraGenesisFileAndNormalizesNonNullReference() {
+    fun renderManagedConfigNormalizesDijkstraGenesisFileInProtocol() {
         val target = createTarget()
-        val withNullDijkstra =
-            target.renderManagedConfig(
-                templateContent = """{"DijkstraGenesisFile":null,"TraceOptions":{}}""",
-                nodeType = "relay",
-                maxConcurrencyDeadline = "4",
-                peerSharing = true,
-                prometheusListen = "127.0.0.1",
-                promPort = 12798,
-            )
-        val parsedWithoutDijkstra = jsonMapper.readTree(withNullDijkstra)
-        assertThat(parsedWithoutDijkstra.has("DijkstraGenesisFile")).isFalse()
-
         val withValidDijkstra =
             target.renderManagedConfig(
-                templateContent = """{"DijkstraGenesisFile":"mainnet-dijkstra-genesis.json","TraceOptions":{}}""",
+                templateContent = """{"${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json","Version":5,"Configuration":{"Protocol":{"DijkstraGenesisFile":"mainnet-dijkstra-genesis.json"}}}""",
                 nodeType = "relay",
                 maxConcurrencyDeadline = "4",
                 peerSharing = true,
@@ -2084,7 +2110,13 @@ class NodeControllerTest {
                 promPort = 12798,
             )
         val parsedWithDijkstra = jsonMapper.readTree(withValidDijkstra)
-        assertThat(parsedWithDijkstra.path("DijkstraGenesisFile").asString()).isEqualTo("dijkstra-genesis.json")
+        assertThat(
+            parsedWithDijkstra
+                .path("Configuration")
+                .path("Protocol")
+                .path("DijkstraGenesisFile")
+                .asString()
+        ).isEqualTo("dijkstra-genesis.json")
     }
 
     @Test

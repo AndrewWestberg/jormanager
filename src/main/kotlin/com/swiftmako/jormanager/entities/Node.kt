@@ -122,6 +122,9 @@ data class Node(
     @get:JsonProperty("leiosPendingRestart")
     val leiosPendingRestart: Boolean = false,
     @Transient
+    @get:JsonProperty("configPendingRestart")
+    val configPendingRestart: Boolean = false,
+    @Transient
     @get:JsonProperty("leiosKeyStatus")
     val leiosKeyStatus: String? = null,
     @Transient

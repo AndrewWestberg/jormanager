@@ -11,9 +11,14 @@ import com.swiftmako.jormanager.entities.Host
 import com.swiftmako.jormanager.entities.Node
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.ktx.toHexString
+import com.swiftmako.jormanager.model.CardanoNodeConfig
+import com.swiftmako.jormanager.model.CardanoVersionComparator
 import com.swiftmako.jormanager.model.CreateNodeRequest
 import com.swiftmako.jormanager.model.GenesisByron
 import com.swiftmako.jormanager.model.GenesisShelley
+import com.swiftmako.jormanager.model.NodeConfigApplyRequest
+import com.swiftmako.jormanager.model.NodeConfigInspectRequest
+import com.swiftmako.jormanager.model.NodeConfigValidateRequest
 import com.swiftmako.jormanager.model.RotateKesRequest
 import com.swiftmako.jormanager.model.TopologyApplyNodeResult
 import com.swiftmako.jormanager.model.TopologyApplyRequest
@@ -39,9 +44,14 @@ import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
 import com.swiftmako.jormanager.repositories.RelayRepository
+import com.swiftmako.jormanager.services.CardanoConfigSchemaValidator
 import com.swiftmako.jormanager.services.LeiosNodeSummaryResolver
 import com.swiftmako.jormanager.services.MetadataService
+import com.swiftmako.jormanager.services.NodeConfigCustomizationOptions
+import com.swiftmako.jormanager.services.NodeConfigCustomizer
+import com.swiftmako.jormanager.services.NodeConfigService
 import com.swiftmako.jormanager.services.NodeConfigurationFiles
+import com.swiftmako.jormanager.services.NodePreFlightValidationException
 import com.swiftmako.jormanager.services.PoolDeploymentService
 import com.swiftmako.jormanager.services.TopologyService
 import com.swiftmako.jormanager.spring.config.Configuration
@@ -110,6 +120,10 @@ class NodeController
                 jsonMapper = jsonMapper,
                 topologyPendingReloadNodeIds = topologyPendingReloadNodeIds,
             ),
+        @param:Qualifier("configPendingRestartNodeIds") private val configPendingRestartNodeIds: MutableSet<Long> = ConcurrentHashMap.newKeySet(),
+        private val nodeConfigCustomizer: NodeConfigCustomizer = NodeConfigCustomizer(),
+        private val cardanoConfigSchemaValidator: CardanoConfigSchemaValidator? = null,
+        private val nodeConfigService: NodeConfigService? = null,
         // @param:Value("\${jormanager.era}") private val eraString: String,
     ) {
         private val log by lazy { LoggerFactory.getLogger("NodeController") }
@@ -157,12 +171,16 @@ class NodeController
                 val isTopologyDirty =
                     node.topologyPendingReload ||
                         (node.id != null && node.id in topologyPendingReloadNodeIds)
+                val isConfigPending =
+                    node.configPendingRestart ||
+                        (node.id != null && node.id in configPendingRestartNodeIds)
                 val leiosSummary = node.id?.let { leiosSummaries[it] }
                 node.copy(
                     relays = node.id?.let { relaysByNodeId[it] }.orEmpty(),
                     kesPendingRestart = isPending,
                     topologyPendingReload = isTopologyDirty,
                     leiosPendingRestart = leiosSummary?.leiosPendingRestart ?: (node.leiosPendingRestart || (node.id != null && node.id in leiosPendingRestartNodeIds)),
+                    configPendingRestart = isConfigPending,
                     leiosKeyStatus = leiosSummary?.leiosKeyStatus ?: node.leiosKeyStatus,
                     scheduledRetirementEpoch = leiosSummary?.scheduledRetirementEpoch ?: node.scheduledRetirementEpoch,
                 )
@@ -218,7 +236,8 @@ class NodeController
                             .forEach(::add)
                     }
                 val removedLeios = clearedLeiosIds.count { leiosPendingRestartNodeIds.remove(it) } > 0
-                if (removedLeios) {
+                val removedConfig = clearedLeiosIds.count { configPendingRestartNodeIds.remove(it) } > 0
+                if (removedLeios || removedConfig) {
                     webSocketTemplate.convertAndSend(
                         "/topic/messages",
                         SocketResponse.Success("nodes", activeNodesWithRelays()),
@@ -229,6 +248,96 @@ class NodeController
                 log.error("Error Restarting Node!", e)
                 SocketResponse.Error(type = "restartnode", exception = e)
             }
+
+        @MessageMapping("/node/config/inspect")
+        @SendTo("/topic/messages")
+        fun inspectNodeConfig(request: NodeConfigInspectRequest): SocketResponse<com.swiftmako.jormanager.model.NodeConfigInspectResponse> =
+            try {
+                val service =
+                    requireNotNull(nodeConfigService) {
+                        "Node config management service is unavailable"
+                    }
+                SocketResponse.Success(type = "node_config_inspect", data = service.inspect(request))
+            } catch (e: Throwable) {
+                log.error("Error inspecting node config!", e)
+                SocketResponse.Error(
+                    type = "node_config_inspect",
+                    exception =
+                        SocketResponse.PublicFailure(
+                            code = "NODE_CONFIG_INSPECT_FAILED",
+                            message = e.message ?: "Failed to inspect node configuration",
+                            operation = "node_config_inspect",
+                            retryDisposition = "retry",
+                            requestId = request.requestId,
+                            target = "node:${request.nodeId}",
+                        ),
+                )
+            }
+
+        @MessageMapping("/node/config/validate")
+        @SendTo("/topic/messages")
+        fun validateNodeConfig(request: NodeConfigValidateRequest): SocketResponse<com.swiftmako.jormanager.model.NodeConfigValidateResponse> =
+            try {
+                val service =
+                    requireNotNull(nodeConfigService) {
+                        "Node config management service is unavailable"
+                    }
+                SocketResponse.Success(type = "node_config_validate", data = service.validate(request))
+            } catch (e: Throwable) {
+                log.error("Error validating node config!", e)
+                SocketResponse.Error(
+                    type = "node_config_validate",
+                    exception =
+                        SocketResponse.PublicFailure(
+                            code = "NODE_CONFIG_VALIDATE_FAILED",
+                            message = e.message ?: "Failed to validate node configuration",
+                            operation = "node_config_validate",
+                            retryDisposition = "retry",
+                            requestId = request.requestId,
+                            target = "node:${request.nodeId}",
+                        ),
+                )
+            }
+
+        @MessageMapping("/node/config/apply")
+        @Synchronized
+        fun applyNodeConfig(request: NodeConfigApplyRequest) {
+            try {
+                val service =
+                    requireNotNull(nodeConfigService) {
+                        "Node config management service is unavailable"
+                    }
+                val result = service.apply(request)
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "nodes", data = activeNodesWithRelays()),
+                )
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Success(type = "node_config_apply", data = result),
+                )
+            } catch (e: Throwable) {
+                log.error("Error applying node config!", e)
+                val isAuthError =
+                    e is InvalidSpendingPasswordException ||
+                        e.message?.contains("Invalid spending password", ignoreCase = true) == true
+                webSocketTemplate.convertAndSend(
+                    "/topic/messages",
+                    SocketResponse.Error(
+                        type = "node_config_apply",
+                        exception =
+                            SocketResponse.PublicFailure(
+                                code = if (isAuthError) "UNAUTHORIZED" else "NODE_CONFIG_APPLY_FAILED",
+                                message = e.message ?: "Failed to apply node configuration",
+                                operation = "node_config_apply",
+                                retryDisposition = if (isAuthError) "none" else "retry",
+                                requestId = request.requestId,
+                                target = "node:${request.nodeId}",
+                            ),
+                    ),
+                )
+            }
+        }
 
         @MessageMapping("/topology")
         @SendTo("/topic/messages")
@@ -525,6 +634,8 @@ class NodeController
                 val tracingListen = input.tracingListen ?: if (host.isRemote) "0.0.0.0" else "127.0.0.1"
                 val hostConnection = HostConnection(host)
                 hostConnection.sudoCommand("pwd", input.sudoPassword)
+                val selectedConfig = CardanoNodeConfig.parse(assets.getValue("config.json").toString(Charsets.UTF_8))
+                verifyNewNodeHostVersion(host, hostConnection, selectedConfig.minNodeVersion, input.overrideNodeVersionWarning)
                 require(!hostConnection.commandFileExists(nodeFolder)) { "Node directory already exists" }
                 require(!hostConnection.commandFileExists("/etc/systemd/system/${input.name}-node.service")) {
                     "Node service already exists"
@@ -534,14 +645,17 @@ class NodeController
                 require(promPort in 1..65535 && promPort != input.port) { "Prometheus and node ports conflict" }
                 val tracingPort = allocateTracingPort(promPort) { it == input.port || isPortUsed(hostConnection, it) }
                 require(tracingPort in 1..65535) { "Tracing port is unavailable" }
-                val config = renderManagedConfig(
-                    assets.getValue("config.json").toString(Charsets.UTF_8),
-                    input.type,
-                    "4",
-                    true,
-                    input.prometheusListen,
-                    promPort
-                )
+                val config =
+                    renderManagedConfig(
+                        assets.getValue("config.json").toString(Charsets.UTF_8),
+                        input.type,
+                        "4",
+                        true,
+                        input.prometheusListen,
+                        promPort,
+                        input.consensusMode,
+                    )
+                validateRenderedConfigOnline(config)
 
                 writing = true
                 cleanupConnection = hostConnection
@@ -619,9 +733,16 @@ class NodeController
                 webSocketTemplate.convertAndSend(
                     "/topic/messages",
                     SocketResponse.errorOrInvalidPassword("createnode", e, input.requestId) {
+                        val preFlightMessage =
+                            (e as? NodePreFlightValidationException)?.message
+                                ?: (e.cause as? NodePreFlightValidationException)?.message
                         SocketResponse.PublicFailure(
                             "NODE_CREATION_FAILED",
-                            if (writing) "Node setup failed; host changes were rolled back." else "Node setup validation failed.",
+                            when {
+                                writing -> "Node setup failed; host changes were rolled back."
+                                preFlightMessage != null -> preFlightMessage
+                                else -> "Node setup validation failed."
+                            },
                             "createnode",
                             "retry",
                             input.requestId
@@ -1558,6 +1679,50 @@ class NodeController
             return promPort
         }
 
+        internal fun validateRenderedConfigOnline(renderedConfig: String) {
+            cardanoConfigSchemaValidator?.let { validator ->
+                val validation = validator.validate(renderedConfig)
+                if (!validation.valid) {
+                    val details = validation.issues.joinToString("; ") { "${it.path}: ${it.message}" }
+                    throw NodePreFlightValidationException("Rendered config.json failed online schema validation: $details")
+                }
+            }
+        }
+
+        internal fun verifyNewNodeHostVersion(
+            host: Host,
+            hostConnection: HostConnection,
+            configMinNodeVersion: String?,
+            overrideWarning: Boolean,
+        ) {
+            if (overrideWarning) return
+            require(
+                host.cardanoNodePath.matches(Regex("[A-Za-z0-9_./-]+")) &&
+                    !host.cardanoNodePath.startsWith("-") &&
+                    !host.cardanoNodePath.split('/').contains(".."),
+            ) { "Invalid host cardano-node path" }
+            val requiredVersion =
+                CardanoVersionComparator.maxVersion(
+                    CardanoVersionComparator.MIN_SUPPORTED_NEW_NODE_VERSION,
+                    configMinNodeVersion,
+                )
+            val reportedVersion =
+                runCatching {
+                    hostConnection
+                        .commandArgs(listOf(host.cardanoNodePath, "--version"))
+                        .lineSequence()
+                        .firstOrNull()
+                        ?.trim()
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: host.cardanoNodeVersion
+            if (!CardanoVersionComparator.isAtLeast(reportedVersion, requiredVersion)) {
+                throw NodePreFlightValidationException(
+                    "Host ${host.hostname} reports cardano-node '${reportedVersion ?: "unknown"}', " +
+                        "but new node creation requires cardano-node >= $requiredVersion. " +
+                        "Upgrade cardano-node on the host or explicitly override the version warning.",
+                )
+            }
+        }
+
         internal fun renderManagedConfig(
             templateContent: String,
             nodeType: String,
@@ -1565,105 +1730,22 @@ class NodeController
             peerSharing: Boolean,
             prometheusListen: String,
             promPort: Int,
-        ): String {
-            val root = (objectMapper.readTree(templateContent) as ObjectNode).deepCopy()
-            normalizeManagedConfig(root, nodeType, maxConcurrencyDeadline, peerSharing, prometheusListen, promPort)
-            return objectMapper.writeValueAsString(root) + "\n"
-        }
-
-        private fun normalizeManagedConfig(
-            root: ObjectNode,
-            nodeType: String,
-            maxConcurrencyDeadline: String,
-            peerSharing: Boolean,
-            prometheusListen: String,
-            promPort: Int,
-        ) {
-            root.put("ConwayGenesisFile", "conway-genesis.json")
-            root.put("AlonzoGenesisFile", "alonzo-genesis.json")
-            root.put("ByronGenesisFile", "byron-genesis.json")
-            root.put("ShelleyGenesisFile", "shelley-genesis.json")
-            if (root.hasNonNull("DijkstraGenesisFile")) {
-                root.put("DijkstraGenesisFile", "dijkstra-genesis.json")
-            } else {
-                root.remove("DijkstraGenesisFile")
-            }
-            root.remove("GenesisFile")
-            root.path("CheckpointsFile")?.takeIf { !it.isMissingNode && it.isString }?.let {
-                root.put("CheckpointsFile", "checkpoints.json")
-            }
-            root.put("PeerSharing", peerSharing)
-            root.put("MaxConcurrencyDeadline", maxConcurrencyDeadline.toInt())
-
-            normalizeTracingConfig(root, nodeType, prometheusListen, promPort)
-        }
-
-        private fun normalizeTracingConfig(
-            root: ObjectNode,
-            nodeType: String,
-            prometheusListen: String,
-            promPort: Int,
-        ) {
-            val traceOptions = (root.get("TraceOptions") as? ObjectNode) ?: root.putObject("TraceOptions")
-
-            val rootTraceOptions = (traceOptions.get("") as? ObjectNode) ?: traceOptions.putObject("")
-            rootTraceOptions.remove("detail")
-            if (!rootTraceOptions.has("severity")) {
-                rootTraceOptions.put("severity", MARKUS_ROOT_TRACE_SEVERITY)
-            }
-
-            val backends = objectMapper.createArrayNode().apply {
-                add(STDOUT_MACHINE_FORMAT_BACKEND)
-                if (nodeType in setOf(NODE_TYPE_CORE, NODE_TYPE_RELAY)) {
-                    add(FORWARDER_BACKEND)
-                }
-                add("PrometheusSimple suffix $prometheusListen $promPort")
-            }
-            rootTraceOptions.set("backends", backends)
-
-            traceOptions.putObject("Forge.Loop").put("severity", "Silence")
-            traceOptions.putObject("Forge.Loop.ForgedBlock").put("severity", "Info")
-            traceOptions.putObject("Forge.Loop.AdoptedBlock").put("severity", "Info")
-            traceOptions.putObject("ChainDB.AddBlockEvent.AddedToCurrentChain").put("severity", "Silence")
-            traceOptions.putObject("Net.ConnectionManager.Remote").put("severity", "Silence")
-            traceOptions.putObject("Net.PeerSelection").put("severity", "Silence")
-            traceOptions.putObject("Net.InboundGovernor.Remote").put("severity", "Silence")
-            traceOptions.putObject("Net.InboundGovernor.Remote.InboundGovernorCounters").put("severity", "Silence")
-            traceOptions.putObject("ChainSync.Client.DownloadedHeader").put("severity", "Silence")
-            traceOptions.putObject("BlockFetch.Client.SendFetchRequest").put("severity", "Silence")
-            traceOptions.putObject("BlockFetch.Client.CompletedBlockFetch").put("severity", "Silence")
-            traceOptions.putObject("Resources").put("severity", "Silence")
-            traceOptions.putObject("Mempool.AddedTx").put("severity", "Silence")
-            traceOptions.putObject("Mempool.RemoveTxs").put("severity", "Silence")
-
-            root.put("UseTraceDispatcher", true)
-            root.put("TurnOnLogging", true)
-            root.put("TurnOnLogMetrics", true)
-            root.put("minSeverity", MIN_TRACE_SEVERITY)
-
-            if (nodeType in setOf(NODE_TYPE_CORE, NODE_TYPE_RELAY)) {
-                val forwarderOptions = objectMapper.createObjectNode().apply {
-                    put("connQueueSize", TRACE_FORWARDER_CONN_QUEUE_SIZE)
-                    put("disconnQueueSize", TRACE_FORWARDER_DISCONN_QUEUE_SIZE)
-                    put("maxReconnectDelay", TRACE_FORWARDER_MAX_RECONNECT_DELAY)
-                }
-                root.set("TraceOptionForwarder", forwarderOptions)
-            } else {
-                root.remove("TraceOptionForwarder")
-            }
-
-            LEGACY_TRACING_KEYS_TO_REMOVE.forEach(root::remove)
-            root
-                .propertyNames()
-                .toList()
-                .filter {
-                    it.startsWith("Trace") &&
-                        it != "TraceOptions" &&
-                        it != "TraceOptionForwarder" &&
-                        it != "TraceOptionMetricsPrefix" &&
-                        it != "TraceOptionResourceFrequency"
-                }.forEach(root::remove)
-        }
+            consensusMode: String? = null,
+            enableForwarder: Boolean = nodeType in setOf(NODE_TYPE_CORE, NODE_TYPE_RELAY),
+        ): String =
+            nodeConfigCustomizer.renderManagedConfig(
+                templateContent = templateContent,
+                options =
+                    NodeConfigCustomizationOptions(
+                        nodeType = nodeType,
+                        prometheusListen = prometheusListen,
+                        promPort = promPort,
+                        enableForwarder = enableForwarder,
+                        consensusMode = consensusMode,
+                        peerSharing = peerSharing,
+                        maxConcurrencyDeadline = maxConcurrencyDeadline.toInt(),
+                    ),
+            )
 
         private fun isPortUsed(
             hostConnection: HostConnection,
@@ -1817,26 +1899,5 @@ class NodeController
             const val NODE_TYPE_RELAY = "relay"
             const val NODE_TYPE_CORE = "core"
             const val NODE_TYPE_POOL = "pool"
-            private const val STDOUT_MACHINE_FORMAT_BACKEND = "Stdout MachineFormat"
-            private const val FORWARDER_BACKEND = "Forwarder"
-            private const val MARKUS_ROOT_TRACE_SEVERITY = "Notice"
-            private const val MIN_TRACE_SEVERITY = "Critical"
-            private const val TRACE_FORWARDER_CONN_QUEUE_SIZE = 64
-            private const val TRACE_FORWARDER_DISCONN_QUEUE_SIZE = 128
-            private const val TRACE_FORWARDER_MAX_RECONNECT_DELAY = 30
-            private val LEGACY_TRACING_KEYS_TO_REMOVE =
-                listOf(
-                    "defaultBackends",
-                    "defaultScribes",
-                    "setupBackends",
-                    "setupScribes",
-                    "rotation",
-                    "TracingVerbosity",
-                    "EKGBackend",
-                    "PrometheusSimple",
-                    "hasEkg",
-                    "hasEKG",
-                    "hasPrometheus",
-                )
         }
     }

@@ -212,20 +212,39 @@ class CardanoRepositoryTest {
             assertThat(cachedRepo.networkKey(node)).isEqualTo(key1)
         }
         verify(exactly = 1) { shelleySpy.readValue(any<String>(), GenesisShelley::class.java) }
-        verify(exactly = 1) { configSpy.readValue(any<String>(), Config::class.java) }
+        verify(exactly = 1) { configSpy.readTree(any<String>()) }
 
         // Discriminator change invalidates cached networkKey without re-parsing unchanged Shelley genesis
         val keyDisc = cachedRepo.networkKey(node.copy(networkKeyDiscriminator = "fork-1"))
         assertThat(keyDisc).isNotEqualTo(key1)
         verify(exactly = 1) { shelleySpy.readValue(any<String>(), GenesisShelley::class.java) }
-        verify(exactly = 2) { configSpy.readValue(any<String>(), Config::class.java) }
+        verify(exactly = 2) { configSpy.readTree(any<String>()) }
 
         // Shelley content change invalidates both genesis digest and networkKey
         shelleyContent = shelleyContent.replace("\"networkMagic\":164", "\"networkMagic\":165")
         val keyShelleyChanged = cachedRepo.networkKey(node)
         assertThat(keyShelleyChanged).isNotEqualTo(key1)
         verify(exactly = 2) { shelleySpy.readValue(any<String>(), GenesisShelley::class.java) }
-        verify(exactly = 3) { configSpy.readValue(any<String>(), Config::class.java) }
+        verify(exactly = 3) { configSpy.readTree(any<String>()) }
+
+        // Upgrading config from legacy flat to schema v5 envelope keeps the exact same networkKey
+        configContent =
+            """{
+                "${'$'}schema":"https://raw.githubusercontent.com/IntersectMBO/cardano-config/v5/schemas/config.schema.json",
+                "Version":5,
+                "MinNodeVersion":"12.0.0",
+                "Configuration":{
+                    "Protocol":{
+                        "RequiresNetworkMagic":"RequiresMagic",
+                        "ByronGenesisHash":"$hashA",
+                        "ShelleyGenesisHash":"$hashA",
+                        "AlonzoGenesisHash":"$hashA",
+                        "ConwayGenesisHash":"$hashA",
+                        "DijkstraGenesisHash":"$hashA"
+                    }
+                }
+            }"""
+        assertThat(cachedRepo.networkKey(node)).isEqualTo(keyShelleyChanged)
 
         // Config content change invalidates networkKey
         configContent = configContent.replace(hashA, hashB)
