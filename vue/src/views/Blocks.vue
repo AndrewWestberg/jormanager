@@ -480,7 +480,27 @@
         </div>
 
         <div
-          v-if="displayedEndorsedEntries.length > 0"
+          v-if="endorsedEpoch != null && leiosEpochActivityLoading"
+          class="jm-card jm-empty-state"
+          role="status"
+          data-testid="endorsed-epoch-table-loading"
+        >
+          <p class="small text-secondary mb-0">
+            Loading endorsed blocks for epoch <span class="jm-mono text-light">{{ endorsedEpoch }}</span>…
+          </p>
+        </div>
+
+        <div
+          v-else-if="endorsedEpoch != null && leiosEpochActivityError"
+          class="alert alert-danger py-2 small"
+          role="alert"
+          data-testid="endorsed-epoch-error"
+        >
+          {{ leiosEpochActivityError }}
+        </div>
+
+        <div
+          v-else-if="displayedEndorsedEntries.length > 0"
           class="jm-table-wrapper"
           tabindex="0"
           role="region"
@@ -712,7 +732,8 @@ const {
   leiosActivity,
   leiosActivityLoading,
   leiosEpochActivity,
-  leiosEpochActivityLoading
+  leiosEpochActivityLoading,
+  leiosEpochActivityError
 } = storeToRefs(store)
 
 const activeTab = useQueryState<BlocksViewTab>('tab', {
@@ -756,11 +777,19 @@ const formLeaderLogs = ref({
   requestType: 'currentEpoch'
 })
 
-const hasLeiosData = computed(() =>
-  blocks.value.some((block: Block) => block.leios != null) ||
-  leiosActivity.value?.era?.toLowerCase() === 'dijkstra' ||
-  (leiosActivity.value?.recent?.length ?? 0) > 0
-)
+const isKnownNonDijkstraEra = computed(() => {
+  const era = leiosActivity.value?.era?.trim().toLowerCase()
+  return Boolean(era) && era !== 'dijkstra'
+})
+
+const hasLeiosData = computed(() => {
+  if (isKnownNonDijkstraEra.value) return false
+  return (
+    blocks.value.some((block: Block) => block.leios != null) ||
+    leiosActivity.value?.era?.toLowerCase() === 'dijkstra' ||
+    (leiosActivity.value?.recent?.length ?? 0) > 0
+  )
+})
 
 const displayedLeiosActivity = computed(() =>
   endorsedEpoch.value != null ? leiosEpochActivity.value : leiosActivity.value

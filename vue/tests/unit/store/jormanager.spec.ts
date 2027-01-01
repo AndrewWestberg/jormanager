@@ -1592,7 +1592,21 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     expect(store.leiosEpochActivity?.summary.epoch).toBe(11)
     expect(store.leiosActivity?.summary.epoch).toBe(12)
 
-    // Non-Dijkstra era deduplicates repeated requestLeiosActivity() calls
+    // Starting a new epoch request clears previous epoch snapshot immediately; error surfaces leiosEpochActivityError
+    store.requestLeiosEpochActivity(10)
+    expect(store.leiosEpochActivity).toBeNull()
+    expect(store.leiosEpochActivityError).toBeNull()
+    const errReqId = store.leiosEpochActivityRequestId
+    store.handleMessage({
+      type: 'leios_activity',
+      exception: { requestId: errReqId!, message: 'Leios activity unavailable' }
+    })
+    expect(store.leiosEpochActivity).toBeNull()
+    expect(store.leiosEpochActivityLoading).toBe(false)
+    expect(store.leiosEpochActivityError).toBe('Leios activity unavailable')
+
+    // Non-Dijkstra era deduplicates repeated requestLeiosActivity() calls,
+    // but a live Dijkstra leios_status or epoch rollover triggers a forced refresh
     sendSpy.mockClear()
     store.leiosActivity = {
       networkKey: 'net',
@@ -1607,7 +1621,26 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     store.requestLeiosActivity()
     expect(sendSpy).not.toHaveBeenCalled()
 
-    // addBlock preserves existing leios metadata if an un-enriched update arrives for the same slot
+    store.epoch = 12
+    store.saveNodeStats([
+      {
+        nodeName: 'bp-1',
+        isDefault: true,
+        timestamp: 2000,
+        blockHeight: 1500,
+        peers: 4,
+        incomingPeers: 2,
+        remainingKESPeriods: 40,
+        epoch: 13,
+        slotInEpoch: 1,
+        epochLength: 432000,
+        txsProcessed: 1,
+        color: '#38bdf8'
+      }
+    ])
+    expect(sendSpy).toHaveBeenCalledWith('/jormanager/leios/activity', expect.objectContaining({ requestId: expect.any(String) }))
+
+    // addBlock preserves existing leios metadata ONLY when hash matches at the same slot
     store.setBlocks([
       {
         slot: 1000,
@@ -1621,5 +1654,10 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     expect(store.blocks[0].status).toBe('forged')
     expect(store.blocks[0].leios?.announcedEbHash).toBe('eb1')
     expect(store.blocks[0].leios?.announcedEbStatus).toBe('certified')
+
+    // Different block hash at the same slot (reorg / orphan replacement) must NOT inherit old leios metadata
+    store.addBlock({ slot: 1000, epoch: 12, status: 'forged', hash: 'ef99' })
+    expect(store.blocks[0].hash).toBe('ef99')
+    expect(store.blocks[0].leios).toBeUndefined()
   })
 })

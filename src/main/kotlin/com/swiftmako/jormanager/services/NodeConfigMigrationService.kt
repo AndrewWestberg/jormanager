@@ -243,9 +243,7 @@ class NodeConfigMigrationService
 
             val snapshotSettings = extractSnapshotSettings(currentTree, currentParsed, unresolved, dropped)
             val forwarderSettings = extractForwarderSettings(currentTree)
-            val isDijkstraCore =
-                node.type == "core" &&
-                    (upstreamMatch.parsedConfig.dijkstraGenesisFile != null || currentParsed.dijkstraGenesisFile != null)
+            val isDijkstraCore = node.type == "core" && customizer.isDijkstraConfig(proposed)
             val customTraceOverrides =
                 extractCustomTraceOptions(
                     root = currentTree,

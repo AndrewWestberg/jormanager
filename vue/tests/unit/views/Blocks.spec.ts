@@ -371,9 +371,12 @@ describe('Blocks.vue block schedule authorization', () => {
 
     // Option 9B: Endorsed tab Epoch dropdown requests isolated leiosEpochActivity without mutating global leiosActivity
     const epochSelect = wrapper.get('[data-testid="endorsed-epoch-select"]')
+    store.stompClient = { connected: true } as unknown as typeof store.stompClient
     await epochSelect.setValue('511')
     await flushPromises()
     expect(store.leiosEpochActivityRequestId).toBeTruthy()
+    expect(wrapper.find('[data-testid="endorsed-epoch-table-loading"]').exists()).toBe(true)
+    expect(wrapper.findAll('tbody tr')).toHaveLength(0)
     expect(sendSpy).toHaveBeenCalledWith('/jormanager/leios/activity', {
       requestId: store.leiosEpochActivityRequestId,
       epoch: 511
@@ -414,5 +417,13 @@ describe('Blocks.vue block schedule authorization', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     // Global leiosActivity remains untouched on Epoch 512 for Dashboard / other tabs
     expect(store.leiosActivity?.summary.epoch).toBe(512)
+
+    // Explicit Conway era hides Leios UI even when blocks/recent still have entries
+    store.leiosActivity = {
+      ...store.leiosActivity!,
+      era: 'conway'
+    }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="blocks-leios-tablist"]').exists()).toBe(false)
   })
 })

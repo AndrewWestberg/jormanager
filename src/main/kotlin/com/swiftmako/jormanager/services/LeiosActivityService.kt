@@ -33,6 +33,8 @@ import java.math.BigDecimal
 import java.sql.Connection
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -83,17 +85,25 @@ class LeiosActivityService(
     private val webSocketTemplate: SimpMessagingTemplate,
 ) : LeiosActivityChangeListener,
     DisposableBean {
+    private class PendingBroadcastState {
+        val hashes = LinkedHashSet<String>()
+        var caughtUp = false
+        var scheduled = false
+    }
+
     private val log = LoggerFactory.getLogger("LeiosActivityService")
     private val lastBroadcastNanos = ConcurrentHashMap<String, Long>()
+    private val startupBackfillTriggered = AtomicBoolean(false)
     private val backfillCompleted = AtomicBoolean(false)
+    private val backfillInFlight = AtomicBoolean(false)
+    private val backfillAttempts = AtomicInteger(0)
+    private val lastBackfillAttemptNanos = AtomicLong(0L)
 
     private val broadcastJob = SupervisorJob()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val broadcastScope = CoroutineScope(broadcastJob + Dispatchers.IO.limitedParallelism(1))
-    private val pendingHashesByNetwork = ConcurrentHashMap<String, MutableSet<String>>()
-    private val pendingCaughtUpByNetwork = ConcurrentHashMap<String, Boolean>()
-    private val scheduledNetworks = ConcurrentHashMap.newKeySet<String>()
+    private val pendingBroadcasts = ConcurrentHashMap<String, PendingBroadcastState>()
 
     internal var clock: () -> Long = System::nanoTime
     internal var broadcastDispatcher: (() -> Unit) -> Unit = { task ->
@@ -106,17 +116,38 @@ class LeiosActivityService(
 
     @EventListener(ApplicationReadyEvent::class)
     fun backfillOnStartup() {
-        if (backfillCompleted.get()) return
-        runCatching {
-            val defaultNode = nodeRepository.findDefault() ?: return
-            val networkKey = cardanoRepository.networkKey(defaultNode)
-            val inserted = backfillFromRetainedInclusions(networkKey)
-            backfillCompleted.set(true)
-            if (inserted > 0) {
-                log.info("Backfilled {} leios_block_activity row(s) for network {}", inserted, networkKey)
+        startupBackfillTriggered.set(true)
+        attemptBackfillSync()
+    }
+
+    private fun attemptBackfillSync() {
+        if (backfillCompleted.get() || !backfillInFlight.compareAndSet(false, true)) return
+        try {
+            lastBackfillAttemptNanos.set(clock())
+            backfillAttempts.incrementAndGet()
+            runCatching {
+                val defaultNode = nodeRepository.findDefault() ?: return
+                val networkKey = cardanoRepository.networkKey(defaultNode)
+                val inserted = backfillFromRetainedInclusions(networkKey)
+                backfillCompleted.set(true)
+                if (inserted > 0) {
+                    log.info("Backfilled {} leios_block_activity row(s) for network {}", inserted, networkKey)
+                }
+            }.onFailure { e ->
+                log.warn("Unable to backfill leios_block_activity (attempt {}/{})", backfillAttempts.get(), MAX_BACKFILL_ATTEMPTS, e)
             }
-        }.onFailure { e ->
-            log.warn("Unable to backfill leios_block_activity on startup", e)
+        } finally {
+            backfillInFlight.set(false)
+        }
+    }
+
+    private fun maybeTriggerBackfillAsync() {
+        if (backfillCompleted.get() || backfillInFlight.get()) return
+        if (backfillAttempts.get() >= MAX_BACKFILL_ATTEMPTS) return
+        val lastAttempt = lastBackfillAttemptNanos.get()
+        if (lastAttempt > 0L && clock() - lastAttempt < BACKFILL_RETRY_COOLDOWN_NANOS) return
+        broadcastDispatcher {
+            attemptBackfillSync()
         }
     }
 
@@ -326,25 +357,36 @@ class LeiosActivityService(
         caughtUp: Boolean,
     ) {
         if (touchedBlockHashes.isEmpty()) return
+        if (startupBackfillTriggered.get() && !backfillCompleted.get()) {
+            maybeTriggerBackfillAsync()
+        }
 
-        val pendingHashes = pendingHashesByNetwork.computeIfAbsent(networkKey) { ConcurrentHashMap.newKeySet() }
-        if (pendingHashes.size < MAX_PENDING_TOUCHED_HASHES) {
-            for (hash in touchedBlockHashes) {
-                if (pendingHashes.size >= MAX_PENDING_TOUCHED_HASHES) break
-                pendingHashes.add(hash)
+        val state = pendingBroadcasts.computeIfAbsent(networkKey) { PendingBroadcastState() }
+        val shouldDispatch =
+            synchronized(state) {
+                if (state.hashes.size < MAX_PENDING_TOUCHED_HASHES) {
+                    for (hash in touchedBlockHashes) {
+                        if (state.hashes.size >= MAX_PENDING_TOUCHED_HASHES) break
+                        state.hashes.add(hash)
+                    }
+                }
+                if (caughtUp) {
+                    state.caughtUp = true
+                }
+
+                val now = clock()
+                val last = lastBroadcastNanos[networkKey]
+                if (!caughtUp && last != null && now - last < BROADCAST_THROTTLE_NANOS) {
+                    false
+                } else if (!state.scheduled) {
+                    state.scheduled = true
+                    true
+                } else {
+                    false
+                }
             }
-        }
-        if (caughtUp) {
-            pendingCaughtUpByNetwork[networkKey] = true
-        }
 
-        val now = clock()
-        val last = lastBroadcastNanos[networkKey]
-        if (!caughtUp && last != null && now - last < BROADCAST_THROTTLE_NANOS) {
-            return
-        }
-
-        if (scheduledNetworks.add(networkKey)) {
+        if (shouldDispatch) {
             broadcastDispatcher {
                 drainAndBroadcast(networkKey)
             }
@@ -352,55 +394,67 @@ class LeiosActivityService(
     }
 
     private fun drainAndBroadcast(networkKey: String) {
-        try {
-            val drainedHashes = pendingHashesByNetwork.remove(networkKey)?.toList().orEmpty()
-            val wasCaughtUp = pendingCaughtUpByNetwork.remove(networkKey) == true
-            scheduledNetworks.remove(networkKey)
+        val state = pendingBroadcasts[networkKey] ?: return
+        while (true) {
+            val drainedHashes: List<String>
+            val wasCaughtUp: Boolean
+            synchronized(state) {
+                drainedHashes = state.hashes.toList()
+                state.hashes.clear()
+                wasCaughtUp = state.caughtUp
+                state.caughtUp = false
+                if (drainedHashes.isEmpty() && !wasCaughtUp) {
+                    state.scheduled = false
+                    return
+                }
+            }
 
-            if (drainedHashes.isEmpty() && !wasCaughtUp) return
-
-            val defaultNode = runCatching { nodeRepository.findDefault() }.getOrNull() ?: return
-            val defaultNetworkKey = runCatching { cardanoRepository.networkKey(defaultNode) }.getOrNull() ?: return
-            if (defaultNetworkKey != networkKey) return
-
-            if (drainedHashes.isNotEmpty()) {
-                // Re-emit any updated pool blocks so Blocks.vue updates EB status (e.g. pending -> certified) live.
-                runCatching {
-                    val metadataByHash = loadMetadataByHashes(networkKey, drainedHashes)
-                    if (metadataByHash.isNotEmpty()) {
-                        val matchingBlocks = blockRepository.findByHashIn(drainedHashes)
-                        matchingBlocks.forEach { block ->
-                            val meta = metadataByHash[block.hash.lowercase()]
-                            if (meta != null) {
-                                webSocketTemplate.convertAndSend(
-                                    "/topic/messages",
-                                    SocketResponse.Success(type = "block", data = BlockView.from(block, meta)),
-                                )
+            try {
+                val defaultNode = runCatching { nodeRepository.findDefault() }.getOrNull()
+                val defaultNetworkKey = defaultNode?.let { runCatching { cardanoRepository.networkKey(it) }.getOrNull() }
+                if (defaultNetworkKey == networkKey) {
+                    if (drainedHashes.isNotEmpty()) {
+                        // Re-emit any updated pool blocks so Blocks.vue updates EB status (e.g. pending -> certified) live.
+                        runCatching {
+                            val metadataByHash = loadMetadataByHashes(networkKey, drainedHashes)
+                            if (metadataByHash.isNotEmpty()) {
+                                val matchingBlocks = blockRepository.findByHashIn(drainedHashes)
+                                matchingBlocks.forEach { block ->
+                                    val meta = metadataByHash[block.hash.lowercase()]
+                                    if (meta != null) {
+                                        webSocketTemplate.convertAndSend(
+                                            "/topic/messages",
+                                            SocketResponse.Success(type = "block", data = BlockView.from(block, meta)),
+                                        )
+                                    }
+                                }
                             }
+                        }.onFailure { e ->
+                            log.debug("Skipping live block enrichment push", e)
                         }
                     }
-                }.onFailure { e ->
-                    log.debug("Skipping live block enrichment push", e)
-                }
-            }
 
-            lastBroadcastNanos[networkKey] = clock()
-            runCatching {
-                val snapshot = snapshot()
-                webSocketTemplate.convertAndSend(
-                    "/topic/messages",
-                    SocketResponse.Success(type = "leios_activity", data = snapshot),
-                )
-            }.onFailure { e ->
-                log.debug("Skipping live leios_activity broadcast", e)
-            }
-        } finally {
-            scheduledNetworks.remove(networkKey)
-            // If a caught-up update arrived while we were draining, flush once more so tip state is never dropped.
-            if (pendingCaughtUpByNetwork[networkKey] == true && scheduledNetworks.add(networkKey)) {
-                broadcastDispatcher {
-                    drainAndBroadcast(networkKey)
+                    lastBroadcastNanos[networkKey] = clock()
+                    runCatching {
+                        val snapshot = snapshot()
+                        webSocketTemplate.convertAndSend(
+                            "/topic/messages",
+                            SocketResponse.Success(type = "leios_activity", data = snapshot),
+                        )
+                    }.onFailure { e ->
+                        log.debug("Skipping live leios_activity broadcast", e)
+                    }
                 }
+            } finally {
+                val shouldContinue =
+                    synchronized(state) {
+                        val hasMore = state.caughtUp || (state.hashes.isNotEmpty() && (clock() - (lastBroadcastNanos[networkKey] ?: 0L) >= BROADCAST_THROTTLE_NANOS))
+                        if (!hasMore) {
+                            state.scheduled = false
+                        }
+                        hasMore
+                    }
+                if (!shouldContinue) return
             }
         }
     }
@@ -436,6 +490,9 @@ class LeiosActivityService(
         requestId: String? = null,
         requestedEpoch: Long? = null,
     ): LeiosActivitySnapshot {
+        if (startupBackfillTriggered.get() && !backfillCompleted.get()) {
+            maybeTriggerBackfillAsync()
+        }
         val defaultNode = nodeRepository.findDefault()
             ?: return emptySnapshot(requestId, null, null, requestedEpoch)
         val networkKey = runCatching { cardanoRepository.networkKey(defaultNode) }.getOrNull()
@@ -797,6 +854,8 @@ class LeiosActivityService(
         private const val BACKFILL_CHUNK_SIZE = 500
         private const val MAX_PENDING_TOUCHED_HASHES = 512
         private const val BROADCAST_THROTTLE_NANOS = 2_000_000_000L
+        private const val MAX_BACKFILL_ATTEMPTS = 5
+        private const val BACKFILL_RETRY_COOLDOWN_NANOS = 60_000_000_000L
         private val HEX_64_REGEX = Regex("[0-9a-f]{64}")
     }
 }

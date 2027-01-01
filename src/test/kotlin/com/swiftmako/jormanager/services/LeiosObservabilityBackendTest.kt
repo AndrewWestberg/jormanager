@@ -202,6 +202,48 @@ class LeiosObservabilityBackendTest {
             .path("HermodTracing")
             .path("TraceOptions")
         assertThat(traces.path("Leios.Voting.Voted").path("severity").asString()).isEqualTo("Info")
+
+        // When current config has DijkstraGenesisFile but the target upstream template does NOT,
+        // a core node's operator-set Leios override must still be preserved rather than stripped.
+        val conwayTargetTemplate =
+            """
+            {
+              "SchemaVersion": 5,
+              "Configuration": {
+                "Protocol": {
+                  "ByronGenesisFile": "byron.json",
+                  "ShelleyGenesisFile": "shelley.json",
+                  "AlonzoGenesisFile": "alonzo.json",
+                  "ConwayGenesisFile": "conway.json"
+                },
+                "HermodTracing": {
+                  "TraceOptions": {
+                    "": { "severity": "Notice" }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        val conwayTargetTree = jsonMapper.readTree(conwayTargetTemplate) as ObjectNode
+        val conwayPlan =
+            migrationService.planMigration(
+                node = relayNode.copy(type = "core"),
+                currentTree = currentTree,
+                upstreamMatch =
+                    UpstreamCatalogMatch(
+                        networkName = "mainnet",
+                        configFile = File(id = 100L, name = "mainnet-config.json", content = conwayTargetTemplate),
+                        parsedConfig = CardanoNodeConfig.parse(conwayTargetTree),
+                        configTree = conwayTargetTree,
+                    ),
+                companionFiles = emptyList(),
+            )
+        val conwayTraces = jsonMapper
+            .readTree(conwayPlan.proposedJson)
+            .path("Configuration")
+            .path("HermodTracing")
+            .path("TraceOptions")
+        assertThat(conwayTraces.path("Leios.Voting.Voted").path("severity").asString()).isEqualTo("Info")
     }
 
     @Test

@@ -140,7 +140,9 @@ class TracingConnectionManager(
             val existing = managedConnections[nodeId]
             if (target == null) {
                 messageSink.clearNode(nodeId)
-                leiosLiveTelemetryService?.clearNode(nodeId)
+                if (node.isDeleted || !node.hasStandaloneProcess || node.tracingPort == null) {
+                    leiosLiveTelemetryService?.clearNode(nodeId)
+                }
                 managedConnections.remove(nodeId)?.shutdown()
                 return
             }
@@ -149,6 +151,9 @@ class TracingConnectionManager(
                 return
             }
 
+            if (existing != null && existing.target.networkMagic != target.networkMagic) {
+                leiosLiveTelemetryService?.clearNode(nodeId)
+            }
             existing?.shutdown()
             val connectionRunner =
                 connectionRunnerFactory.create(

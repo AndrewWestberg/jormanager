@@ -524,6 +524,7 @@ describe('StackedBarChart.vue', () => {
           dbImmutableEbs: 120,
           dbWalBytes: 32768,
           dbWritesAbandoned: 1,
+          dbWarnings: 1,
           fetchBodyGoodBytes: 65536,
           fetchTxsGoodBytes: 131072,
           votesCast: 12,
@@ -567,7 +568,16 @@ describe('StackedBarChart.vue', () => {
     expect(strip.text()).toContain('My Pools: 2/2 EBs')
     // 15 (bp-1 live) + 8 (bp-2 metrics) = 23 votes cast; warnings = 1 (bp-1 quorumMissed) + 1 (bp-2 aggregationFailures) = 2
     expect(strip.text()).toContain('23')
+    // dbWritesAbandoned=1 + dbWarnings=1 must NOT double-count (reports 1 DB error, not 2)
     expect(strip.get('[data-testid="dashboard-leios-db-errors"]').text()).toContain('1 DB errors')
     expect(strip.get('[data-testid="dashboard-leios-warnings"]').text()).toContain('2 warnings')
+
+    // Explicit Conway era hides the Leios strip even when metrics/recent caches are non-empty
+    store.leiosActivity = {
+      ...store.leiosActivity,
+      era: 'conway'
+    }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dashboard-leios-strip"]').exists()).toBe(false)
   })
 })
