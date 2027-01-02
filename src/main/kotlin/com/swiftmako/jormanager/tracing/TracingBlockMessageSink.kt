@@ -1,5 +1,6 @@
 package com.swiftmako.jormanager.tracing
 
+import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.HostRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
 import org.slf4j.LoggerFactory
@@ -14,6 +15,7 @@ class TracingBlockMessageSink(
     private val tracingRuntimeProfiler: TracingRuntimeProfiler,
     private val protocol2Extractor: TraceForwardProtocol2Extractor = TraceForwardProtocol2Extractor(),
     private val leiosLiveTelemetryService: LeiosLiveTelemetryService? = null,
+    private val cardanoRepository: CardanoRepository? = null,
 ) : TraceForwardMessageSink {
     private val log = LoggerFactory.getLogger("TracingBlockMessageSink")
 
@@ -60,7 +62,8 @@ class TracingBlockMessageSink(
         val telemetryService = leiosLiveTelemetryService
         if (decodedLeiosEvents.isNotEmpty() && telemetryService != null) {
             runCatching {
-                telemetryService.recordEvents(nodeId, node.name, decodedLeiosEvents)
+                val networkKey = cardanoRepository?.let { repo -> runCatching { repo.networkKey(node) }.getOrNull() }
+                telemetryService.recordEvents(nodeId, node.name, networkKey, decodedLeiosEvents)
             }.onFailure { throwable ->
                 log.warn("Unable to record Leios tracing events for node ${node.name}", throwable)
             }

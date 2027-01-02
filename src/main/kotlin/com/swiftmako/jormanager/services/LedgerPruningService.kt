@@ -9,12 +9,14 @@ import com.swiftmako.jormanager.tables.ChainInclusionsTable
 import com.swiftmako.jormanager.tables.SyncStatesTable
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.math.BigDecimal
+import java.sql.Connection
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 import kotlinx.coroutines.CancellationException
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.repository.findByIdOrNull
@@ -46,6 +48,8 @@ class LedgerPruningService(
     private val deferMaintenanceWhileSyncing: Boolean = true,
     @param:Value("\${jormanager.ledger.prune.min-retained-inclusions:${LedgerRepository.DEFAULT_MIN_RETAINED_INCLUSIONS}}")
     private val minRetainedInclusions: Int = LedgerRepository.DEFAULT_MIN_RETAINED_INCLUSIONS,
+    @param:Value("\${jormanager.leios.vote-retention-epochs:$DEFAULT_LEIOS_VOTE_RETENTION_EPOCHS}")
+    private val leiosVoteRetentionEpochs: Long = DEFAULT_LEIOS_VOTE_RETENTION_EPOCHS,
 ) {
     private val log = KotlinLogging.logger("LedgerPruningService")
     private val running = AtomicBoolean(false)
@@ -59,6 +63,7 @@ class LedgerPruningService(
         val durationMillis: Long,
         val archivalInclusionsPruned: Long = 0L,
         val legacyUtxosDeleted: Long = 0L,
+        val leiosVotesDeleted: Long = 0L,
     )
 
     init {
@@ -76,6 +81,9 @@ class LedgerPruningService(
         }
         require(minRetainedInclusions >= 1) {
             "minRetainedInclusions ($minRetainedInclusions) must be at least 1"
+        }
+        require(leiosVoteRetentionEpochs >= 0L) {
+            "leiosVoteRetentionEpochs ($leiosVoteRetentionEpochs) must be >= 0"
         }
     }
 
@@ -101,14 +109,16 @@ class LedgerPruningService(
         val startedNanos = System.nanoTime()
         return try {
             checkpoint()
-            val slotLengthsByNetwork = resolveNetworkSlotLengths()
+            val genesisParamsByNetwork = resolveNetworkGenesisParams()
             checkpoint()
             val syncedNetworks = readSyncedNetworkSlots()
             var spentDeleted = 0L
             var archivalPruned = 0L
+            var leiosVotesDeleted = 0L
             for ((network, completeSlot) in syncedNetworks) {
                 checkpoint()
-                val slotLengthSeconds = slotLengthsByNetwork[network] ?: DEFAULT_SLOT_LENGTH_SECONDS
+                val (slotLengthSeconds, epochLengthSlots) =
+                    genesisParamsByNetwork[network] ?: (DEFAULT_SLOT_LENGTH_SECONDS to null)
                 val beforeSlot = beforeSlotFor(completeSlot, inactivityMinutes, slotLengthSeconds)
                 if (beforeSlot != null) {
                     spentDeleted += LedgerRepository.pruneSpentUtxos(
@@ -128,6 +138,20 @@ class LedgerPruningService(
                             beforeSlot = archivalBeforeSlot,
                             minRetainedInclusions = minRetainedInclusions,
                             batchSize = archivalBatchSize,
+                            onBatchCompleted = checkpoint,
+                            cancellation = cancellation,
+                        )
+                    }
+                }
+                if (leiosVoteRetentionEpochs > 0L && epochLengthSlots != null && epochLengthSlots > 0L) {
+                    val retentionSlots =
+                        BigDecimal.valueOf(leiosVoteRetentionEpochs).multiply(BigDecimal.valueOf(epochLengthSlots))
+                    val voteBeforeSlot = completeSlot.subtract(retentionSlots)
+                    if (voteBeforeSlot > BigDecimal.ZERO) {
+                        leiosVotesDeleted += pruneLeiosVoteActivity(
+                            network = network,
+                            beforeSlot = voteBeforeSlot,
+                            batchSize = batchSize,
                             onBatchCompleted = checkpoint,
                             cancellation = cancellation,
                         )
@@ -168,17 +192,24 @@ class LedgerPruningService(
             } else {
                 false
             }
-            val vacuumed =
-                when {
-                    shouldVacuumLedger && shouldVacuumArchival -> ledgerVacuumed && archivalVacuumed
-                    shouldVacuumLedger -> ledgerVacuumed
-                    shouldVacuumArchival -> archivalVacuumed
-                    else -> false
+            val shouldVacuumLeiosVotes = !deferMaintenance && vacuumEnabled && leiosVotesDeleted > 0L
+            val leiosVotesVacuumed = if (shouldVacuumLeiosVotes) {
+                checkpoint()
+                vacuumLeiosVoteTables(cancellation)
+            } else {
+                false
+            }
+            val vacuumResults =
+                buildList {
+                    if (shouldVacuumLedger) add(ledgerVacuumed)
+                    if (shouldVacuumArchival) add(archivalVacuumed)
+                    if (shouldVacuumLeiosVotes) add(leiosVotesVacuumed)
                 }
+            val vacuumed = vacuumResults.isNotEmpty() && vacuumResults.all { it }
             val elapsedMillis = (System.nanoTime() - startedNanos) / 1_000_000L
-            if (spentDeleted > 0L || orphansDeleted > 0L || archivalPruned > 0L || legacyDeleted > 0L) {
+            if (spentDeleted > 0L || orphansDeleted > 0L || archivalPruned > 0L || legacyDeleted > 0L || leiosVotesDeleted > 0L) {
                 log.info {
-                    "Ledger pruning sweep deleted $spentDeleted spent UTxOs, $legacyDeleted legacy UTxOs, $orphansDeleted orphaned addresses, and pruned $archivalPruned archival inclusion(s) across ${syncedNetworks.size} network(s) in ${elapsedMillis}ms (vacuum=$vacuumed)"
+                    "Ledger pruning sweep deleted $spentDeleted spent UTxOs, $legacyDeleted legacy UTxOs, $orphansDeleted orphaned addresses, $leiosVotesDeleted Leios vote row(s), and pruned $archivalPruned archival inclusion(s) across ${syncedNetworks.size} network(s) in ${elapsedMillis}ms (vacuum=$vacuumed)"
                 }
             } else {
                 log.debug {
@@ -194,20 +225,21 @@ class LedgerPruningService(
                 durationMillis = elapsedMillis,
                 archivalInclusionsPruned = archivalPruned,
                 legacyUtxosDeleted = legacyDeleted,
+                leiosVotesDeleted = leiosVotesDeleted,
             )
         } finally {
             running.set(false)
         }
     }
 
-    private fun resolveNetworkSlotLengths(): Map<String, Long> {
-        val result = LinkedHashMap<String, Long>()
+    private fun resolveNetworkGenesisParams(): Map<String, Pair<Long, Long?>> {
+        val result = LinkedHashMap<String, Pair<Long, Long?>>()
         val nodes = try {
             nodeRepository.findAll().filterNot { it.isDeleted }.sortedByDescending { it.isDefault }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log.warn(e) { "Unable to enumerate nodes for slot length resolution; falling back to ${DEFAULT_SLOT_LENGTH_SECONDS}s" }
+            log.warn(e) { "Unable to enumerate nodes for genesis resolution; falling back to ${DEFAULT_SLOT_LENGTH_SECONDS}s" }
             return emptyMap()
         }
         for (node in nodes) {
@@ -217,16 +249,57 @@ class LedgerPruningService(
                 val genesisFile = fileRepository.findByIdOrNull(node.genesisShelleyFileId) ?: continue
                 val genesis =
                     jsonMapper.readValue(genesisFile.content, GenesisShelley::class.java) ?: continue
-                if (genesis.slotLength > 0L) {
-                    result[key] = genesis.slotLength
-                }
+                val slotLength = genesis.slotLength.takeIf { it > 0L } ?: DEFAULT_SLOT_LENGTH_SECONDS
+                val epochLength = genesis.epochLength.takeIf { it > 0L }
+                result[key] = slotLength to epochLength
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log.warn(e) { "Unable to resolve Shelley slotLength for node ${node.id}; using default if needed" }
+                log.warn(e) { "Unable to resolve Shelley genesis params for node ${node.id}; using default if needed" }
             }
         }
         return result
+    }
+
+    internal fun pruneLeiosVoteActivity(
+        network: String,
+        beforeSlot: BigDecimal,
+        batchSize: Int,
+        onBatchCompleted: () -> Unit = {},
+        cancellation: PruneCancellation = PruneCancellation(),
+    ): Long {
+        if (beforeSlot <= BigDecimal.ZERO) return 0L
+        var totalDeleted = 0L
+        while (true) {
+            cancellation.checkCancelled()
+            val deleted =
+                transaction {
+                    val connection = TransactionManager.current().connection.connection as Connection
+                    connection
+                        .prepareStatement(
+                            """
+                            DELETE FROM leios_vote_activity
+                            WHERE id IN (
+                                SELECT id FROM leios_vote_activity
+                                WHERE network_key = ? AND slot < ?
+                                ORDER BY slot ASC
+                                LIMIT ?
+                            )
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.setString(1, network)
+                            stmt.setBigDecimal(2, beforeSlot)
+                            stmt.setInt(3, batchSize)
+                            cancellation.withCancellableStatement(stmt) { it.executeUpdate() }
+                        }
+                }
+            if (deleted > 0) {
+                totalDeleted += deleted
+                onBatchCompleted()
+            }
+            if (deleted < batchSize) break
+        }
+        return totalDeleted
     }
 
     private fun readSyncedNetworkSlots(): List<Pair<String, BigDecimal>> =
@@ -287,6 +360,13 @@ class LedgerPruningService(
             cancellation = cancellation,
         )
 
+    internal fun vacuumLeiosVoteTables(cancellation: PruneCancellation = PruneCancellation()): Boolean =
+        vacuumTables(
+            tables = listOf("leios_vote_activity"),
+            label = "leios_votes",
+            cancellation = cancellation,
+        )
+
     private fun vacuumTables(
         tables: List<String>,
         label: String,
@@ -330,6 +410,7 @@ class LedgerPruningService(
         const val DEFAULT_INACTIVITY_MINUTES = 30L
         const val DEFAULT_ARCHIVAL_RETENTION_MINUTES = 1_440L
         const val DEFAULT_SLOT_LENGTH_SECONDS = 1L
+        const val DEFAULT_LEIOS_VOTE_RETENTION_EPOCHS = 64L
 
         fun beforeSlotFor(
             completeSlot: BigDecimal,

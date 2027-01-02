@@ -582,5 +582,39 @@ class LedgerPruningServiceTest {
         assertThat(vacuumedTables).contains("VACUUM (ANALYZE) leios_content_references")
         assertThat(vacuumedTables).contains("VACUUM (ANALYZE) leios_certifications")
         assertThat(vacuumedTables).contains("VACUUM (ANALYZE) leios_announcements")
+        assertThat(service.vacuumLeiosVoteTables()).isTrue()
+        assertThat(vacuumedTables).contains("VACUUM (ANALYZE) leios_vote_activity")
+    }
+
+    @Test
+    fun pruneLeiosVoteActivityRespectsZeroCutoffNegativeRetentionAndCancellation() {
+        val dataSource = mockk<DataSource>(relaxed = true)
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> {
+            LedgerPruningService(
+                dataSource = dataSource,
+                nodeRepository = mockk(relaxed = true),
+                fileRepository = mockk(relaxed = true),
+                cardanoRepository = mockk(relaxed = true),
+                jsonMapper = jsonMapper,
+                leiosVoteRetentionEpochs = -1L,
+            )
+        }
+
+        val service =
+            LedgerPruningService(
+                dataSource = dataSource,
+                nodeRepository = mockk(relaxed = true),
+                fileRepository = mockk(relaxed = true),
+                cardanoRepository = mockk(relaxed = true),
+                jsonMapper = jsonMapper,
+                leiosVoteRetentionEpochs = 0L,
+            )
+        assertThat(service.pruneLeiosVoteActivity("preview", BigDecimal.ZERO, 100)).isEqualTo(0L)
+
+        val cancelled = PruneCancellation()
+        cancelled.markCancelled()
+        org.junit.jupiter.api.assertThrows<CancellationException> {
+            service.pruneLeiosVoteActivity("preview", BigDecimal.valueOf(1_000L), 100, cancellation = cancelled)
+        }
     }
 }

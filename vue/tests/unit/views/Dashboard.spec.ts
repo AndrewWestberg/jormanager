@@ -580,4 +580,56 @@ describe('StackedBarChart.vue', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="dashboard-leios-strip"]').exists()).toBe(false)
   })
+
+  it('shows My Votes on Epoch EB Certification footer when My Pools announced 0 EBs, guarding against 0 denominator', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.leiosActivity = {
+      networkKey: '2:2022:preview',
+      era: 'dijkstra',
+      currentEpoch: 1530,
+      availableEpochs: [1530, 1529],
+      summary: {
+        epoch: 1529,
+        myPools: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+        network: { announcedEbs: 9, certifiedEbs: 5, uncertifiedEbs: 4, pendingEbs: 0, certRbs: 5, endorsedTxs: 1294, directTxs: 0, endorsedBytes: 1226833 },
+        myVotes: { votesCast: 18, distinctEbsVoted: 9, votesSkipped: 0 }
+      },
+      recent: []
+    }
+
+    const wrapper = mount(Dashboard, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          'font-awesome-icon': true,
+          'router-link': { template: '<a><slot /></a>' },
+          apexchart: ApexChartStub
+        }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="dashboard-leios-blocks-link"]').text()).toContain('My Votes: 18 cast')
+    expect(wrapper.get('[data-testid="dashboard-leios-blocks-link"]').text()).toContain('9/9 EBs')
+
+    // When network.announcedEbs === 0 (e.g. rolled-back RB), must render '(1 EB)' instead of '(1/0 EBs)'
+    store.leiosActivity = {
+      ...store.leiosActivity!,
+      summary: {
+        epoch: 1530,
+        myPools: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+        network: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+        myVotes: { votesCast: 2, distinctEbsVoted: 1, votesSkipped: 0 }
+      }
+    }
+    await flushPromises()
+    const footerText = wrapper.get('[data-testid="dashboard-leios-blocks-link"]').text()
+    expect(footerText).toContain('My Votes: 2 cast')
+    expect(footerText).toContain('(1 EB)')
+    expect(footerText).not.toContain('/0')
+  })
 })

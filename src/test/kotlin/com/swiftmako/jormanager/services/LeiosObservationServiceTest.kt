@@ -292,4 +292,130 @@ class LeiosObservationServiceTest {
         }
         io.mockk.verify(exactly = 0) { observations.save(any()) }
     }
+
+    @Test
+    fun `refresh parses cardano-cli 12_0_0_0 pool-state key registeredIn and leios-committee poolId membership`() {
+        val uncompressedHex = "cd".repeat(192)
+        val poolBech32 = com.swiftmako.jormanager.utils.Bech32
+            .encode("pool", ByteArray(28) { 0xbb.toByte() })
+
+        // Case 1: poolId present (hex) with non-null vKey, mixed with null/missing poolId entries -> selected = true
+        every { anyConstructed<HostConnection>().command(any<List<String>>()) } answers {
+            val args = firstArg<List<String>>()
+            when {
+                args.contains("tip") -> """{"slot":1234,"hash":"$tipHashHex"}"""
+                args.contains("pool-state") ->
+                    """
+                    {
+                      "$childPoolId": {
+                        "blsKey": {"key": "$uncompressedHex", "registeredIn": 1528},
+                        "retiring": null,
+                        "futureStakePoolParams": null
+                      }
+                    }
+                    """.trimIndent()
+                args.contains("stake-snapshot") -> """{"pools":{},"total":{}}"""
+                args.contains("leios-committee") ->
+                    """
+                    {
+                      "currentLeiosCommittee": [
+                        {"poolId": null, "vKey": null, "weight": {"numerator": 1, "denominator": 10}},
+                        {"vKey": null, "weight": {"numerator": 1, "denominator": 10}},
+                        {"poolId": "$childPoolId", "vKey": "$uncompressedHex", "weight": {"numerator": 5, "denominator": 10}}
+                      ],
+                      "futureLeiosCommittee": []
+                    }
+                    """.trimIndent()
+                else -> error("Unexpected CLI command: $args")
+            }
+        }
+
+        val observedSelected = service.refresh(coreHost, childPool)
+        assertThat(observedSelected).isNotNull()
+        assertThat(observedSelected!!.currentPublicKey).isEqualTo(ByteArray(192) { 0xcd.toByte() })
+        assertThat(observedSelected.effectiveEpoch).isEqualTo(BigDecimal(1528))
+        assertThat(observedSelected.selected).isTrue()
+
+        // Case 2: uppercase Bech32 poolId with non-null vKey -> selected = true
+        every { anyConstructed<HostConnection>().command(any<List<String>>()) } answers {
+            val args = firstArg<List<String>>()
+            when {
+                args.contains("tip") -> """{"slot":1234,"hash":"$tipHashHex"}"""
+                args.contains("pool-state") ->
+                    """
+                    {
+                      "$childPoolId": {
+                        "blsKey": {"key": "$uncompressedHex", "registeredIn": 1528},
+                        "retiring": null,
+                        "futureStakePoolParams": null
+                      }
+                    }
+                    """.trimIndent()
+                args.contains("stake-snapshot") -> """{"pools":{},"total":{}}"""
+                args.contains("leios-committee") ->
+                    """
+                    {
+                      "currentLeiosCommittee": [
+                        {"poolId": "${poolBech32.uppercase()}", "vKey": "$uncompressedHex", "weight": {"numerator": 5, "denominator": 10}}
+                      ],
+                      "futureLeiosCommittee": []
+                    }
+                    """.trimIndent()
+                else -> error("Unexpected CLI command: $args")
+            }
+        }
+        assertThat(service.refresh(coreHost, childPool)!!.selected).isTrue()
+
+        // Case 3: pool present in committee with vKey = null -> selected = false
+        every { anyConstructed<HostConnection>().command(any<List<String>>()) } answers {
+            val args = firstArg<List<String>>()
+            when {
+                args.contains("tip") -> """{"slot":1234,"hash":"$tipHashHex"}"""
+                args.contains("pool-state") ->
+                    """
+                    {
+                      "$childPoolId": {
+                        "blsKey": {"key": "$uncompressedHex", "registeredIn": 1528},
+                        "retiring": null,
+                        "futureStakePoolParams": null
+                      }
+                    }
+                    """.trimIndent()
+                args.contains("stake-snapshot") -> """{"pools":{},"total":{}}"""
+                args.contains("leios-committee") ->
+                    """
+                    {
+                      "currentLeiosCommittee": [
+                        {"poolId": "$childPoolId", "vKey": null, "weight": {"numerator": 5, "denominator": 10}}
+                      ],
+                      "futureLeiosCommittee": []
+                    }
+                    """.trimIndent()
+                else -> error("Unexpected CLI command: $args")
+            }
+        }
+        assertThat(service.refresh(coreHost, childPool)!!.selected).isFalse()
+
+        // Case 4: malformed non-null blsKey object fails loudly instead of silently returning null
+        every { anyConstructed<HostConnection>().command(any<List<String>>()) } answers {
+            val args = firstArg<List<String>>()
+            when {
+                args.contains("tip") -> """{"slot":1234,"hash":"$tipHashHex"}"""
+                args.contains("pool-state") ->
+                    """
+                    {
+                      "$childPoolId": {
+                        "blsKey": {},
+                        "retiring": null,
+                        "futureStakePoolParams": null
+                      }
+                    }
+                    """.trimIndent()
+                else -> error("Unexpected CLI command: $args")
+            }
+        }
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> {
+            service.refresh(coreHost, childPool)
+        }
+    }
 }

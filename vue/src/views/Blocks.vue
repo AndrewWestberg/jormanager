@@ -404,7 +404,7 @@
               >
                 <template #first>
                   <BFormSelectOption :value="null">
-                    Current
+                    {{ defaultEndorsedEpochLabel }}
                   </BFormSelectOption>
                 </template>
               </BFormSelect>
@@ -413,24 +413,37 @@
             <div
               class="jm-chip-group"
               role="group"
-              aria-label="Filter endorsed blocks by ownership"
+              aria-label="Filter endorsed blocks by participation"
             >
               <button
                 type="button"
                 class="jm-chip-btn"
                 :class="{ active: endorsedScope === 'mine' }"
+                :aria-pressed="endorsedScope === 'mine'"
                 data-testid="endorsed-scope-mine"
-                @click="endorsedScope = 'mine'"
+                @click="selectEndorsedScope('mine')"
               >
-                My Pools
+                My Produced
                 <span class="jm-mono small ms-1 jm-text-emerald">{{ myEndorsedEntriesCount }}</span>
               </button>
               <button
                 type="button"
                 class="jm-chip-btn"
+                :class="{ active: endorsedScope === 'voted' }"
+                :aria-pressed="endorsedScope === 'voted'"
+                data-testid="endorsed-scope-voted"
+                @click="selectEndorsedScope('voted')"
+              >
+                My Votes
+                <span class="jm-mono small ms-1 jm-text-indigo">{{ myVotedEntriesCount }}</span>
+              </button>
+              <button
+                type="button"
+                class="jm-chip-btn"
                 :class="{ active: endorsedScope === 'all' }"
+                :aria-pressed="endorsedScope === 'all'"
                 data-testid="endorsed-scope-all"
-                @click="endorsedScope = 'all'"
+                @click="selectEndorsedScope('all')"
               >
                 All Network
                 <span class="jm-mono small ms-1 jm-text-cyan">{{ allEndorsedEntriesCount }}</span>
@@ -476,7 +489,78 @@
               <span class="jm-mono text-light">{{ activeEndorsedSummary.endorsedTxs.toLocaleString() }}</span> endorsed txs
               ({{ formatBytes(activeEndorsedSummary.endorsedBytes) }})
             </span>
+            <span
+              v-if="hasDisplayedMyVotes"
+              class="small jm-leios-votes-summary"
+              data-testid="endorsed-my-votes-summary"
+            >
+              <span class="jm-text-emerald">
+                My Votes: <span class="jm-mono fw-semibold">{{ displayedMyVotes?.votesCast ?? 0 }}</span> cast
+                (<span class="jm-mono">{{ myVotesSummaryDenominatorText }}</span>)
+              </span>
+              <span
+                v-if="(displayedMyVotes?.votesSkipped ?? 0) > 0"
+                class="jm-pill jm-pill-amber ms-1"
+              >
+                <span class="jm-mono">{{ displayedMyVotes?.votesSkipped }}</span> skipped
+              </span>
+            </span>
           </div>
+        </div>
+
+        <div
+          v-if="activeReadiness && activeReadiness.totalPools > 0"
+          class="jm-leios-readiness-strip"
+          data-testid="endorsed-readiness-strip"
+        >
+          <span
+            v-if="activeReadiness.blsActivePools === activeReadiness.totalPools"
+            class="small jm-text-emerald fw-semibold"
+          >
+            BLS active on <span class="jm-mono">{{ activeReadiness.blsActivePools }}/{{ activeReadiness.totalPools }}</span> pool{{ activeReadiness.totalPools === 1 ? '' : 's' }}
+          </span>
+          <router-link
+            v-else
+            to="/nodes"
+            class="jm-pill jm-pill-amber text-decoration-none"
+            data-testid="endorsed-readiness-bls-warning"
+          >
+            <span class="jm-mono">{{ activeReadiness.blsActivePools }}/{{ activeReadiness.totalPools }}</span> pools BLS active
+          </router-link>
+
+          <span
+            v-if="activeReadiness.committeeCheckedPools > 0"
+            class="small text-secondary"
+            data-testid="endorsed-readiness-committee"
+          >
+            <span class="jm-mono text-light">{{ activeReadiness.committeeSelectedPools }}/{{ activeReadiness.committeeCheckedPools }}</span> on Leios committee
+          </span>
+
+          <router-link
+            v-if="activeReadiness.pendingRestartProducers > 0"
+            to="/nodes"
+            class="jm-pill jm-pill-amber text-decoration-none"
+            data-testid="endorsed-readiness-restart-warning"
+          >
+            <span class="jm-mono">{{ activeReadiness.pendingRestartProducers }}</span> pending restart
+          </router-link>
+
+          <router-link
+            v-if="activeReadiness.totalProducers > 0 && activeReadiness.tracingConfiguredProducers < activeReadiness.totalProducers"
+            to="/nodes"
+            class="jm-pill jm-pill-amber text-decoration-none"
+            data-testid="endorsed-readiness-tracing-warning"
+          >
+            Enable Leios tracing to record vote activity
+          </router-link>
+
+          <span
+            v-if="isQuietCurrentEpoch"
+            class="small text-secondary"
+            data-testid="endorsed-quiet-epoch-note"
+          >
+            Epoch <span class="jm-mono text-light">{{ quietCurrentEpoch }}</span> has 0 network EBs so far — EBs are only forged when mempool traffic overflows a ranking block.
+          </span>
         </div>
 
         <div
@@ -551,6 +635,42 @@
                 </span>
               </div>
             </template>
+            <template #cell(myVotes)="{ item }">
+              <div class="jm-leios-cell">
+                <template v-if="(item.myVotes?.votesCast ?? 0) > 0">
+                  <span
+                    class="jm-block-status-inline jm-text-emerald"
+                    :title="formatEntryVoteTooltip(item.myVotes!)"
+                  >
+                    {{ formatEntryVoteLabel(item.myVotes!) }}
+                  </span>
+                  <span
+                    v-if="(item.myVotes?.votesSkipped ?? 0) > 0"
+                    class="jm-pill jm-pill-amber"
+                    :title="formatEntrySkipTooltip(item.myVotes!)"
+                  >
+                    +{{ item.myVotes!.votesSkipped }} skipped
+                  </span>
+                </template>
+                <span
+                  v-else-if="(item.myVotes?.votesSkipped ?? 0) > 0"
+                  class="jm-pill jm-pill-amber"
+                  :title="formatEntrySkipTooltip(item.myVotes!)"
+                >
+                  Skipped{{ item.myVotes!.skipReasons.length > 0 ? `: ${item.myVotes!.skipReasons[0]}` : '' }}
+                </span>
+                <span
+                  v-else-if="!item.leios.announcedEbHash && item.leios.certifiedEbHash"
+                  class="text-secondary"
+                  title="CertRB only (no new EB announced to vote on)"
+                >—</span>
+                <span
+                  v-else
+                  class="text-secondary"
+                  title="No local vote recorded for this EB"
+                >—</span>
+              </div>
+            </template>
             <template #cell(payload)="{ item }">
               <span class="jm-mono small">
                 <template v-if="item.leios.announcedEbStatus === 'certified' && item.leios.announcedEbTxCount != null">
@@ -618,20 +738,76 @@
               aria-hidden="true"
             />
           </div>
-          <h2 class="h6 mb-1">
-            No endorsed blocks recorded{{ endorsedScope === 'mine' ? ' for your pools' : '' }}
-          </h2>
-          <p class="small mb-3">
-            {{ endorsedScope === 'mine' ? 'None of your managed stake pools have announced or certified a Leios Endorser Block in the retained history yet.' : 'No Leios Endorser Block announcements or certifications have been observed yet.' }}
-          </p>
-          <BButton
-            v-if="endorsedScope === 'mine' && allEndorsedEntriesCount > 0"
-            variant="secondary"
-            size="sm"
-            @click="endorsedScope = 'all'"
-          >
-            View all network endorsed blocks
-          </BButton>
+          <template v-if="allEndorsedEntriesCount === 0">
+            <h2 class="h6 mb-1">
+              No endorsed blocks recorded{{ displayedSummaryEpoch != null ? ` in Epoch ${displayedSummaryEpoch}` : '' }} yet
+            </h2>
+            <p class="small mb-3">
+              Endorser Blocks are only forged when network mempool traffic overflows a regular ranking block.
+            </p>
+          </template>
+          <template v-else-if="endorsedScope === 'mine'">
+            <h2 class="h6 mb-1">
+              No endorsed blocks produced by your pools
+            </h2>
+            <p class="small mb-3">
+              <template v-if="(displayedMyVotes?.votesCast ?? 0) > 0">
+                Your pools cast <strong class="jm-mono text-light">{{ displayedMyVotes!.votesCast }}</strong> BLS vote{{ displayedMyVotes!.votesCast === 1 ? '' : 's' }}
+                across <strong class="jm-mono text-light">{{ displayedMyVotes!.distinctEbsVoted }}</strong> Endorser Block{{ displayedMyVotes!.distinctEbsVoted === 1 ? '' : 's' }}{{ displayedSummaryEpoch != null ? ` in Epoch ${displayedSummaryEpoch}` : '' }}.
+                Producing an EB only occurs when one of your pools is elected slot leader while mempool traffic overflows a ranking block.
+              </template>
+              <template v-else>
+                Producing an Endorser Block only occurs when one of your pools is elected slot leader while mempool traffic overflows a ranking block.
+              </template>
+            </p>
+            <div class="d-flex align-items-center justify-content-center gap-2 flex-wrap">
+              <BButton
+                v-if="myVotedEntriesCount > 0"
+                variant="primary"
+                size="sm"
+                data-testid="endorsed-empty-view-votes-btn"
+                @click="selectEndorsedScope('voted')"
+              >
+                View my votes ({{ myVotedEntriesCount }})
+              </BButton>
+              <BButton
+                variant="secondary"
+                size="sm"
+                data-testid="endorsed-empty-view-all-btn"
+                @click="selectEndorsedScope('all')"
+              >
+                View all network endorsed blocks
+              </BButton>
+            </div>
+          </template>
+          <template v-else-if="endorsedScope === 'voted'">
+            <h2 class="h6 mb-1">
+              No BLS votes recorded in this view
+            </h2>
+            <p class="small mb-3">
+              <template v-if="activeReadiness && activeReadiness.totalProducers > 0 && activeReadiness.tracingConfiguredProducers < activeReadiness.totalProducers">
+                Enable Leios tracing in Node Config (<span class="jm-mono">Leios.Voting.*</span> at <span class="jm-mono">Info</span>) and restart your producer to record BLS vote activity here.
+              </template>
+              <template v-else>
+                No local BLS vote telemetry was recorded for the Endorser Blocks in this view.
+              </template>
+            </p>
+            <BButton
+              variant="secondary"
+              size="sm"
+              @click="selectEndorsedScope('all')"
+            >
+              View all network endorsed blocks
+            </BButton>
+          </template>
+          <template v-else>
+            <h2 class="h6 mb-1">
+              No endorsed blocks recorded
+            </h2>
+            <p class="small mb-3">
+              No Leios Endorser Block announcements or certifications have been observed yet.
+            </p>
+          </template>
         </div>
       </div>
     </template>
@@ -718,11 +894,11 @@ import {
 import { useQueryState } from '@/composables/useQueryState'
 import { startCase } from '@/utils/filters'
 import SpendingPasswordStep from '@/components/SpendingPasswordStep.vue'
-import type { Block, LeiosActivityEntry } from '@/types'
+import type { Block, LeiosActivityEntry, LeiosEntryVoteSummary } from '@/types'
 
 type BlockStatusFilter = 'all' | 'pending' | 'completed' | 'forged' | 'orphaned' | 'missed'
 type BlocksViewTab = 'schedule' | 'endorsed'
-type EndorsedScope = 'mine' | 'all'
+type EndorsedScope = 'mine' | 'voted' | 'all'
 
 const store = useJorManagerStore()
 const {
@@ -741,9 +917,15 @@ const activeTab = useQueryState<BlocksViewTab>('tab', {
   parse: (raw) => (raw === 'endorsed' ? 'endorsed' : 'schedule')
 })
 const endorsedScope = ref<EndorsedScope>('mine')
+const userSelectedEndorsedScope = ref(false)
 const endorsedEpoch = ref<number | null>(null)
 const scheduleTabRef = ref<HTMLButtonElement | null>(null)
 const endorsedTabRef = ref<HTMLButtonElement | null>(null)
+
+function selectEndorsedScope(scope: EndorsedScope) {
+  userSelectedEndorsedScope.value = true
+  endorsedScope.value = scope
+}
 
 const selectedEpoch = useQueryState<number | null>('epoch', {
   defaultValue: null,
@@ -795,22 +977,70 @@ const displayedLeiosActivity = computed(() =>
   endorsedEpoch.value != null ? leiosEpochActivity.value : leiosActivity.value
 )
 
-const endorsedEpochOptions = computed(() =>
-  (leiosActivity.value?.availableEpochs ?? []).map((epoch) => ({
-    value: epoch,
-    text: String(epoch)
-  }))
+const displayedSummaryEpoch = computed(() => displayedLeiosActivity.value?.summary?.epoch ?? null)
+const displayedMyVotes = computed(() => displayedLeiosActivity.value?.summary?.myVotes ?? null)
+const hasDisplayedMyVotes = computed(
+  () => (displayedMyVotes.value?.votesCast ?? 0) > 0 || (displayedMyVotes.value?.votesSkipped ?? 0) > 0
 )
+
+const activeReadiness = computed(
+  () => displayedLeiosActivity.value?.readiness ?? leiosActivity.value?.readiness ?? null
+)
+
+const quietCurrentEpoch = computed(
+  () => displayedLeiosActivity.value?.currentEpoch ?? leiosActivity.value?.currentEpoch ?? null
+)
+
+const isQuietCurrentEpoch = computed(() => {
+  if (leiosEpochActivityLoading.value || !displayedLeiosActivity.value) return false
+  const current = quietCurrentEpoch.value
+  if (current == null) return false
+  const summaryEpoch = displayedSummaryEpoch.value
+  if (endorsedEpoch.value == null) {
+    return (
+      (summaryEpoch != null && current > summaryEpoch) ||
+      (summaryEpoch === current && allEndorsedEntriesCount.value === 0)
+    )
+  }
+  return endorsedEpoch.value === current && allEndorsedEntriesCount.value === 0
+})
+
+const defaultEndorsedEpochLabel = computed(() => {
+  const current = leiosActivity.value?.currentEpoch
+  const summaryEpoch = leiosActivity.value?.summary?.epoch
+  if (current != null && summaryEpoch != null && current > summaryEpoch) {
+    return `Latest activity (Ep ${summaryEpoch})`
+  }
+  return 'Current'
+})
+
+const endorsedEpochOptions = computed(() => {
+  const current = leiosActivity.value?.currentEpoch
+  const summaryEpoch = leiosActivity.value?.summary?.epoch
+  return (leiosActivity.value?.availableEpochs ?? []).map((epoch) => ({
+    value: epoch,
+    text: current != null && epoch === current && epoch !== summaryEpoch ? `${epoch} (current)` : String(epoch)
+  }))
+})
 
 const myPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
 const allEndorsedEntriesCount = computed(() => displayedLeiosActivity.value?.recent?.length ?? 0)
 const myEndorsedEntriesCount = computed(() =>
   (displayedLeiosActivity.value?.recent ?? []).filter((entry: LeiosActivityEntry) => entry.isMine).length
 )
+const myVotedEntriesCount = computed(() =>
+  (displayedLeiosActivity.value?.recent ?? []).filter(
+    (entry: LeiosActivityEntry) => (entry.myVotes?.votesCast ?? 0) > 0 || (entry.myVotes?.votesSkipped ?? 0) > 0
+  ).length
+)
 const endorsedTabCount = computed(() => {
   const recent = leiosActivity.value?.recent ?? []
   const mineCount = recent.filter((entry: LeiosActivityEntry) => entry.isMine).length
-  return mineCount > 0 ? mineCount : recent.length
+  if (mineCount > 0) return mineCount
+  const votedCount = recent.filter(
+    (entry: LeiosActivityEntry) => (entry.myVotes?.votesCast ?? 0) > 0 || (entry.myVotes?.votesSkipped ?? 0) > 0
+  ).length
+  return votedCount > 0 ? votedCount : recent.length
 })
 
 const activeEndorsedSummary = computed(() => {
@@ -819,10 +1049,56 @@ const activeEndorsedSummary = computed(() => {
   return endorsedScope.value === 'mine' ? summary.myPools : summary.network
 })
 
+const myVotesSummaryDenominatorText = computed(() => {
+  const votes = displayedMyVotes.value
+  if (!votes) return ''
+  const announced = displayedLeiosActivity.value?.summary?.network?.announcedEbs ?? 0
+  if (announced >= votes.distinctEbsVoted && announced > 0) {
+    return `${votes.distinctEbsVoted}/${announced} EBs`
+  }
+  return `${votes.distinctEbsVoted} EB${votes.distinctEbsVoted === 1 ? '' : 's'}`
+})
+
 const displayedEndorsedEntries = computed(() => {
   const entries = displayedLeiosActivity.value?.recent ?? []
-  return endorsedScope.value === 'mine' ? entries.filter((e: LeiosActivityEntry) => e.isMine) : entries
+  if (endorsedScope.value === 'mine') {
+    return entries.filter((e: LeiosActivityEntry) => e.isMine)
+  }
+  if (endorsedScope.value === 'voted') {
+    return entries.filter(
+      (e: LeiosActivityEntry) => (e.myVotes?.votesCast ?? 0) > 0 || (e.myVotes?.votesSkipped ?? 0) > 0
+    )
+  }
+  return entries
 })
+
+let lastEndorsedNetworkKey: string | null = leiosActivity.value?.networkKey ?? null
+
+watch(
+  [displayedLeiosActivity, () => leiosActivity.value?.networkKey ?? null],
+  () => {
+    const normalizedNetworkKey = leiosActivity.value?.networkKey ?? null
+    if (normalizedNetworkKey !== lastEndorsedNetworkKey || leiosActivity.value == null) {
+      lastEndorsedNetworkKey = normalizedNetworkKey
+      userSelectedEndorsedScope.value = false
+      if (endorsedEpoch.value != null) {
+        endorsedEpoch.value = null
+      }
+    }
+    if (!userSelectedEndorsedScope.value && displayedLeiosActivity.value != null) {
+      if (myEndorsedEntriesCount.value > 0) {
+        endorsedScope.value = 'mine'
+      } else if (myVotedEntriesCount.value > 0) {
+        endorsedScope.value = 'voted'
+      } else if (allEndorsedEntriesCount.value > 0) {
+        endorsedScope.value = 'all'
+      } else {
+        endorsedScope.value = 'mine'
+      }
+    }
+  },
+  { immediate: true }
+)
 
 watch(endorsedEpoch, (epoch) => {
   store.requestLeiosEpochActivity(epoch)
@@ -855,10 +1131,31 @@ const endorsedFields: TableFieldRaw<LeiosActivityEntry>[] = [
   { key: 'slot', label: 'Slot', thClass: 'text-end', tdClass: 'text-end' },
   { key: 'pool', label: 'Pool' },
   { key: 'outcome', label: 'Leios Role' },
+  { key: 'myVotes', label: 'My Votes' },
   { key: 'payload', label: 'Endorsed Payload', thClass: 'text-end', tdClass: 'text-end' },
   { key: 'ebHash', label: 'EB Hash' },
   { key: 'blockHash', label: 'RB Hash' }
 ]
+
+function formatEntryVoteLabel(votes: LeiosEntryVoteSummary): string {
+  if (votes.seats.length > 1) return `Voted · ${votes.seats.length} seats`
+  if (votes.votesCast > 1) return `Voted · ${votes.votesCast} votes`
+  return 'Voted'
+}
+
+function formatEntryVoteTooltip(votes: LeiosEntryVoteSummary): string {
+  const via = votes.nodeNames.length > 0 ? ` via ${votes.nodeNames.join(', ')}` : ''
+  const seats = votes.seats.length > 0
+    ? ` (seat${votes.seats.length === 1 ? '' : 's'} ${votes.seats.join(', ')})`
+    : ''
+  return `Voted${via}${seats}`
+}
+
+function formatEntrySkipTooltip(votes: LeiosEntryVoteSummary): string {
+  const via = votes.nodeNames.length > 0 ? ` via ${votes.nodeNames.join(', ')}` : ''
+  const reasons = votes.skipReasons.length > 0 ? `: ${votes.skipReasons.join(', ')}` : ''
+  return `Skipped${via}${reasons}`
+}
 
 function selectTab(tab: BlocksViewTab) {
   activeTab.value = tab
@@ -1210,5 +1507,25 @@ onUnmounted(() => {
   align-items: center;
   gap: 0.75rem;
   flex-wrap: wrap;
+}
+
+.jm-leios-votes-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 1px solid var(--jm-border-subtle);
+}
+
+.jm-leios-readiness-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.85rem;
+  margin-block-end: 1rem;
+  border: 1px solid var(--jm-border-subtle);
+  border-radius: var(--jm-radius-md, 0.5rem);
+  background: var(--jm-bg-surface);
 }
 </style>

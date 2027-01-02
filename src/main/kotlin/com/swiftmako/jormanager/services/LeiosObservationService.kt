@@ -122,18 +122,26 @@ class LeiosObservationService(
 
         fun publicKey(value: JsonNode?): ByteArray? {
             if (value == null || value.isMissingNode || value.isNull) return null
-            val key = if (value.isString || value.has("blsPubKey")) value else value.path("bksKey")
-            val hex = if (key.isString) key.asString() else key.path("blsPubKey").asString()
-            require(hex.matches(Regex("([0-9a-fA-F]{192}|[0-9a-fA-F]{384})")))
+            val key =
+                when {
+                    value.isString || value.has("blsPubKey") -> value
+                    value.has("key") -> value.path("key")
+                    else -> value.path("bksKey")
+                }
+            val hexNode = if (key.isString) key else key.path("blsPubKey")
+            require(hexNode.isString) { "Invalid BLS public key" }
+            val hex = hexNode.asString()
+            require(hex.matches(Regex("([0-9a-fA-F]{192}|[0-9a-fA-F]{384})"))) { "Invalid BLS public key" }
             return hex.hexToByteArray()
         }
         // GetStakePoolState is a map of pool IDs to flat QueryResultStakePoolState.
-        // Current blsKey is BlsKeyState; futureStakePoolParams.blsKey is a bare BlsKey.
+        // cardano-cli 12.0.0.0 emits blsKey.{key, registeredIn}; legacy 11.x emits {bksKey, bksRegisteredIn}.
         val currentState = state?.path("blsKey")
         val current = publicKey(currentState)
         val future = publicKey(state?.path("futureStakePoolParams")?.path("blsKey"))
         val effectiveEpoch = if (current != null) {
-            epoch(currentState?.path("bksRegisteredIn"))
+            epoch(currentState?.path("registeredIn"))
+                ?: epoch(currentState?.path("bksRegisteredIn"))
                 ?: throw IllegalStateException("Effective key epoch unavailable")
         } else {
             null
@@ -153,9 +161,38 @@ class LeiosObservationService(
                 require(setCommittee.isArray && (markCommittee.isArray || markCommittee.isNull)) {
                     "Leios committee unavailable"
                 }
-                // The node emits seat weights and rendered verification keys, but no pool IDs.
-                // A nonempty committee cannot safely be mapped back to this pool.
-                if (setCommittee.isEmpty) false else null
+                if (setCommittee.isEmpty) {
+                    false
+                } else {
+                    val hasPoolIds = setCommittee.any { it.isObject && it.path("poolId").isString }
+                    if (!hasPoolIds) {
+                        null
+                    } else {
+                        setCommittee.any { entry ->
+                            val poolNode = entry.path("poolId")
+                            if (!poolNode.isString) return@any false
+                            val entryPool = poolNode.asString().trim()
+                            val normalizedEntryPool =
+                                if (entryPool.startsWith("pool1", ignoreCase = true)) {
+                                    runCatching {
+                                        Bech32
+                                            .decode(entryPool.lowercase())
+                                            .takeIf { it.prefix == "pool" && it.bytes.size == 28 }
+                                            ?.bytes
+                                            ?.toHexString()
+                                    }.getOrNull() ?: entryPool
+                                } else {
+                                    entryPool
+                                }
+                            val poolMatches =
+                                normalizedEntryPool.equals(poolHash, ignoreCase = true) ||
+                                    entryPool.equals(pool, ignoreCase = true)
+                            val vKey = entry.path("vKey")
+                            val hasVKey = !vKey.isNull && !vKey.isMissingNode && (!vKey.isString || vKey.asString().isNotBlank())
+                            poolMatches && hasVKey
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 if (isUnsupportedLeiosCommitteeError(e)) {
                     null

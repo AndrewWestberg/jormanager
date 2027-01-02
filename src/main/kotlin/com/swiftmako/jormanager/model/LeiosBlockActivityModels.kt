@@ -66,10 +66,38 @@ data class LeiosActivityScopeSummary(
     val endorsedBytes: Long = 0L,
 )
 
+data class LeiosVoteSummary(
+    val votesCast: Int = 0,
+    val distinctEbsVoted: Int = 0,
+    val votesSkipped: Int = 0,
+    val skipReasons: Map<String, Int> = emptyMap(),
+    val lastVoteAt: String? = null,
+    val lastVoteSlot: Long? = null,
+)
+
+data class LeiosEntryVoteSummary(
+    val votesCast: Int = 0,
+    val seats: List<Long> = emptyList(),
+    val votesSkipped: Int = 0,
+    val skipReasons: List<String> = emptyList(),
+    val nodeNames: List<String> = emptyList(),
+)
+
+data class LeiosPoolReadinessSummary(
+    val totalPools: Int = 0,
+    val blsActivePools: Int = 0,
+    val committeeSelectedPools: Int = 0,
+    val committeeCheckedPools: Int = 0,
+    val tracingConfiguredProducers: Int = 0,
+    val totalProducers: Int = 0,
+    val pendingRestartProducers: Int = 0,
+)
+
 data class LeiosActivitySummary(
     val epoch: Long?,
     val myPools: LeiosActivityScopeSummary,
     val network: LeiosActivityScopeSummary,
+    val myVotes: LeiosVoteSummary = LeiosVoteSummary(),
 )
 
 data class LeiosActivityEntry(
@@ -83,6 +111,7 @@ data class LeiosActivityEntry(
     val poolName: String?,
     val isMine: Boolean,
     val leios: BlockLeiosMetadata,
+    val myVotes: LeiosEntryVoteSummary? = null,
 )
 
 data class LeiosActivitySnapshot(
@@ -91,6 +120,8 @@ data class LeiosActivitySnapshot(
     val availableEpochs: List<Long> = emptyList(),
     val networkKey: String? = null,
     val era: String? = null,
+    val currentEpoch: Long? = null,
+    val readiness: LeiosPoolReadinessSummary? = null,
     val summary: LeiosActivitySummary,
     val recent: List<LeiosActivityEntry>,
 )

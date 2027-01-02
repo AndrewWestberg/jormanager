@@ -16,6 +16,7 @@ object LeiosNodeSummaryResolver {
         val leiosPendingRestart: Boolean,
         val leiosKeyStatus: String?,
         val scheduledRetirementEpoch: Long?,
+        val committeeSelected: Boolean? = null,
     )
 
     fun summarize(
@@ -88,13 +89,13 @@ object LeiosNodeSummaryResolver {
                     ?: if (network == defaultNetwork) defaultEra else null
 
             if (!nodeEra.equals("dijkstra", ignoreCase = true)) {
-                result[nodeId] = Summary(isLeiosPendingRestart, null, scheduledRetirementEpoch)
+                result[nodeId] = Summary(isLeiosPendingRestart, null, scheduledRetirementEpoch, obs?.selected)
                 continue
             }
 
             if (leiosKeyRepository == null && keyInstallationRepository == null && poolKeyObservationRepository == null) {
                 val status = if (isLeiosPendingRestart) "pending_restart" else null
-                result[nodeId] = Summary(isLeiosPendingRestart, status, scheduledRetirementEpoch)
+                result[nodeId] = Summary(isLeiosPendingRestart, status, scheduledRetirementEpoch, obs?.selected)
                 continue
             }
 
@@ -134,7 +135,7 @@ object LeiosNodeSummaryResolver {
                     else -> "unregistered"
                 }
 
-            result[nodeId] = Summary(isLeiosPendingRestart, status, scheduledRetirementEpoch)
+            result[nodeId] = Summary(isLeiosPendingRestart, status, scheduledRetirementEpoch, obs?.selected)
         }
         return result
     }
