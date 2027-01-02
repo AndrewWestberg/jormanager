@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.9.xsd">
+    <changeSet id="061-leios-vote-activity" author="jormanager">
+        <sql splitStatements="true"><![CDATA[
+CREATE TABLE IF NOT EXISTS leios_vote_activity (
+    id bigint PRIMARY KEY DEFAULT nextval('hibernate_sequence'),
+    network_key text NOT NULL,
+    node_id bigint NOT NULL,
+    node_name text NOT NULL,
+    slot numeric(20,0) NOT NULL CHECK (slot >= 0),
+    eb_hash bytea NOT NULL CHECK (octet_length(eb_hash) = 32),
+    outcome text NOT NULL CHECK (outcome IN ('voted', 'not_voted')),
+    seat bigint NOT NULL DEFAULT -1 CHECK (seat >= -1),
+    reason text,
+    observed_at timestamptz NOT NULL,
+    CONSTRAINT uq_leios_vote_activity_dedup UNIQUE (network_key, node_id, eb_hash, outcome, seat)
+);
+
+CREATE INDEX IF NOT EXISTS ix_leios_vote_activity_net_slot
+    ON leios_vote_activity (network_key, slot DESC);
+
+CREATE INDEX IF NOT EXISTS ix_leios_vote_activity_net_eb
+    ON leios_vote_activity (network_key, eb_hash);
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

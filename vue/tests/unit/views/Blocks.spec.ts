@@ -426,4 +426,199 @@ describe('Blocks.vue block schedule authorization', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="blocks-leios-tablist"]').exists()).toBe(false)
   })
+
+  it('auto-selects My Votes when My Produced is 0, displays per-row vote badges, readiness strip, quiet-epoch note, and contextual empty states', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useJorManagerStore()
+    store.connected = true
+    store.epoch = 1530
+    store.leiosActivity = {
+      networkKey: '2:2022:preview',
+      era: 'dijkstra',
+      currentEpoch: 1530,
+      availableEpochs: [1530, 1529],
+      readiness: {
+        totalPools: 2,
+        blsActivePools: 2,
+        committeeSelectedPools: 2,
+        committeeCheckedPools: 2,
+        tracingConfiguredProducers: 1,
+        totalProducers: 1,
+        pendingRestartProducers: 0
+      },
+      summary: {
+        epoch: 1529,
+        myPools: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+        network: { announcedEbs: 9, certifiedEbs: 5, uncertifiedEbs: 4, pendingEbs: 0, certRbs: 5, endorsedTxs: 1294, directTxs: 0, endorsedBytes: 1226833 },
+        myVotes: { votesCast: 18, distinctEbsVoted: 9, votesSkipped: 1, skipReasons: { AnnouncedLate: 1 }, lastVoteAt: '2027-01-01T22:38:25Z', lastVoteSlot: 132187102 }
+      },
+      recent: [
+        {
+          slot: 132187162,
+          epoch: 1529,
+          slotInEpoch: 87162,
+          at: '2027-01-01T22:39:22Z',
+          height: 5022300,
+          blockHash: 'acdcc6fb00000000',
+          poolId: '2afbef2f8a',
+          poolName: null,
+          isMine: false,
+          leios: { certifiedEbHash: 'f85fe20d00000000', certifiedEbTxCount: 202, certifiedEbTxBytes: 191488 },
+          myVotes: null
+        },
+        {
+          slot: 132187102,
+          epoch: 1529,
+          slotInEpoch: 87102,
+          at: '2027-01-01T22:38:22Z',
+          height: 5022299,
+          blockHash: 'dae4d07d00000000',
+          poolId: 'e283fd58d5',
+          poolName: null,
+          isMine: false,
+          leios: { announcedEbHash: 'f85fe20d00000000', announcedEbStatus: 'certified', announcedEbTxCount: 202, announcedEbTxBytes: 191488 },
+          myVotes: { votesCast: 2, seats: [32, 66], votesSkipped: 0, skipReasons: [], nodeNames: ['prevp'] }
+        },
+        {
+          slot: 132187096,
+          epoch: 1529,
+          slotInEpoch: 87096,
+          at: '2027-01-01T22:38:16Z',
+          height: 5022298,
+          blockHash: '9065a66b00000000',
+          poolId: '2afbef2f8a',
+          poolName: null,
+          isMine: false,
+          leios: { announcedEbHash: '9c390b8300000000', announcedEbStatus: 'uncertified', announcedEbSize: 10137 },
+          myVotes: { votesCast: 0, seats: [], votesSkipped: 1, skipReasons: ['AnnouncedLate'], nodeNames: ['prevp'] }
+        },
+        {
+          slot: 132187050,
+          epoch: 1529,
+          slotInEpoch: 87050,
+          at: '2027-01-01T22:37:30Z',
+          height: 5022297,
+          blockHash: '1122334400000000',
+          poolId: '5107766450',
+          poolName: null,
+          isMine: false,
+          leios: { announcedEbHash: 'ab12cd3400000000', announcedEbStatus: 'certified', announcedEbTxCount: 100, announcedEbTxBytes: 50000 },
+          myVotes: { votesCast: 2, seats: [], votesSkipped: 0, skipReasons: [], nodeNames: ['prevp'] }
+        }
+      ]
+    }
+    vi.spyOn(store, 'sendMessage').mockImplementation(() => {})
+
+    const wrapper = mount(Blocks, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, createBootstrap()],
+        stubs: {
+          'font-awesome-icon': true,
+          'router-link': { template: '<a :href="to"><slot /></a>', props: ['to'] }
+        },
+        directives: { 'b-tooltip': vBTooltip }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="blocks-tab-endorsed"]').trigger('click')
+    await flushPromises()
+
+    // Immediate smart default selects My Votes (3 rows with votes/skips; CertRB-only excluded)
+    expect(wrapper.get('[data-testid="endorsed-scope-voted"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(3)
+    expect(wrapper.find('tbody').text()).toContain('Voted · 2 seats')
+    expect(wrapper.find('tbody').text()).toContain('Voted · 2 votes')
+    expect(wrapper.find('tbody').text()).toContain('Skipped: AnnouncedLate')
+
+    // Latest activity dropdown label + quiet current epoch readiness strip
+    const epochSelect = wrapper.get('[data-testid="endorsed-epoch-select"]')
+    expect(epochSelect.text()).toContain('Latest activity (Ep 1529)')
+    expect(epochSelect.text()).toContain('1530 (current)')
+    const readiness = wrapper.get('[data-testid="endorsed-readiness-strip"]')
+    expect(readiness.text()).toContain('BLS active on 2/2 pools')
+    expect(readiness.text()).toContain('2/2 on Leios committee')
+    expect(readiness.text()).toContain('Epoch 1530 has 0 network EBs so far')
+    expect(wrapper.find('[data-testid="endorsed-readiness-bls-warning"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="endorsed-my-votes-summary"]').text()).toContain('My Votes: 18 cast')
+    expect(wrapper.get('[data-testid="endorsed-my-votes-summary"]').text()).toContain('9/9 EBs')
+
+    // Clicking My Produced shows reassuring vote participation empty state + View my votes CTA
+    await wrapper.get('[data-testid="endorsed-scope-mine"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('No endorsed blocks produced by your pools')
+    expect(wrapper.text()).toContain('Your pools cast 18 BLS votes across 9 Endorser Blocks in Epoch 1529')
+    await wrapper.get('[data-testid="endorsed-empty-view-votes-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="endorsed-scope-voted"]').attributes('aria-pressed')).toBe('true')
+
+    // Switching to All Network shows CertRB-only row with '—' in My Votes column
+    await wrapper.get('[data-testid="endorsed-scope-all"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('tbody tr')).toHaveLength(4)
+
+    // Actionable readiness pills appear when BLS is incomplete or tracing disabled, without duplicate emerald label
+    store.leiosActivity = {
+      ...store.leiosActivity!,
+      readiness: {
+        totalPools: 2,
+        blsActivePools: 1,
+        committeeSelectedPools: 1,
+        committeeCheckedPools: 2,
+        tracingConfiguredProducers: 0,
+        totalProducers: 1,
+        pendingRestartProducers: 1
+      }
+    }
+    await flushPromises()
+    expect(wrapper.get('[data-testid="endorsed-readiness-bls-warning"]').text()).toContain('1/2 pools BLS active')
+    expect(wrapper.get('[data-testid="endorsed-readiness-restart-warning"]').text()).toContain('1 pending restart')
+    expect(wrapper.get('[data-testid="endorsed-readiness-tracing-warning"]').text()).toContain('Enable Leios tracing')
+    expect(wrapper.get('[data-testid="endorsed-readiness-strip"]').text()).not.toContain('BLS active on 1/2')
+
+    // Selecting Epoch 1530 (while loading) does NOT flash quiet-epoch note; once loaded empty, shows Epoch 1530 empty state
+    store.stompClient = { connected: true } as unknown as typeof store.stompClient
+    await epochSelect.setValue('1530')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="endorsed-quiet-epoch-note"]').exists()).toBe(false)
+
+    store.handleMessage({
+      type: 'leios_activity',
+      data: {
+        requestId: store.leiosEpochActivityRequestId,
+        requestedEpoch: 1530,
+        networkKey: '2:2022:preview',
+        era: 'dijkstra',
+        currentEpoch: 1530,
+        availableEpochs: [1530, 1529],
+        readiness: store.leiosActivity!.readiness,
+        summary: {
+          epoch: 1530,
+          myPools: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+          network: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+          myVotes: { votesCast: 0, distinctEbsVoted: 0, votesSkipped: 0 }
+        },
+        recent: []
+      }
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="endorsed-quiet-epoch-note"]').text()).toContain('Epoch 1530 has 0 network EBs so far')
+    expect(wrapper.text()).toContain('No endorsed blocks recorded in Epoch 1530 yet')
+
+    // Network change resets endorsedEpoch back to null
+    store.leiosActivity = {
+      ...store.leiosActivity!,
+      networkKey: '1:2022:preprod',
+      availableEpochs: [100],
+      currentEpoch: 100,
+      summary: { ...store.leiosActivity!.summary, epoch: 100 },
+      recent: []
+    }
+    await flushPromises()
+    expect(store.leiosEpochActivityRequestId).toBeNull()
+    expect((epochSelect.element as HTMLSelectElement).selectedIndex).toBe(0)
+  })
 })

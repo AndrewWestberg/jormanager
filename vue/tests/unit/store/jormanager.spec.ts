@@ -1659,5 +1659,39 @@ describe('persistent connection state, backoff retry, URLs, and toast suppressio
     store.addBlock({ slot: 1000, epoch: 12, status: 'forged', hash: 'ef99' })
     expect(store.blocks[0].hash).toBe('ef99')
     expect(store.blocks[0].leios).toBeUndefined()
+
+    // Dijkstra epoch rollover also triggers a forced /jormanager/leios/activity refresh
+    sendSpy.mockClear()
+    store.leiosActivity = {
+      networkKey: '2:2022:preview',
+      era: 'dijkstra',
+      currentEpoch: 1529,
+      availableEpochs: [1529],
+      summary: {
+        epoch: 1529,
+        myPools: { announcedEbs: 0, certifiedEbs: 0, uncertifiedEbs: 0, pendingEbs: 0, certRbs: 0, endorsedTxs: 0, directTxs: 0, endorsedBytes: 0 },
+        network: { announcedEbs: 9, certifiedEbs: 5, uncertifiedEbs: 4, pendingEbs: 0, certRbs: 5, endorsedTxs: 1294, directTxs: 0, endorsedBytes: 1226833 },
+        myVotes: { votesCast: 18, distinctEbsVoted: 9, votesSkipped: 0 }
+      },
+      recent: []
+    }
+    store.epoch = 1529
+    store.saveNodeStats([
+      {
+        nodeName: 'bp-1',
+        isDefault: true,
+        timestamp: 3000,
+        blockHeight: 1600,
+        peers: 4,
+        incomingPeers: 2,
+        remainingKESPeriods: 40,
+        epoch: 1530,
+        slotInEpoch: 1,
+        epochLength: 86400,
+        txsProcessed: 1,
+        color: '#38bdf8'
+      }
+    ])
+    expect(sendSpy).toHaveBeenCalledWith('/jormanager/leios/activity', expect.objectContaining({ requestId: expect.any(String) }))
   })
 })

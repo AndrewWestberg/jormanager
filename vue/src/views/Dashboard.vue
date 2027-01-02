@@ -354,6 +354,10 @@
             <template v-if="leiosMyPoolsSummary && leiosMyPoolsSummary.announcedEbs > 0">
               My Pools: <span class="jm-mono">{{ leiosMyPoolsSummary.certifiedEbs }}/{{ leiosMyPoolsSummary.announcedEbs }}</span> EBs
             </template>
+            <template v-else-if="leiosMyVotesSummary && leiosMyVotesSummary.votesCast > 0">
+              My Votes: <span class="jm-mono">{{ leiosMyVotesSummary.votesCast }}</span> cast
+              (<span class="jm-mono">{{ leiosMyVotesDenominatorText }}</span>)
+            </template>
             <template v-else>
               View endorsed blocks
             </template>
@@ -729,6 +733,16 @@ const leiosLiveEntries = computed(() => Object.values(leiosLiveTelemetryByNode.v
 const leiosSummaryEpoch = computed(() => leiosActivity.value?.summary?.epoch ?? null)
 const leiosNetworkSummary = computed(() => leiosActivity.value?.summary?.network ?? null)
 const leiosMyPoolsSummary = computed(() => leiosActivity.value?.summary?.myPools ?? null)
+const leiosMyVotesSummary = computed(() => leiosActivity.value?.summary?.myVotes ?? null)
+const leiosMyVotesDenominatorText = computed(() => {
+  const votes = leiosMyVotesSummary.value
+  if (!votes) return ''
+  const announced = leiosNetworkSummary.value?.announcedEbs ?? 0
+  if (announced >= votes.distinctEbsVoted && announced > 0) {
+    return `${votes.distinctEbsVoted}/${announced} EBs`
+  }
+  return `${votes.distinctEbsVoted} EB${votes.distinctEbsVoted === 1 ? '' : 's'}`
+})
 
 const isKnownNonDijkstraEra = computed(() => {
   const era = leiosActivity.value?.era?.trim().toLowerCase()

@@ -4,7 +4,10 @@ import com.google.common.truth.Truth.assertThat
 import com.swiftmako.jormanager.controllers.utils.BlockUtils
 import com.swiftmako.jormanager.entities.Block
 import com.swiftmako.jormanager.entities.File
+import com.swiftmako.jormanager.entities.KeyInstallation
+import com.swiftmako.jormanager.entities.LeiosVotingKey
 import com.swiftmako.jormanager.entities.Node
+import com.swiftmako.jormanager.entities.PoolKeyObservation
 import com.swiftmako.jormanager.entities.SocketResponse
 import com.swiftmako.jormanager.ktx.toHexString
 import com.swiftmako.jormanager.model.ChainPoint
@@ -16,8 +19,11 @@ import com.swiftmako.jormanager.repositories.BlockRepository
 import com.swiftmako.jormanager.repositories.CardanoRepository
 import com.swiftmako.jormanager.repositories.ChainRepository
 import com.swiftmako.jormanager.repositories.FileRepository
+import com.swiftmako.jormanager.repositories.KeyInstallationRepository
 import com.swiftmako.jormanager.repositories.LedgerDao
+import com.swiftmako.jormanager.repositories.LeiosKeyRepository
 import com.swiftmako.jormanager.repositories.NodeRepository
+import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
 import com.swiftmako.jormanager.spring.config.Configuration
 import com.swiftmako.jormanager.utils.Blake2b
 import io.mockk.every
@@ -31,8 +37,11 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.ResultSetMetaData
 import java.sql.Statement
+import java.sql.Timestamp
+import java.time.Instant
 import java.util.Collections
 import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -118,6 +127,19 @@ class LeiosBlockActivityLifecycleTest {
         var endorsedTxCount: Int = 0,
     )
 
+    private data class LeiosVoteRow(
+        val id: Long,
+        val network: String,
+        val nodeId: Long,
+        val nodeName: String,
+        val slot: BigDecimal,
+        val ebHash: ByteArray,
+        val outcome: String,
+        val seat: Long,
+        val reason: String?,
+        val observedAt: Timestamp,
+    )
+
     /** Stateful in-memory JDBC store supporting ChainIngestionCoordinator + LeiosActivityService SQL queries. */
     private class StatefulLeiosStore {
         val statements = Collections.synchronizedList(mutableListOf<String>())
@@ -130,6 +152,7 @@ class LeiosBlockActivityLifecycleTest {
         val contentRefs = mutableListOf<ContentRefRow>()
         val directTxBatches = mutableListOf<Pair<Long, String>>()
         val leiosActivity = linkedMapOf<Long, LeiosActivityRow>()
+        val leiosVoteActivity = linkedMapOf<Long, LeiosVoteRow>()
         var nextId = 100L
 
         fun dataSource(): DataSource =
@@ -219,7 +242,7 @@ class LeiosBlockActivityLifecycleTest {
                         params[args[0] as Int] = null
                         null
                     }
-                    "setObject", "setString", "setLong", "setInt", "setBigDecimal", "setBoolean", "setBytes" -> {
+                    "setObject", "setString", "setLong", "setInt", "setBigDecimal", "setBoolean", "setBytes", "setTimestamp" -> {
                         params[args[0] as Int] = args[1]
                         null
                     }
@@ -308,6 +331,71 @@ class LeiosBlockActivityLifecycleTest {
                 } else {
                     listOf(listOf(slots.min(), slots.max()))
                 }
+            }
+
+            if (normalized.contains("SELECT MIN(slot), MAX(slot) FROM leios_vote_activity", ignoreCase = true)) {
+                val network = params[1] as String
+                val slots = leiosVoteActivity.values.filter { it.network == network }.map { it.slot }
+                return if (slots.isEmpty()) {
+                    listOf(listOf(null, null))
+                } else {
+                    listOf(listOf(slots.min(), slots.max()))
+                }
+            }
+
+            if (normalized.contains("FROM leios_vote_activity", ignoreCase = true) &&
+                normalized.contains("GROUP BY outcome, reason", ignoreCase = true)
+            ) {
+                val network = params[1] as String
+                val startSlot = params[2] as? BigDecimal
+                val endSlot = params[3] as? BigDecimal
+                val matching =
+                    leiosVoteActivity.values.filter { row ->
+                        row.network == network &&
+                            (startSlot == null || row.slot >= startSlot) &&
+                            (endSlot == null || row.slot < endSlot)
+                    }
+                return matching
+                    .groupBy { it.outcome to it.reason }
+                    .map { (key, rows) ->
+                        val maxSlot = rows.maxOf { it.slot }
+                        val maxObs = rows.maxBy { it.observedAt.toInstant() }.observedAt
+                        listOf(key.first, key.second, rows.size, maxSlot, maxObs)
+                    }
+            }
+
+            if (normalized.contains("SELECT COUNT(DISTINCT eb_hash)", ignoreCase = true) &&
+                normalized.contains("FROM leios_vote_activity", ignoreCase = true)
+            ) {
+                val network = params[1] as String
+                val startSlot = params[2] as? BigDecimal
+                val endSlot = params[3] as? BigDecimal
+                val distinctCount =
+                    leiosVoteActivity.values
+                        .filter { row ->
+                            row.network == network &&
+                                row.outcome == "voted" &&
+                                (startSlot == null || row.slot >= startSlot) &&
+                                (endSlot == null || row.slot < endSlot)
+                        }.map { it.ebHash.toHexString() }
+                        .distinct()
+                        .size
+                return listOf(listOf(distinctCount))
+            }
+
+            if (normalized.contains("FROM leios_vote_activity", ignoreCase = true) &&
+                normalized.contains("eb_hash IN (", ignoreCase = true)
+            ) {
+                val network = params[1] as String
+                val requestedHashes =
+                    params.entries
+                        .filter { it.key >= 2 }
+                        .mapNotNull { it.value as? ByteArray }
+                        .map { it.toHexString() }
+                        .toSet()
+                return leiosVoteActivity.values
+                    .filter { row -> row.network == network && row.ebHash.toHexString() in requestedHashes }
+                    .map { row -> listOf(row.ebHash, row.outcome, row.seat, row.reason, row.nodeName) }
             }
 
             // Raw JDBC SQL GROUP BY pool_id aggregation in LeiosActivityService
@@ -783,6 +871,46 @@ class LeiosBlockActivityLifecycleTest {
                     ids.forEach { leiosActivity.remove(it) }
                     ids.size
                 }
+                normalized.startsWith("INSERT INTO leios_vote_activity", ignoreCase = true) -> {
+                    val network = params[1] as String
+                    val nodeId = (params[2] as Number).toLong()
+                    val nodeName = params[3] as String
+                    val slot = params[4] as BigDecimal
+                    val ebHash = params[5] as ByteArray
+                    val outcome = params[6] as String
+                    val seat = (params[7] as Number).toLong()
+                    val reason = params[8] as String?
+                    val observedAt = params[9] as Timestamp
+                    val exists =
+                        leiosVoteActivity.values.any {
+                            it.network == network &&
+                                it.nodeId == nodeId &&
+                                it.ebHash.contentEquals(ebHash) &&
+                                it.outcome == outcome &&
+                                it.seat == seat
+                        }
+                    if (exists) {
+                        0
+                    } else {
+                        val id = nextId++
+                        leiosVoteActivity[id] = LeiosVoteRow(id, network, nodeId, nodeName, slot, ebHash.copyOf(), outcome, seat, reason, observedAt)
+                        onGeneratedKey(id)
+                        1
+                    }
+                }
+                normalized.startsWith("DELETE FROM leios_vote_activity", ignoreCase = true) -> {
+                    val network = params[1] as String
+                    val beforeSlot = params[2] as BigDecimal
+                    val limit = (params[3] as Number).toInt()
+                    val victimIds =
+                        leiosVoteActivity.values
+                            .filter { it.network == network && it.slot < beforeSlot }
+                            .sortedBy { it.slot }
+                            .take(limit)
+                            .map { it.id }
+                    victimIds.forEach { leiosVoteActivity.remove(it) }
+                    victimIds.size
+                }
                 normalized.startsWith("DELETE FROM reversible_changes", ignoreCase = true) ||
                     normalized.startsWith("DELETE FROM ", ignoreCase = true) ||
                     normalized.startsWith("UPDATE ledger_utxos", ignoreCase = true) ||
@@ -846,6 +974,11 @@ class LeiosBlockActivityLifecycleTest {
                         val value = rows[cursor][(args[0] as Int) - 1] as Boolean?
                         lastNull = value == null
                         value ?: false
+                    }
+                    "getTimestamp" -> {
+                        val value = rows[cursor][(args[0] as Int) - 1] as Timestamp?
+                        lastNull = value == null
+                        value
                     }
                     else -> defaultValue(method.returnType)
                 }
@@ -1329,6 +1462,320 @@ class LeiosBlockActivityLifecycleTest {
             nowNs += 120_000_000_000L
             service.snapshot()
             assertThat(dispatched).isEmpty()
+        }
+
+    @Test
+    fun snapshotJoinsPerEbVotesAggregatesLargeEpochsPreservesVotesOnRollbackAndComputesReadiness() =
+        withStatefulStore { store, _ ->
+            val network = "2:2022:preview"
+            val myPoolHash = "aa".repeat(28)
+            val otherPoolHash = "bb".repeat(28)
+            val eb1 = ByteArray(32) { 0x11 }
+            val eb2 = ByteArray(32) { 0x22 }
+            val rb1 = ByteArray(32) { 0x01 }
+            val rb2 = ByteArray(32) { 0x02 }
+            val rb3 = ByteArray(32) { 0x03 }
+
+            // Epoch 1529 slots: 15_290_000..15_299_999 (epochLength = 10_000)
+            store.leiosActivity[1L] =
+                LeiosActivityRow(
+                    id = 1L,
+                    network = network,
+                    blockHash = rb1,
+                    previousHash = null,
+                    slot = BigDecimal.valueOf(15_290_100L),
+                    height = BigDecimal.valueOf(100L),
+                    poolId = otherPoolHash,
+                    announcedEbHash = eb1,
+                    announcedEbSize = 4096L,
+                    announcedEbStatus = "certified",
+                    announcedEbTxCount = 200,
+                    announcedEbTxBytes = 100_000L,
+                )
+            // CertRB-only row (announcedEbHash == null) must have myVotes == null
+            store.leiosActivity[2L] =
+                LeiosActivityRow(
+                    id = 2L,
+                    network = network,
+                    blockHash = rb2,
+                    previousHash = rb1,
+                    slot = BigDecimal.valueOf(15_290_120L),
+                    height = BigDecimal.valueOf(101L),
+                    poolId = otherPoolHash,
+                    announcedEbHash = null,
+                    announcedEbSize = null,
+                    announcedEbStatus = null,
+                    certifiedEbHash = eb1,
+                    certifiedEbTxCount = 200,
+                    certifiedEbTxBytes = 100_000L,
+                )
+            // Second announced EB with a NotVoted skip
+            store.leiosActivity[3L] =
+                LeiosActivityRow(
+                    id = 3L,
+                    network = network,
+                    blockHash = rb3,
+                    previousHash = rb2,
+                    slot = BigDecimal.valueOf(15_290_200L),
+                    height = BigDecimal.valueOf(102L),
+                    poolId = otherPoolHash,
+                    announcedEbHash = eb2,
+                    announcedEbSize = 2048L,
+                    announcedEbStatus = "uncertified",
+                )
+
+            // Multi-seat bulk votes on eb1 (seats 32 and 66) + NotVoted on eb2 + >2,000 extra epoch votes for scale math
+            store.leiosVoteActivity[1L] =
+                LeiosVoteRow(1L, network, 1L, "prevp", BigDecimal.valueOf(15_290_100L), eb1, "voted", 32L, null, Timestamp.from(Instant.parse("2027-01-01T22:34:21Z")))
+            store.leiosVoteActivity[2L] =
+                LeiosVoteRow(2L, network, 1L, "prevp", BigDecimal.valueOf(15_290_100L), eb1, "voted", 66L, null, Timestamp.from(Instant.parse("2027-01-01T22:34:21.250Z")))
+            store.leiosVoteActivity[3L] =
+                LeiosVoteRow(3L, network, 1L, "prevp", BigDecimal.valueOf(15_290_200L), eb2, "not_voted", -1L, "AnnouncedLate", Timestamp.from(Instant.parse("2027-01-01T22:35:00Z")))
+            for (i in 0 until 2_100) {
+                val hash = ByteArray(32) { idx -> if (idx < 4) ((i + 500) shr (idx * 8)).toByte() else 0x77 }
+                val id = 100L + i
+                store.leiosVoteActivity[id] =
+                    LeiosVoteRow(
+                        id = id,
+                        network = network,
+                        nodeId = 1L,
+                        nodeName = "prevp",
+                        slot = BigDecimal.valueOf(15_290_300L + (i % 5_000)),
+                        ebHash = hash,
+                        outcome = "voted",
+                        seat = 32L,
+                        reason = null,
+                        observedAt = Timestamp.from(Instant.parse("2027-01-01T22:36:00Z").plusSeconds(i.toLong())),
+                    )
+            }
+
+            // Build service with 2 pools (core prevp + bulk child prevp1), tracing configured, committee selected = true, child pending restart
+            val coreNode =
+                Node(
+                    id = 1L,
+                    hostId = 1L,
+                    color = "#10b981",
+                    type = "core",
+                    processorThreads = 2,
+                    name = "prevp",
+                    listen = "0.0.0.0",
+                    port = 3001,
+                    promPort = 12798,
+                    genesisByronFileId = 1L,
+                    genesisShelleyFileId = 2L,
+                    genesisAlonzoFileId = 3L,
+                    genesisConwayFileId = 4L,
+                    configFileId = 5L,
+                    isDefault = true,
+                    poolId = myPoolHash,
+                )
+            val childPoolHash = "cc".repeat(28)
+            val childNode = coreNode.copy(id = 2L, parentId = 1L, type = "pool", name = "prevp1", isDefault = false, poolId = childPoolHash)
+            val nodeRepo = mockk<NodeRepository>()
+            val fileRepo = mockk<FileRepository>()
+            val chainRepo = mockk<ChainRepository>(relaxed = true)
+            val cardanoRepo = mockk<CardanoRepository>()
+            val blockUtils = mockk<BlockUtils>()
+            val leiosKeyRepo = mockk<LeiosKeyRepository>()
+            val keyInstallRepo = mockk<KeyInstallationRepository>()
+            val obsRepo = mockk<PoolKeyObservationRepository>()
+            val pendingRestart = ConcurrentHashMap.newKeySet<Long>().apply { add(2L) } // child pool ID only!
+
+            val blsKey1 = ByteArray(192) { 0x1a }
+            val blsKey2 = ByteArray(192) { 0x2b }
+            every { nodeRepo.findDefault() } returns coreNode
+            every { nodeRepo.findAll() } returns listOf(coreNode, childNode)
+            every { cardanoRepo.networkKey(any()) } returns network
+            every { cardanoRepo.evidence(any()) } returns CardanoRepository.EraEvidence(networkKey = network, era = "dijkstra", freshness = "current", source = "host:1/node:1", generation = 1L)
+            every { fileRepo.findById(1L) } returns Optional.of(File(1L, "byron.json", """{"startTime":1700000000,"protocolConsts":{"k":100},"blockVersionData":{"slotDuration":20000}}"""))
+            every { fileRepo.findById(2L) } returns Optional.of(File(2L, "shelley.json", """{"activeSlotsCoeff":0.05,"epochLength":10000,"slotLength":1,"slotsPerKESPeriod":129600,"maxKESEvolutions":62,"systemStart":"2023-11-14T22:13:20Z","networkMagic":2,"networkId":"Testnet"}"""))
+            every { fileRepo.findById(5L) } returns
+                Optional.of(
+                    File(
+                        5L,
+                        "config.json",
+                        """{"Configuration":{"HermodTracing":{"TraceOptions":{"Leios.Voting.Voted":{"severity":"Info"},"Forge.Loop.ForgedEndorserBlock":{"severity":"Info"}}}}}""",
+                    ),
+                )
+            every { blockUtils.getShelleyTransitionEpoch(any(), any()) } returns 0L
+            every { blockUtils.getEpoch(any(), any()) } returns 1530L // quiet current epoch!
+            every { blockUtils.getEpochAndSlot(any(), any(), any()) } answers {
+                val slot = thirdArg<Long>()
+                (slot / 10_000L) to (slot % 10_000L)
+            }
+            every { blockUtils.slotToTimestamp(any(), any(), any()) } returns "2027-01-01T22:34:21Z"
+            every { leiosKeyRepo.findAll() } returns
+                listOf(
+                    LeiosVotingKey(id = 10L, networkKey = network, poolId = myPoolHash, publicKey = blsKey1, proof = ByteArray(96), preparedAt = Instant.now(), validationProvenance = "cli"),
+                    LeiosVotingKey(id = 20L, networkKey = network, poolId = childPoolHash, publicKey = blsKey2, proof = ByteArray(96), preparedAt = Instant.now(), validationProvenance = "cli"),
+                )
+            every { keyInstallRepo.findAll() } returns
+                listOf(
+                    KeyInstallation(id = 100L, keyId = 10L, nodeId = 1L, hostId = 1L, configurationFingerprint = "f1", state = "installed", observedAt = Instant.now()),
+                    KeyInstallation(id = 200L, keyId = 20L, nodeId = 2L, hostId = 1L, configurationFingerprint = "f2", state = "installed", observedAt = Instant.now()),
+                )
+            every { obsRepo.findAll() } returns
+                listOf(
+                    PoolKeyObservation(id = 1L, networkKey = network, poolId = myPoolHash, observedAt = Instant.now(), currentPublicKey = blsKey1, selected = true),
+                    PoolKeyObservation(id = 2L, networkKey = network, poolId = childPoolHash, observedAt = Instant.now(), currentPublicKey = blsKey2, selected = true),
+                )
+
+            val service =
+                LeiosActivityService(
+                    nodeRepository = nodeRepo,
+                    fileRepository = fileRepo,
+                    blockRepository = mockk(relaxed = true),
+                    chainRepository = chainRepo,
+                    cardanoRepository = cardanoRepo,
+                    blockUtils = blockUtils,
+                    jsonMapper = jsonMapper,
+                    webSocketTemplate = mockk(relaxed = true),
+                    leiosKeyRepository = leiosKeyRepo,
+                    keyInstallationRepository = keyInstallRepo,
+                    poolKeyObservationRepository = obsRepo,
+                    leiosPendingRestartNodeIds = pendingRestart,
+                )
+
+            val snap = service.snapshot()
+            // Quiet current epoch 1530 vs latest activity epoch 1529
+            assertThat(snap.currentEpoch).isEqualTo(1530L)
+            assertThat(snap.summary.epoch).isEqualTo(1529L)
+            assertThat(snap.availableEpochs).containsExactly(1530L, 1529L).inOrder()
+
+            // Epoch 1529 vote summary aggregates all 2,102 voted + 1 not_voted rows
+            assertThat(snap.summary.myVotes.votesCast).isEqualTo(2_102)
+            assertThat(snap.summary.myVotes.distinctEbsVoted).isEqualTo(2_101)
+            assertThat(snap.summary.myVotes.votesSkipped).isEqualTo(1)
+            assertThat(snap.summary.myVotes.skipReasons).containsExactly("AnnouncedLate", 1)
+            assertThat(store.maxInBindCount.get()).isAtMost(500)
+
+            // Per-EB vote join: rb1 has 2 seats, rb2 (CertRB-only) has null, rb3 has NotVoted skip
+            val entry1 = snap.recent.single { it.blockHash == rb1.toHexString() }
+            assertThat(entry1.myVotes?.votesCast).isEqualTo(2)
+            assertThat(entry1.myVotes?.seats).containsExactly(32L, 66L).inOrder()
+            assertThat(entry1.myVotes?.nodeNames).containsExactly("prevp")
+
+            val entry2 = snap.recent.single { it.blockHash == rb2.toHexString() }
+            assertThat(entry2.myVotes).isNull()
+
+            val entry3 = snap.recent.single { it.blockHash == rb3.toHexString() }
+            assertThat(entry3.myVotes?.votesCast).isEqualTo(0)
+            assertThat(entry3.myVotes?.votesSkipped).isEqualTo(1)
+            assertThat(entry3.myVotes?.skipReasons).containsExactly("AnnouncedLate")
+
+            // Pool readiness: child pool 2 is pending restart so 1/2 pools BLS active + 1 pending restart producer;
+            // clearing pendingRestart promotes readiness to 2/2 pools BLS active + 0 pending restart
+            val readiness = requireNotNull(snap.readiness)
+            assertThat(readiness.totalPools).isEqualTo(2)
+            assertThat(readiness.blsActivePools).isEqualTo(1)
+            assertThat(readiness.committeeCheckedPools).isEqualTo(2)
+            assertThat(readiness.committeeSelectedPools).isEqualTo(2)
+            assertThat(readiness.totalProducers).isEqualTo(1)
+            assertThat(readiness.tracingConfiguredProducers).isEqualTo(1)
+            assertThat(readiness.pendingRestartProducers).isEqualTo(1)
+
+            pendingRestart.clear()
+            val afterRestartReadiness = requireNotNull(service.snapshot().readiness)
+            assertThat(afterRestartReadiness.blsActivePools).isEqualTo(2)
+            assertThat(afterRestartReadiness.pendingRestartProducers).isEqualTo(0)
+
+            // Pre-Shelley invalid epoch returns empty LeiosVoteSummary instead of all-time votes
+            every { blockUtils.getShelleyTransitionEpoch(any(), any()) } returns 10L
+            val preShelley = service.snapshot(requestedEpoch = 2L)
+            assertThat(preShelley.summary.myVotes.votesCast).isEqualTo(0)
+            assertThat(preShelley.summary.myVotes.votesSkipped).isEqualTo(0)
+
+            // Simulate rollback removing rb3 from leios_block_activity -> leios_vote_activity retains the local vote row
+            store.leiosActivity.remove(3L)
+            every { blockUtils.getShelleyTransitionEpoch(any(), any()) } returns 0L
+            val afterRollback = service.snapshot()
+            assertThat(afterRollback.recent.none { it.blockHash == rb3.toHexString() }).isTrue()
+            assertThat(afterRollback.summary.myVotes.votesSkipped).isEqualTo(1)
+
+            // Verify LedgerPruningService.pruneLeiosVoteActivity deletes only rows older than cutoff in batches
+            val pruningService =
+                LedgerPruningService(
+                    dataSource = store.dataSource(),
+                    nodeRepository = nodeRepo,
+                    fileRepository = fileRepo,
+                    cardanoRepository = cardanoRepo,
+                    jsonMapper = jsonMapper,
+                    leiosVoteRetentionEpochs = 64L,
+                )
+            val batchCallbacks = AtomicInteger(0)
+            val pruned =
+                pruningService.pruneLeiosVoteActivity(
+                    network = network,
+                    beforeSlot = BigDecimal.valueOf(15_290_250L),
+                    batchSize = 2,
+                    onBatchCompleted = { batchCallbacks.incrementAndGet() },
+                )
+            assertThat(pruned).isEqualTo(3L) // rows at slots 15_290_100 (x2) and 15_290_200 (x1)
+            assertThat(batchCallbacks.get()).isEqualTo(2) // 2 batches: 2 rows + 1 row
+            assertThat(store.leiosVoteActivity.size).isEqualTo(2_100)
+        }
+
+    @Test
+    fun onVotesRecordedCoalescesBurstsFlushesTrailingVotesAndPreemptsStaleTimersOnCaughtUpBlock() =
+        withStatefulStore { _, _ ->
+            val network = "2:2022:preview"
+            val ws = mockk<SimpMessagingTemplate>(relaxed = true)
+            val service = createActivityService(network, "aa".repeat(28), ws = ws)
+            var nowNs = 10_000_000_000L
+            service.clock = { nowNs }
+
+            val immediateQueue = mutableListOf<() -> Unit>()
+            val delayedQueue = mutableListOf<Pair<Long, () -> Unit>>()
+            service.broadcastDispatcher = { task -> immediateQueue += task }
+            service.delayedBroadcastDispatcher = { delayMs, task -> delayedQueue += delayMs to task }
+
+            // 1. Announcing RB arrives caught up -> broadcasts immediately at t=10s
+            service.onActivityChanged(network, listOf("11".repeat(32)), caughtUp = true)
+            assertThat(immediateQueue).hasSize(1)
+            immediateQueue.removeAt(0).invoke()
+            verify(exactly = 1) { ws.convertAndSend("/topic/messages", any<SocketResponse.Success<*>>()) }
+
+            // 2. Two bulk seats vote at t=10.5s (within 2s throttle window) -> coalesced into ONE delayed timer (~1500ms)
+            nowNs += 500_000_000L
+            service.onVotesRecorded(network)
+            service.onVotesRecorded(network)
+            assertThat(immediateQueue).isEmpty()
+            assertThat(delayedQueue).hasSize(1)
+            assertThat(delayedQueue.single().first).isEqualTo(1_500L)
+
+            // 3. Delayed timer fires at t=12s -> trailing vote refresh is delivered (never dropped!)
+            nowNs += 1_500_000_000L
+            delayedQueue.removeAt(0).second.invoke()
+            verify(exactly = 2) { ws.convertAndSend("/topic/messages", any<SocketResponse.Success<*>>()) }
+
+            // 4. Vote arrives at t=12.5s (schedules Timer A), then caught-up CertRB arrives at t=12.7s -> preempts immediately!
+            nowNs += 500_000_000L
+            service.onVotesRecorded(network)
+            assertThat(delayedQueue).hasSize(1)
+            val staleTimerA = delayedQueue.removeAt(0).second
+
+            nowNs += 200_000_000L
+            service.onActivityChanged(network, listOf("22".repeat(32)), caughtUp = true)
+            assertThat(immediateQueue).hasSize(1)
+            immediateQueue.removeAt(0).invoke()
+            verify(exactly = 3) { ws.convertAndSend("/topic/messages", any<SocketResponse.Success<*>>()) }
+
+            // 5. Even if another throttled hash arrives before stale Timer A fires, Timer A's generation is stale -> ignored!
+            service.onActivityChanged(network, listOf("33".repeat(32)), caughtUp = false)
+            staleTimerA.invoke()
+            verify(exactly = 3) { ws.convertAndSend("/topic/messages", any<SocketResponse.Success<*>>()) }
+
+            // 6. Synchronous dispatcher failure unlocks state.scheduled so future events are not wedged
+            service.broadcastDispatcher = { throw IllegalStateException("dispatcher failed") }
+            nowNs += 3_000_000_000L
+            org.junit.jupiter.api.assertThrows<IllegalStateException> {
+                service.onVotesRecorded(network)
+            }
+            service.broadcastDispatcher = { task -> immediateQueue += task }
+            service.onVotesRecorded(network)
+            assertThat(immediateQueue).hasSize(1)
+            immediateQueue.removeAt(0).invoke()
+            verify(exactly = 4) { ws.convertAndSend("/topic/messages", any<SocketResponse.Success<*>>()) }
         }
 
     private fun createActivityService(

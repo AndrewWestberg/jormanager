@@ -154,10 +154,38 @@ export interface LeiosActivityScopeSummary {
   endorsedBytes: number
 }
 
+export interface LeiosVoteSummary {
+  votesCast: number
+  distinctEbsVoted: number
+  votesSkipped: number
+  skipReasons?: Record<string, number>
+  lastVoteAt?: string | null
+  lastVoteSlot?: number | null
+}
+
+export interface LeiosEntryVoteSummary {
+  votesCast: number
+  seats: number[]
+  votesSkipped: number
+  skipReasons: string[]
+  nodeNames: string[]
+}
+
+export interface LeiosPoolReadinessSummary {
+  totalPools: number
+  blsActivePools: number
+  committeeSelectedPools: number
+  committeeCheckedPools: number
+  tracingConfiguredProducers: number
+  totalProducers: number
+  pendingRestartProducers: number
+}
+
 export interface LeiosActivitySummary {
   epoch: number | null
   myPools: LeiosActivityScopeSummary
   network: LeiosActivityScopeSummary
+  myVotes?: LeiosVoteSummary | null
 }
 
 export interface LeiosActivityEntry {
@@ -171,6 +199,7 @@ export interface LeiosActivityEntry {
   poolName: string | null
   isMine: boolean
   leios: BlockLeiosMetadata
+  myVotes?: LeiosEntryVoteSummary | null
 }
 
 export interface LeiosActivitySnapshot {
@@ -178,6 +207,8 @@ export interface LeiosActivitySnapshot {
   requestedEpoch?: number | null
   networkKey?: string | null
   era?: string | null
+  currentEpoch?: number | null
+  readiness?: LeiosPoolReadinessSummary | null
   availableEpochs?: number[]
   summary: LeiosActivitySummary
   recent: LeiosActivityEntry[]

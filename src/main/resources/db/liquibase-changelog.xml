@@ -66,5 +66,6 @@
     <include file="changelog/058-ledger-address-hash-index.xml" relativeToChangelogFile="true"/>
     <include file="changelog/059-blockfetch-catchup-performance.xml" relativeToChangelogFile="true"/>
     <include file="changelog/060-leios-block-activity.xml" relativeToChangelogFile="true"/>
+    <include file="changelog/061-leios-vote-activity.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

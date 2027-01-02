@@ -20,6 +20,7 @@ import com.swiftmako.jormanager.repositories.NodeRepository
 import com.swiftmako.jormanager.repositories.PoolKeyObservationRepository
 import com.swiftmako.jormanager.services.ChainIngestionCoordinator
 import com.swiftmako.jormanager.services.LeiosActivityService
+import com.swiftmako.jormanager.services.LeiosConfigTracingInspector
 import com.swiftmako.jormanager.services.LeiosInstallationService
 import com.swiftmako.jormanager.services.LeiosKeyService
 import com.swiftmako.jormanager.services.LeiosObservationService
@@ -457,45 +458,6 @@ class LeiosController(
         val fileRepo = files ?: return null
         val mapper = jsonMapper ?: return null
         val configFile = fileRepo.findByIdOrNull(producerNode.configFileId) ?: return null
-        return runCatching {
-            val root = mapper.readTree(configFile.content)
-            val traceOptions =
-                root
-                    .path("Configuration")
-                    .path("HermodTracing")
-                    .path("TraceOptions")
-                    .takeIf { it.isObject }
-                    ?: root.path("TraceOptions").takeIf { it.isObject }
-                    ?: return@runCatching false
-
-            fun effectiveSeverityAllowsInfo(namespace: String): Boolean {
-                val parts = namespace.split('.').filter { it.isNotEmpty() }
-                val candidates =
-                    buildList {
-                        for (length in parts.size downTo 1) {
-                            add(parts.subList(0, length).joinToString("."))
-                        }
-                        add("")
-                    }
-                for (candidate in candidates) {
-                    val severity =
-                        traceOptions
-                            .get(candidate)
-                            ?.path("severity")
-                            ?.takeIf { it.isString }
-                            ?.asString()
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                    if (severity != null) {
-                        return severity.equals("Info", ignoreCase = true) ||
-                            severity.equals("Debug", ignoreCase = true)
-                    }
-                }
-                return false
-            }
-
-            effectiveSeverityAllowsInfo("Leios.Voting.Voted") &&
-                effectiveSeverityAllowsInfo("Forge.Loop.ForgedEndorserBlock")
-        }.getOrNull()
+        return LeiosConfigTracingInspector.isLeiosKernelTracingConfigured(configFile.content, mapper)
     }
 }

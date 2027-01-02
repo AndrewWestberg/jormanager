@@ -1539,7 +1539,7 @@ export const useJorManagerStore = defineStore('jormanager', {
               const previousEpoch = this.epoch
               this.epoch = nodeStats.epoch
               this.slot = 0
-              if (previousEpoch > 0 && this.leiosActivity && this.leiosActivity.era?.toLowerCase() !== 'dijkstra') {
+              if (previousEpoch > 0 && this.leiosActivity) {
                 this.requestLeiosActivity(true)
               }
             }
