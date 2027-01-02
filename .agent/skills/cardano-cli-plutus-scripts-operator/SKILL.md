@@ -1,6 +1,6 @@
 ---
 name: cardano-cli-plutus-scripts-operator
-description: "Execute Plutus script transactions: script spends, datum/redeemer submission. Manual invoke only."
+description: "Execute Plutus script transactions (CLI 12+): V2/V3/V4 script spends, Dijkstra guards, datum/redeemer submission. Manual invoke only."
 allowed-tools:
   - Bash(cardano-cli:*)
   - Bash(cat:*)
@@ -18,10 +18,11 @@ context:
 > **OPERATOR SKILL**: Executes Plutus script transactions. Requires explicit human invocation due to collateral risk.
 
 ## When to use
-- When ready to spend from a script address
+- When ready to spend from a script address or execute a Dijkstra Plutus V4 / guard script transaction
 - After reviewing guidance from `cardano-cli-plutus-scripts`
 
 ## Operating rules (must follow)
+- Confirm network and active era (`conway` vs `dijkstra`; use `dijkstra` for Plutus V4 and guards)
 - **ALWAYS verify collateral UTxO is ADA-only**
 - Confirm script hash matches expected
 - Validate datum/redeemer JSON before use
@@ -30,8 +31,8 @@ context:
 
 ## Pre-flight checklist
 ```
-[ ] Network: ___________
-[ ] Script file (.plutus) verified
+[ ] Network & active era (conway/dijkstra): ___________
+[ ] Script file (.plutus) verified (V2/V3/V4)
 [ ] Script hash matches on-chain
 [ ] Datum JSON validated
 [ ] Redeemer JSON validated
@@ -41,14 +42,16 @@ context:
 
 ## Execution workflow
 
+> Set `ERA=conway` on Conway-era networks or `ERA=dijkstra` on Dijkstra-era networks.
+
 ### Step 1: Verify script
 ```bash
 # Get script hash
-cardano-cli conway transaction policyid \
+cardano-cli "$ERA" transaction policyid \
   --script-file script.plutus
 
 # Derive script address
-cardano-cli conway address build \
+cardano-cli "$ERA" address build \
   --payment-script-file script.plutus \
   --testnet-magic 1 \
   --out-file script.addr
@@ -56,15 +59,15 @@ cardano-cli conway address build \
 
 ### Step 2: Query script UTxO
 ```bash
-cardano-cli conway query utxo \
-  --address $(cat script.addr) \
+cardano-cli "$ERA" query utxo \
+  --address "$(cat script.addr)" \
   --testnet-magic 1
 ```
 
 ### Step 3: Prepare collateral
 ```bash
 # Must be ADA-only UTxO at your payment address
-cardano-cli conway query utxo \
+cardano-cli "$ERA" query utxo \
   --address <payment-addr> \
   --testnet-magic 1
 
@@ -73,7 +76,7 @@ cardano-cli conway query utxo \
 
 ### Step 4: Build script spend
 ```bash
-cardano-cli conway transaction build \
+cardano-cli "$ERA" transaction build \
   --testnet-magic 1 \
   --tx-in <script-utxo>#<index> \
   --tx-in-script-file script.plutus \
@@ -88,7 +91,7 @@ cardano-cli conway transaction build \
 ### Step 5: Sign and submit
 ```bash
 # Sign (collateral signer required)
-cardano-cli conway transaction sign \
+cardano-cli "$ERA" transaction sign \
   --tx-file tx.unsigned \
   --signing-key-file payment.skey \
   --testnet-magic 1 \
@@ -96,22 +99,24 @@ cardano-cli conway transaction sign \
 
 # ⚠️ CONFIRM before submit
 echo "=== SCRIPT SPEND CONFIRMATION ==="
+echo "Era: $ERA"
 echo "Script: $(cat script.addr | head -c 20)..."
 echo "Spending UTxO: <script-utxo>"
 echo "Collateral: <collateral-utxo>"
 echo "Output to: <recipient>"
 
-cardano-cli conway transaction submit \
+cardano-cli "$ERA" transaction submit \
   --testnet-magic 1 \
   --tx-file tx.signed
 ```
 
 ## Debugging failed scripts
 ```bash
-# If script fails, check execution units
-cardano-cli conway transaction build \
-  ... \
-  --calculate-plutus-script-cost cost.json
+# Calculate execution units using CLI 12+ subcommand (replaces deprecated build flag)
+cardano-cli "$ERA" transaction calculate-plutus-script-cost online \
+  --testnet-magic 1 \
+  --tx-file tx.signed \
+  --out-file cost.json
 
 # Review cost.json for budget issues
 cat cost.json | jq .

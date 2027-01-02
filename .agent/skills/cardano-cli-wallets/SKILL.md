@@ -1,6 +1,6 @@
 ---
 name: cardano-cli-wallets
-description: "Wallet guidance: key generation, address building, UTxO queries. Provides templates and explanations (no execution)."
+description: "Wallet guidance (CLI 12+): key generation, address building, UTxO queries across Conway and Dijkstra eras. Provides templates and explanations (no execution)."
 allowed-tools:
   - Read
 user-invocable: true
@@ -16,17 +16,20 @@ user-invocable: true
 - Getting copy-paste command templates
 
 ## Operating rules (must follow)
-- Confirm network (mainnet vs preprod/preview) before providing commands
+- Confirm network (mainnet vs preprod/preview) and active era (`conway` vs `dijkstra`) before providing commands
+- Always use era-prefixed commands (`cardano-cli conway ...` or `cardano-cli dijkstra ...`); top-level `cardano-cli stake-address` was removed in CLI 12.x
 - Never execute commands—only provide templates
 - Include verification steps in every template
 - Keep secrets out of examples
 
 ## Workflow
-1) Identify network
+1) Identify network and active era
    - Ask for **mainnet** or **preprod/preview** and magic number
-   - Determine CLI style (era-prefixed vs legacy) via doctor
+   - Use `conway` on Conway-era networks or `dijkstra` on Dijkstra-era networks (verify via `cardano-cli-doctor` or `query tip`)
 
 2) Provide key generation template
+   > Replace `conway` with `dijkstra` when targeting a Dijkstra-era network.
+
    ```bash
    # Create wallet directory
    mkdir -p wallet && cd wallet
@@ -64,7 +67,7 @@ user-invocable: true
 4) Provide UTxO query template
    ```bash
    cardano-cli conway query utxo \
-     --address $(cat base.addr) \
+     --address "$(cat base.addr)" \
      --testnet-magic 1
    ```
 
@@ -117,7 +120,7 @@ cat base.addr
 
 # 7. Verify (after funding)
 cardano-cli conway query utxo \
-  --address $(cat base.addr) \
+  --address "$(cat base.addr)" \
   --testnet-magic 1
 ```
 

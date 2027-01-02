@@ -5,23 +5,28 @@
 cardano-cli version
 cardano-cli --help | sed -n '1,60p'
 cardano-cli conway --help | sed -n '1,40p' || true
+cardano-cli dijkstra --help | sed -n '1,40p' || true
 cardano-cli latest --help | sed -n '1,40p' || true
-cardano-cli transaction build --help | sed -n '1,120p'
+cardano-cli conway query leios-committee --help | sed -n '1,20p' || true
+cardano-cli dijkstra node key-gen-BLS --help | sed -n '1,20p' || true
 ```
 
 ## What to look for
-- Era-prefixed support: `cardano-cli conway ...` exists and returns help without error.
-- Legacy era flags: `--babbage-era` / `--alonzo-era` appear under `transaction build --help` or similar.
+- **Era-prefixed support (required in CLI 12.x)**: `cardano-cli conway ...` and `cardano-cli dijkstra ...` return help without error. `latest` currently aliases `conway`.
+- **Removed top-level commands in CLI 12.x**: Top-level `cardano-cli transaction ...` and `cardano-cli stake-address ...` are removed; legacy eras (`shelley`..`babbage`) are only under `cardano-cli compatible <era>`.
+- **Dijkstra / Leios support**: `cardano-cli dijkstra node key-gen-BLS`, `cardano-cli dijkstra stake-pool bls-registration-certificate`, `cardano-cli dijkstra sub-transaction`, and `cardano-cli <conway|dijkstra> query leios-committee`.
 
 ## Recommended styles
-**Era-prefixed (preferred when available):**
+**Conway era (`cardano-cli conway ...`):**
 ```bash
+cardano-cli conway query tip --mainnet
 cardano-cli conway query protocol-parameters --mainnet --out-file pparams.json
-cardano-cli conway transaction build --mainnet ... --out-file tx.body
+cardano-cli conway transaction build --mainnet ... --out-file tx.unsigned
 ```
 
-**Legacy flags (fallback):**
+**Dijkstra era (`cardano-cli dijkstra ...`):**
 ```bash
-cardano-cli query protocol-parameters --mainnet --out-file pparams.json
-cardano-cli transaction build --babbage-era --mainnet ... --out-file tx.body
+cardano-cli dijkstra query tip --testnet-magic <MAGIC>
+cardano-cli dijkstra query protocol-parameters --testnet-magic <MAGIC> --out-file pparams.json
+cardano-cli dijkstra transaction build --testnet-magic <MAGIC> ... --out-file tx.unsigned
 ```

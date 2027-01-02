@@ -1,6 +1,6 @@
 ---
 name: cardano-cli-plutus-scripts
-description: "Plutus script guidance: datums, redeemers, collateral, reference scripts. Templates only—use operator to execute."
+description: "Plutus script guidance (CLI 12+): datums, redeemers, collateral, reference scripts, Plutus V4 & Dijkstra guards, script cost calculation. Templates only—use operator to execute."
 allowed-tools:
   - Read
 user-invocable: true
@@ -11,15 +11,17 @@ user-invocable: true
 > **This is a guidance skill.** Provides templates and explanations. For execution, use `cardano-cli-plutus-scripts-operator`.
 
 ## When to use
-- Learning Plutus script transaction patterns
-- Understanding datums, redeemers, collateral
+- Learning Plutus script transaction patterns (V2, V3, and Dijkstra V4)
+- Understanding datums, redeemers, collateral, reference scripts, and Dijkstra guard scripts
+- Calculating Plutus script execution costs (online or offline)
 - Getting templates for script interactions
 
 ## Operating rules (must follow)
-- Confirm network and script version (V2/V3)
+- Confirm network, active era (`conway` vs `dijkstra`), and script version (V2/V3/V4)
 - Never execute—only provide templates
 - Always include collateral handling
 - Use fresh protocol parameters
+- Always use era-prefixed commands (`cardano-cli conway ...` or `cardano-cli dijkstra ...`); top-level `cardano-cli transaction` was removed in CLI 12.x
 
 ## Key concepts
 
@@ -27,11 +29,12 @@ user-invocable: true
 - **V1** (Alonzo): Legacy, limited features
 - **V2** (Babbage): Reference scripts, inline datums
 - **V3** (Conway): Governance, simplified interface
+- **V4** (Dijkstra): Guard scripts, sub-transactions, `--{spending,mint,certificate,withdrawal,vote,proposal,guard}-plutus-script-v4` reference flags (note: `--script-valid` / `--script-invalid` are Conway-only and removed in Dijkstra)
 
 ### Datum handling
 - **Inline datum**: Stored on-chain with UTxO
 - **Datum hash**: Only hash on-chain, provide full datum when spending
-- **No datum**: For some V3 scripts
+- **No datum**: Supported for V3/V4 scripts
 
 ### Collateral
 - Required for all Plutus script transactions
@@ -40,6 +43,8 @@ user-invocable: true
 - Typically 1-5 ADA sufficient
 
 ## Workflow templates
+
+> Replace `conway` with `dijkstra` when targeting a Dijkstra-era network.
 
 ### Lock funds at script address
 ```bash
@@ -84,14 +89,21 @@ cardano-cli conway transaction build \
 # Sign (with collateral key) and submit
 ```
 
-### With reference script
+### With reference script (V2 / V3 / Dijkstra V4)
 ```bash
+# Optional: check reference script size (bytes) for fee budgeting
+cardano-cli conway query ref-script-size \
+  --testnet-magic 1 \
+  --tx-in <ref-script-utxo>#<index>
+
 # Script already on-chain at reference UTxO
+# Use --spending-plutus-script-v2, --spending-plutus-script-v3,
+# or (Dijkstra era only) --spending-plutus-script-v4
 cardano-cli conway transaction build \
   --testnet-magic 1 \
   --tx-in <script-utxo>#<index> \
   --spending-tx-in-reference <ref-script-utxo>#<index> \
-  --spending-plutus-script-v2 \
+  --spending-plutus-script-v3 \
   --spending-reference-tx-in-inline-datum-present \
   --spending-reference-tx-in-redeemer-file redeemer.json \
   --tx-in-collateral <collateral>#<index> \
@@ -99,6 +111,34 @@ cardano-cli conway transaction build \
   --change-address <payment-addr> \
   --out-file tx.unsigned
 ```
+
+### Guard scripts (Dijkstra era + Plutus V4 only)
+```bash
+# Inline Plutus V4 guard script
+cardano-cli dijkstra transaction build \
+  --testnet-magic 1 \
+  --tx-in <utxo>#<index> \
+  --guard-script-file guard.plutus \
+  --guard-redeemer-file redeemer.json \
+  --tx-in-collateral <collateral>#<index> \
+  --tx-out <recipient>+<amount> \
+  --change-address <payment-addr> \
+  --out-file tx.unsigned
+
+# Reference Plutus V4 guard script
+cardano-cli dijkstra transaction build \
+  --testnet-magic 1 \
+  --tx-in <utxo>#<index> \
+  --guard-tx-in-reference <ref-script-utxo>#<index> \
+  --guard-plutus-script-v4 \
+  --guard-script-hash <script-hash> \
+  --guard-redeemer-file redeemer.json \
+  --tx-in-collateral <collateral>#<index> \
+  --tx-out <recipient>+<amount> \
+  --change-address <payment-addr> \
+  --out-file tx.unsigned
+```
+> For native reference guard scripts, use `--simple-guard-script-tx-in-reference <ref-utxo>#<index> --guard-script-hash <hash>` (no redeemer or collateral needed).
 
 ## Examples
 
@@ -114,13 +154,13 @@ PAYMENT_ADDR=$(cat base.addr)
 
 # 1. Query script UTxO
 cardano-cli conway query utxo \
-  --address $SCRIPT_ADDR \
+  --address "$SCRIPT_ADDR" \
   --testnet-magic 1
 # Note the UTxO hash and index
 
 # 2. Query payment UTxOs (for collateral)
 cardano-cli conway query utxo \
-  --address $PAYMENT_ADDR \
+  --address "$PAYMENT_ADDR" \
   --testnet-magic 1
 # Select ADA-only UTxO for collateral
 
@@ -136,7 +176,7 @@ cardano-cli conway transaction build \
   --tx-in-redeemer-file redeemer.json \
   --tx-in-collateral <collateral-utxo>#0 \
   --tx-out "$PAYMENT_ADDR+4500000" \
-  --change-address $PAYMENT_ADDR \
+  --change-address "$PAYMENT_ADDR" \
   --out-file tx.unsigned
 
 # 5. Sign and submit (use operator skill)
@@ -144,11 +184,24 @@ cardano-cli conway transaction build \
 
 ## Debugging
 
-### Calculate execution costs
+### Calculate execution costs (CLI 12+ command)
+`transaction build --calculate-plutus-script-cost` is deprecated in CLI 12.x; use `transaction calculate-plutus-script-cost` instead:
+
 ```bash
-cardano-cli conway transaction build \
-  ... \
-  --calculate-plutus-script-cost costs.json
+# Online (queries running node for UTxOs, era history, and pparams)
+cardano-cli conway transaction calculate-plutus-script-cost online \
+  --testnet-magic 1 \
+  --tx-file tx.signed \
+  --out-file costs.json
+
+# Offline (no node connection required)
+cardano-cli conway transaction calculate-plutus-script-cost offline \
+  --genesis-file byron-genesis.json \
+  --era-history-file era-history.json \
+  --utxo-file utxos.json \
+  --protocol-params-file pparams.json \
+  --tx-file tx.signed \
+  --out-file costs.json
 
 cat costs.json | jq .
 ```

@@ -1,6 +1,6 @@
 ---
 name: cardano-cli-wallets-operator
-description: "Execute wallet operations: key generation, address building. Manual invoke only for safety."
+description: "Execute wallet operations (CLI 12+, Conway & Dijkstra): key generation, address building. Manual invoke only for safety."
 allowed-tools:
   - Bash(cardano-cli:*)
   - Bash(mkdir:*)
@@ -21,7 +21,7 @@ user-invocable: true
 - After reviewing the guidance from `cardano-cli-wallets`
 
 ## Operating rules (must follow)
-- Confirm network (mainnet/preprod/preview) before ANY execution
+- Confirm network (mainnet/preprod/preview) and active era (`conway` vs `dijkstra`) before ANY execution
 - Always create a dedicated directory for wallet files
 - Set `chmod 600 *.skey` immediately after key generation
 - Show the user what will be executed before running
@@ -32,24 +32,26 @@ user-invocable: true
 ### Step 1: Confirm parameters
 ```
 Network: [mainnet/preprod/preview]
+Era: [conway/dijkstra]
 Magic: [1 for preprod, 2 for preview, none for mainnet]
 Wallet directory: [path]
 ```
 
 ### Step 2: Create directory
 ```bash
+export ERA=conway   # or dijkstra
 mkdir -p <wallet-dir> && cd <wallet-dir>
 ```
 
 ### Step 3: Generate keys (with confirmation)
 ```bash
 # Payment keys
-cardano-cli conway address key-gen \
+cardano-cli "$ERA" address key-gen \
   --verification-key-file payment.vkey \
   --signing-key-file payment.skey
 
 # Stake keys
-cardano-cli conway stake-address key-gen \
+cardano-cli "$ERA" stake-address key-gen \
   --verification-key-file stake.vkey \
   --signing-key-file stake.skey
 
@@ -60,7 +62,7 @@ chmod 600 *.skey
 ### Step 4: Build addresses
 ```bash
 # Base address
-cardano-cli conway address build \
+cardano-cli "$ERA" address build \
   --payment-verification-key-file payment.vkey \
   --stake-verification-key-file stake.vkey \
   --out-file base.addr \

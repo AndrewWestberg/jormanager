@@ -1,6 +1,6 @@
 ---
 name: cardano-cli-transactions-operator
-description: "Execute transaction builds and submits. Manual invoke only—requires explicit confirmation before submit."
+description: "Execute transaction builds and submits (CLI 12+, Conway & Dijkstra). Manual invoke only—requires explicit confirmation before submit."
 allowed-tools:
   - Bash(cardano-cli:*)
   - Bash(mkdir:*)
@@ -12,6 +12,7 @@ user-invocable: true
 context:
   - "!cardano-cli version 2>&1 | head -5"
   - "!cardano-cli conway --help 2>&1 | head -10"
+  - "!cardano-cli dijkstra --help 2>&1 | head -10"
 ---
 
 # cardano-cli-transactions-operator
@@ -19,11 +20,11 @@ context:
 > **OPERATOR SKILL**: This skill executes commands including transaction submission. Requires explicit human invocation.
 
 ## When to use
-- When ready to build and submit a transaction
+- When ready to build and submit a Conway or Dijkstra transaction (including Dijkstra sub-transactions or direct deposits)
 - After reviewing guidance from `cardano-cli-transactions`
 
 ## Operating rules (must follow)
-- Confirm network before ANY operation
+- Confirm network and active era (`conway` vs `dijkstra`, check via `query tip`) before ANY operation
 - Show full transaction details before signing
 - **REQUIRE explicit "yes" confirmation before submit**
 - Create tx bundle folder for reproducibility
@@ -31,7 +32,7 @@ context:
 
 ## Pre-flight checklist
 ```
-[ ] Network confirmed: ___________
+[ ] Network & active era (conway/dijkstra) confirmed: ___________
 [ ] Sender address verified
 [ ] Recipient address verified (check first/last 8 chars)
 [ ] Amount confirmed: ___________ lovelace
@@ -41,6 +42,8 @@ context:
 
 ## Execution workflow
 
+> Set `ERA=conway` on Conway-era networks or `ERA=dijkstra` on Dijkstra-era networks.
+
 ### Step 1: Setup tx bundle
 ```bash
 TX_DIR="tx-$(date +%Y%m%d-%H%M%S)"
@@ -49,7 +52,7 @@ mkdir -p "$TX_DIR" && cd "$TX_DIR"
 
 ### Step 2: Query UTxOs
 ```bash
-cardano-cli conway query utxo \
+cardano-cli "$ERA" query utxo \
   --address <sender-addr> \
   --testnet-magic 1 \
   --out-file utxos.json
@@ -57,14 +60,15 @@ cardano-cli conway query utxo \
 
 ### Step 3: Fetch protocol parameters
 ```bash
-cardano-cli conway query protocol-parameters \
+cardano-cli "$ERA" query protocol-parameters \
   --testnet-magic 1 \
   --out-file pparams.json
 ```
 
 ### Step 4: Build transaction
 ```bash
-cardano-cli conway transaction build \
+# Add --signed-sub-tx-file <file>, --direct-deposit, or --account-balance-interval when ERA=dijkstra
+cardano-cli "$ERA" transaction build \
   --testnet-magic 1 \
   --tx-in <utxo>#<index> \
   --tx-out <recipient>+<amount> \
@@ -75,11 +79,12 @@ cardano-cli conway transaction build \
 ### Step 5: Sign (show what's being signed)
 ```bash
 echo "=== SIGNING TRANSACTION ==="
+echo "Era: $ERA"
 echo "Inputs: <utxo>"
 echo "Output: <recipient> receives <amount> lovelace"
 echo "Change: returns to <sender>"
 
-cardano-cli conway transaction sign \
+cardano-cli "$ERA" transaction sign \
   --tx-file tx.unsigned \
   --signing-key-file <payment.skey> \
   --testnet-magic 1 \
@@ -89,7 +94,7 @@ cardano-cli conway transaction sign \
 ### Step 6: Submit (REQUIRES CONFIRMATION)
 ```
 ⚠️  CONFIRM SUBMISSION ⚠️
-Network: preprod
+Network: preprod (era: conway|dijkstra)
 Sending: X ADA to addr_test1...
 From: addr_test1...
 
@@ -97,18 +102,18 @@ Type 'yes' to submit:
 ```
 
 ```bash
-cardano-cli conway transaction submit \
+cardano-cli "$ERA" transaction submit \
   --testnet-magic 1 \
   --tx-file tx.signed
 ```
 
 ### Step 7: Verify
 ```bash
-# Get tx hash
-cardano-cli conway transaction txid --tx-file tx.signed
+# Get tx hash (defaults to JSON; pass --output-text for raw hex)
+cardano-cli "$ERA" transaction txid --tx-file tx.signed --output-text
 
 # Query recipient UTxO
-cardano-cli conway query utxo \
+cardano-cli "$ERA" query utxo \
   --address <recipient> \
   --testnet-magic 1
 ```

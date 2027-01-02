@@ -1,11 +1,27 @@
-# Protocol parameters cookbook
+# Protocol parameters cookbook (`cardano-cli 12.0.0.0+`)
 
 ```bash
-cardano-cli query protocol-parameters       --testnet-magic <MAGIC>       --out-file pparams.json
+export ERA=conway   # or dijkstra
+
+# Current protocol parameters
+cardano-cli "$ERA" query protocol-parameters \
+  --testnet-magic <MAGIC> \
+  --out-file pparams.json
+
+# Protocol parameters taking effect next epoch
+cardano-cli "$ERA" query future-pparams \
+  --testnet-magic <MAGIC> \
+  --out-file future-pparams.json
+
+# Reference script size (bytes) for ref-script fee estimation
+cardano-cli "$ERA" query ref-script-size \
+  --testnet-magic <MAGIC> \
+  --tx-in <REF_TXHASH#IX>
 ```
 
 Keep `pparams.json` in the same folder as your tx body and witnesses.
 
 Common debugging checklist:
-- Does your CLI default to Conway? If unsure, use era-prefixed commands (e.g. `cardano-cli conway ...`) when supported.
-- For Plutus scripts: confirm execution unit prices exist in params and match your network.
+- Match `ERA` (`conway` vs `dijkstra`) to the target chain's active era (`cardano-cli conway query tip ...`). Note `latest` aliases `conway` in CLI 12.0.0.0.
+- For Plutus scripts: confirm execution unit prices and reference script cost parameters exist in `pparams.json` and match your network.
+- On Dijkstra networks: check Leios, Peras, tiered reference-script, and reference-input byte cost fields in `pparams.json`.
